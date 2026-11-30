@@ -140,9 +140,9 @@ export default function AuthGate({
                     );
                 }
 
-                if (password.length < 10) {
+                if (password.length < 8) {
                     throw new Error(
-                        "Password must contain at least 10 characters."
+                        "Password must contain at least 8 characters."
                     );
                 }
 
@@ -304,10 +304,10 @@ export default function AuthGate({
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
                                 required
-                                minLength={10}
+                                minLength={8}
                                 maxLength={128}
                                 autoComplete="new-password"
-                                placeholder="Minimum 10 characters"
+                                placeholder="Minimum 8 characters"
                             />
                         </label>
 
