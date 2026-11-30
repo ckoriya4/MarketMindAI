@@ -114,6 +114,7 @@ def initialize_db():
 
 # ============================================================
 # SAVE COMPLETE CONFIG
+# PRESERVE EXISTING VALUES WHEN INPUT IS NONE
 # ============================================================
 
 def save_config(expiry=None, risk_budget=None):
@@ -132,6 +133,21 @@ def save_config(expiry=None, risk_budget=None):
 
     with _db_lock:
         with connect_db() as db:
+
+            existing = db.execute("""
+                SELECT expiry, risk_budget
+                FROM recorder_config
+                WHERE id = 1
+            """).fetchone()
+
+            # Preserve existing values when frontend sends null.
+            if existing:
+                if expiry is None:
+                    expiry = existing["expiry"]
+
+                if risk_budget is None:
+                    risk_budget = existing["risk_budget"]
+
             db.execute("""
                 INSERT INTO recorder_config
                     (id, expiry, risk_budget, updated_at)
@@ -492,13 +508,9 @@ def process_card(action, card, config, expiry, quote_time):
 
     risk_budget = config.get("risk_budget")
 
-    # ========================================================
-    # IMPORTANT CHANGE:
-    # ALWAYS USE BASE SCORE FOR EXCEL SIGNAL SELECTION.
-    #
+    # Always use Base Score for Excel signal selection.
     # Risk Budget and Dashboard Score do not affect
     # the Excel recorder's 60% entry condition.
-    # ========================================================
 
     score = base_score
 
@@ -529,9 +541,7 @@ def process_card(action, card, config, expiry, quote_time):
 
     state = read_state(state_key)
 
-    # --------------------------------------------------------
     # BELOW 60%: RESET ACTIVE SIGNAL
-    # --------------------------------------------------------
 
     if score < MIN_SCORE:
 
@@ -551,9 +561,7 @@ def process_card(action, card, config, expiry, quote_time):
 
         return
 
-    # --------------------------------------------------------
     # GET ACTUAL EXECUTION LTP
-    # --------------------------------------------------------
 
     execution = card.get("execution") or {}
     legs = execution.get("legs") or []
@@ -600,14 +608,9 @@ def process_card(action, card, config, expiry, quote_time):
     previous_score = state.get("last_score")
     active = state.get("active", False)
 
-    # New entry conditions:
-    # 1. No active signal.
-    # 2. Base Score changes by >= 5 percentage points
-    #    compared with the LAST RECORDED ENTRY score.
-    # 3. Contract changes.
-    #
-    # The comparison is absolute, so increases and decreases
-    # both trigger a new entry. Exactly 5.00 also triggers.
+    # Compare with the LAST RECORDED ENTRY score.
+    # Increases and decreases both trigger a new entry.
+    # Exactly 5.00 also triggers.
 
     score_difference = (
         abs(score - float(previous_score))
@@ -627,14 +630,19 @@ def process_card(action, card, config, expiry, quote_time):
         or not same_contract
     )
 
+    # FIX: Do not format None with .2f.
+    difference_text = (
+        f"{score_difference:.2f}%"
+        if score_difference is not None
+        else "N/A"
+    )
+
     print(
         f"[TradeExcelRecorder] Entry decision | {action} | "
         f"Previous Recorded Base Score: {previous_score} | "
         f"Current Base Score: {score:.2f} | "
-        f"Difference: "
-        f"{score_difference:.2f}"
-        f"{'%' if score_difference is not None else 'N/A'} | "
-        f"Required: >= {SCORE_STEP:.2f} | "
+        f"Difference: {difference_text} | "
+        f"Required: >= {SCORE_STEP:.2f}% | "
         f"Active: {active} | Same Contract: {same_contract} | "
         f"New Entry: {new_entry}"
     )
@@ -646,9 +654,7 @@ def process_card(action, card, config, expiry, quote_time):
             "and the contract has not changed."
         )
 
-    # --------------------------------------------------------
     # CREATE NEW SIGNAL
-    # --------------------------------------------------------
 
     if new_entry:
 
@@ -678,8 +684,7 @@ def process_card(action, card, config, expiry, quote_time):
         # Sheet 2: Initial LTP baseline.
         append_initial_ltp(signal)
 
-        # Queue user notifications only after both Excel writes succeed.
-        # Delivery is asynchronous and idempotent by signal unique_id.
+        # Queue notifications only after both Excel writes succeed.
         try:
             from .notification_service import enqueue_signal_notification
             enqueue_signal_notification(signal)
@@ -712,9 +717,7 @@ def process_card(action, card, config, expiry, quote_time):
 
         return
 
-    # --------------------------------------------------------
     # MONITOR EXISTING SIGNAL
-    # --------------------------------------------------------
 
     initial_ltp = state.get("initial_ltp")
 
@@ -857,9 +860,7 @@ class TradeExcelRecorder:
 
             self._stop.wait(POLL_SECONDS)
 
-    # --------------------------------------------------------
     # EXPIRY VALIDATION
-    # --------------------------------------------------------
 
     def get_valid_expiry(self, config):
 
@@ -907,9 +908,7 @@ class TradeExcelRecorder:
 
         return selected_expiry
 
-    # --------------------------------------------------------
     # ONE RECORDING CYCLE
-    # --------------------------------------------------------
 
     def record_once(self):
 
@@ -934,8 +933,6 @@ class TradeExcelRecorder:
 
             return
 
-        # Keep existing dashboard setup request.
-        # Excel selection independently uses Base Score.
         result = setups(
             expiry=selected_expiry,
             risk_budget=config.get("risk_budget"),

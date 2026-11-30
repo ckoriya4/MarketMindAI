@@ -90,7 +90,29 @@ export default function TradeSetupPanel({
             }, 60000);
 
             try {
-                // Persist the current dashboard expiry and risk budget.
+                // Build config payload.
+                // IMPORTANT:
+                // Do not send risk_budget when the input is blank.
+                const configPayload: {
+                    expiry?: string;
+                    risk_budget?: number;
+                } = {};
+
+                if (expiry.trim()) {
+                    configPayload.expiry = expiry.trim();
+                }
+
+                const numericBudget = Number(budget);
+
+                if (
+                    budget.trim() !== "" &&
+                    Number.isFinite(numericBudget) &&
+                    numericBudget > 0
+                ) {
+                    configPayload.risk_budget = numericBudget;
+                }
+
+                // Persist current dashboard settings.
                 const configResponse = await fetch(
                     apiUrl(
                         "/api/signals/trade-setups/recorder-config"
@@ -100,13 +122,7 @@ export default function TradeSetupPanel({
                         headers: {
                             "Content-Type": "application/json",
                         },
-                        body: JSON.stringify({
-                            expiry: expiry || null,
-                            risk_budget:
-                                Number(budget) > 0
-                                    ? Number(budget)
-                                    : null,
-                        }),
+                        body: JSON.stringify(configPayload),
                         signal: controller.signal,
                     }
                 );
@@ -129,8 +145,12 @@ export default function TradeSetupPanel({
                     q.set("expiry", expiry);
                 }
 
-                if (Number(budget) > 0) {
-                    q.set("risk_budget", budget);
+                if (
+                    budget.trim() !== "" &&
+                    Number.isFinite(numericBudget) &&
+                    numericBudget > 0
+                ) {
+                    q.set("risk_budget", String(numericBudget));
                 }
 
                 const response = await fetch(
