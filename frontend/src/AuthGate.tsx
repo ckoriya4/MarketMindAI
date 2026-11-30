@@ -7,10 +7,11 @@ import "./AuthGate.css";
 type User = {
     id: number;
     full_name: string;
-    email: string;
+    email?: string | null;
     phone: string;
     email_verified: boolean;
     phone_verified: boolean;
+    telegram_verified: boolean;
 };
 
 type AuthResponse = {
@@ -43,7 +44,6 @@ async function api(path: string, body?: unknown, token?: string) {
                 .map((item: {
                     loc?: unknown[];
                     msg?: string;
-                    type?: string;
                 }) => {
                     const field = Array.isArray(item.loc)
                         ? item.loc.filter(Boolean).join(" → ")
@@ -67,14 +67,15 @@ export default function AuthGate({
 }: {
     children: React.ReactNode;
 }) {
-    const [mode, setMode] = useState<"login" | "register" | "verify">("login");
+    const [mode, setMode] = useState<
+        "login" | "register" | "verify"
+    >("login");
 
     const [name, setName] = useState("");
-    const [email, setEmail] = useState("");
     const [phone, setPhone] = useState("+91");
     const [password, setPassword] = useState("");
-
     const [otp, setOtp] = useState("");
+    const [telegramLink, setTelegramLink] = useState("");
 
     const [token, setToken] = useState(
         () => localStorage.getItem(TOKEN_KEY) || ""
@@ -84,10 +85,6 @@ export default function AuthGate({
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
-
-    // =====================================================
-    // CHECK EXISTING SESSION
-    // =====================================================
 
     useEffect(() => {
         if (!token) {
@@ -99,9 +96,7 @@ export default function AuthGate({
 
         api("/api/auth/me", undefined, token)
             .then((data) => {
-                if (!cancelled) {
-                    setUser(data.user);
-                }
+                if (!cancelled) setUser(data.user);
             })
             .catch(() => {
                 if (!cancelled) {
@@ -116,19 +111,11 @@ export default function AuthGate({
         };
     }, [token]);
 
-    // =====================================================
-    // SAVE LOGIN SESSION
-    // =====================================================
-
     const saveSession = (data: AuthResponse) => {
         localStorage.setItem(TOKEN_KEY, data.access_token);
         setToken(data.access_token);
         setUser(data.user);
     };
-
-    // =====================================================
-    // FORM SUBMIT
-    // =====================================================
 
     const submit = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -138,23 +125,13 @@ export default function AuthGate({
         setMessage("");
 
         try {
-
-            // =============================================
-            // REGISTER
-            // =============================================
+            const cleanPhone = phone.trim().replace(/[\s-]/g, "");
 
             if (mode === "register") {
-
                 const cleanName = name.trim();
-                const cleanEmail = email.trim().toLowerCase();
-                const cleanPhone = phone.trim().replace(/[\s-]/g, "");
 
                 if (cleanName.length < 2) {
                     throw new Error("Please enter your full name.");
-                }
-
-                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-                    throw new Error("Please enter a valid email address.");
                 }
 
                 if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
@@ -169,54 +146,35 @@ export default function AuthGate({
                     );
                 }
 
-                // Only email verification is supported.
-                await api("/api/auth/register", {
+                const data = await api("/api/auth/register", {
                     full_name: cleanName,
-                    email: cleanEmail,
                     phone: cleanPhone,
                     password,
                 });
 
-                setEmail(cleanEmail);
                 setPhone(cleanPhone);
+                setTelegramLink(data.telegram_link || "");
                 setOtp("");
                 setMode("verify");
-
                 setMessage(
-                    "Verification code sent to your email address."
+                    "Registration started. Open Telegram and press Start to receive your OTP."
                 );
-            }
-
-            // =============================================
-            // VERIFY EMAIL OTP
-            // =============================================
-
-            else if (mode === "verify") {
-
+            } else if (mode === "verify") {
                 if (!/^\d{6}$/.test(otp)) {
-                    throw new Error(
-                        "Enter a valid 6-digit verification code."
-                    );
+                    throw new Error("Enter your 6-digit Telegram OTP.");
                 }
 
                 const data = await api("/api/auth/verify", {
-                    email: email.trim().toLowerCase(),
+                    phone: cleanPhone,
                     otp,
                 });
 
                 saveSession(data);
-            }
-
-            // =============================================
-            // LOGIN
-            // =============================================
-
-            else {
-
-                const identifier = email.trim();
-
-                if (!identifier) {
-                    throw new Error("Enter your email or phone number.");
+            } else {
+                if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
+                    throw new Error(
+                        "Enter your phone number with country code."
+                    );
                 }
 
                 if (!password) {
@@ -224,39 +182,31 @@ export default function AuthGate({
                 }
 
                 const data = await api("/api/auth/login", {
-                    identifier,
+                    identifier: cleanPhone,
                     password,
                 });
 
                 saveSession(data);
             }
-
         } catch (e) {
-
             setError(
                 e instanceof Error
                     ? e.message
                     : "Something went wrong. Please try again."
             );
-
         } finally {
             setBusy(false);
         }
     };
 
-    // =====================================================
-    // LOGOUT
-    // =====================================================
-
     const logout = async () => {
         try {
             await api("/api/auth/logout", {}, token);
         } catch {
-            // Local logout still proceeds.
+            // Continue local logout.
         }
 
         localStorage.removeItem(TOKEN_KEY);
-
         setToken("");
         setUser(null);
         setPassword("");
@@ -265,27 +215,19 @@ export default function AuthGate({
         setMessage("");
     };
 
-    // =====================================================
-    // CHANGE LOGIN / REGISTER MODE
-    // =====================================================
-
     const changeMode = (nextMode: "login" | "register") => {
         setMode(nextMode);
         setError("");
         setMessage("");
         setPassword("");
         setOtp("");
+        setTelegramLink("");
     };
-
-    // =====================================================
-    // AUTHENTICATED USER
-    // =====================================================
 
     if (token && user) {
         return (
             <>
                 {children}
-
                 <button
                     className="mm-logout"
                     onClick={logout}
@@ -305,18 +247,9 @@ export default function AuthGate({
         );
     }
 
-    // =====================================================
-    // AUTHENTICATION SCREEN
-    // =====================================================
-
     return (
         <div className="mm-auth-shell">
-
-            <form
-                className="mm-auth-card"
-                onSubmit={submit}
-            >
-
+            <form className="mm-auth-card" onSubmit={submit}>
                 <div className="mm-auth-brand">
                     ◈ MarketMind AI
                 </div>
@@ -325,7 +258,7 @@ export default function AuthGate({
                     {mode === "register"
                         ? "Create your account"
                         : mode === "verify"
-                            ? "Verify your email"
+                            ? "Verify with Telegram"
                             : "Welcome back"}
                 </h1>
 
@@ -333,16 +266,10 @@ export default function AuthGate({
                     Secure access to your MarketMind AI dashboard
                 </p>
 
-                {/* =======================================
-                    REGISTRATION FIELDS
-                ======================================= */}
-
                 {mode === "register" && (
                     <>
-
                         <label>
                             Full name
-
                             <input
                                 type="text"
                                 value={name}
@@ -356,21 +283,7 @@ export default function AuthGate({
                         </label>
 
                         <label>
-                            Email address
-
-                            <input
-                                type="email"
-                                value={email}
-                                onChange={(e) => setEmail(e.target.value)}
-                                required
-                                autoComplete="email"
-                                placeholder="example@gmail.com"
-                            />
-                        </label>
-
-                        <label>
                             Phone number
-
                             <input
                                 type="tel"
                                 value={phone}
@@ -379,7 +292,6 @@ export default function AuthGate({
                                 autoComplete="tel"
                                 placeholder="+919876543210"
                             />
-
                             <small>
                                 Include country code. Example: +919876543210
                             </small>
@@ -387,7 +299,6 @@ export default function AuthGate({
 
                         <label>
                             Password
-
                             <input
                                 type="password"
                                 value={password}
@@ -401,37 +312,28 @@ export default function AuthGate({
                         </label>
 
                         <p className="mm-auth-sub">
-                            <strong>Email verification required.</strong>
-                            <br />
-                            A 6-digit OTP will be sent to your email.
+                            Telegram verification is required.
+                            Your phone number will not be shared with the bot.
                         </p>
-
                     </>
                 )}
 
-                {/* =======================================
-                    LOGIN FIELDS
-                ======================================= */}
-
                 {mode === "login" && (
                     <>
-
                         <label>
-                            Email or phone number
-
+                            Phone number
                             <input
-                                type="text"
-                                value={email}
-                                onChange={(e) => setEmail(e.target.value)}
+                                type="tel"
+                                value={phone}
+                                onChange={(e) => setPhone(e.target.value)}
                                 required
                                 autoComplete="username"
-                                placeholder="Email or +919876543210"
+                                placeholder="+919876543210"
                             />
                         </label>
 
                         <label>
                             Password
-
                             <input
                                 type="password"
                                 value={password}
@@ -441,36 +343,42 @@ export default function AuthGate({
                                 placeholder="Enter your password"
                             />
                         </label>
-
                     </>
                 )}
 
-                {/* =======================================
-                    EMAIL OTP VERIFICATION
-                ======================================= */}
-
                 {mode === "verify" && (
                     <>
-
                         <p className="mm-auth-sub">
-                            A verification code has been sent to your email.
+                            Step 1: Open the Telegram bot using the button below.
+                            Press Start. Your 6-digit OTP will be sent to Telegram.
                         </p>
 
-                        <label>
-                            Registered email
+                        {telegramLink ? (
+                            <a
+                                className="mm-telegram-link"
+                                href={telegramLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                            >
+                                Open MarketMind AI Telegram Bot
+                            </a>
+                        ) : (
+                            <p className="mm-auth-error">
+                                Telegram registration link is missing. Please register again.
+                            </p>
+                        )}
 
+                        <label>
+                            Registered phone number
                             <input
-                                type="email"
-                                value={email}
-                                onChange={(e) => setEmail(e.target.value)}
-                                required
-                                autoComplete="email"
+                                type="tel"
+                                value={phone}
+                                readOnly
                             />
                         </label>
 
                         <label>
-                            6-digit email verification code
-
+                            6-digit Telegram OTP
                             <input
                                 type="text"
                                 inputMode="numeric"
@@ -486,20 +394,15 @@ export default function AuthGate({
                                 required
                                 pattern="[0-9]{6}"
                                 maxLength={6}
-                                placeholder="Enter 6-digit OTP"
+                                placeholder="Enter Telegram OTP"
                             />
                         </label>
 
                         <p className="mm-auth-sub">
-                            The verification code expires after 10 minutes.
+                            OTP expires after 10 minutes. You do not need to share your phone number with Telegram.
                         </p>
-
                     </>
                 )}
-
-                {/* =======================================
-                    ERROR MESSAGE
-                ======================================= */}
 
                 {error && (
                     <div className="mm-auth-error">
@@ -507,19 +410,11 @@ export default function AuthGate({
                     </div>
                 )}
 
-                {/* =======================================
-                    SUCCESS MESSAGE
-                ======================================= */}
-
                 {message && (
                     <div className="mm-auth-message">
                         {message}
                     </div>
                 )}
-
-                {/* =======================================
-                    SUBMIT BUTTON
-                ======================================= */}
 
                 <button
                     className="mm-auth-submit"
@@ -529,26 +424,19 @@ export default function AuthGate({
                     {busy
                         ? "Please wait…"
                         : mode === "register"
-                            ? "Register & send Email OTP"
+                            ? "Register"
                             : mode === "verify"
-                                ? "Verify Email & continue"
+                                ? "Verify Telegram OTP"
                                 : "Login"}
                 </button>
 
-                {/* =======================================
-                    MODE SWITCH
-                ======================================= */}
-
                 {mode !== "verify" ? (
-
                     <button
                         type="button"
                         className="mm-auth-link"
                         onClick={() =>
                             changeMode(
-                                mode === "login"
-                                    ? "register"
-                                    : "login"
+                                mode === "login" ? "register" : "login"
                             )
                         }
                     >
@@ -556,9 +444,7 @@ export default function AuthGate({
                             ? "New user? Create an account"
                             : "Already registered? Login"}
                     </button>
-
                 ) : (
-
                     <button
                         type="button"
                         className="mm-auth-link"
@@ -567,13 +453,12 @@ export default function AuthGate({
                             setOtp("");
                             setError("");
                             setMessage("");
+                            setTelegramLink("");
                         }}
                     >
                         Back to registration
                     </button>
-
                 )}
-
             </form>
         </div>
     );

@@ -1,53 +1,150 @@
--- Run once against the PostgreSQL database configured by DATABASE_URL.
-CREATE TABLE IF NOT EXISTS mm_users (
+
+-- =========================================================
+-- MARKETMIND AI
+-- TELEGRAM OTP AUTHENTICATION MIGRATION
+-- Run once against the existing PostgreSQL database.
+-- =========================================================
+
+
+-- =========================================================
+-- 1. UPDATE USERS TABLE
+-- =========================================================
+
+-- Email is no longer required for new registrations.
+ALTER TABLE mm_users
+    ALTER COLUMN email DROP NOT NULL;
+
+-- Telegram verification status.
+ALTER TABLE mm_users
+    ADD COLUMN IF NOT EXISTS telegram_verified BOOLEAN
+    NOT NULL DEFAULT FALSE;
+
+
+-- =========================================================
+-- 2. TELEGRAM OTP PENDING REGISTRATIONS
+-- =========================================================
+
+CREATE TABLE IF NOT EXISTS mm_pending_registrations (
     id BIGSERIAL PRIMARY KEY,
+
     full_name VARCHAR(100) NOT NULL,
-    email VARCHAR(254) NOT NULL UNIQUE,
+
     phone VARCHAR(20) NOT NULL UNIQUE,
+
     password_hash TEXT NOT NULL,
-    email_verified BOOLEAN NOT NULL DEFAULT FALSE,
-    phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
-    is_active BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
 
-CREATE TABLE IF NOT EXISTS mm_auth_otps (
-    id BIGSERIAL PRIMARY KEY,
-    user_id BIGINT NOT NULL REFERENCES mm_users(id) ON DELETE CASCADE,
-    purpose VARCHAR(30) NOT NULL,
-    channel VARCHAR(10) NOT NULL CHECK (channel IN ('email','phone')),
-    otp_hash TEXT NOT NULL,
-    salt VARCHAR(64) NOT NULL,
-    expires_at TIMESTAMPTZ NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_mm_auth_otps_user_created
-    ON mm_auth_otps(user_id, purpose, created_at DESC);
+    telegram_chat_id VARCHAR(64),
 
-CREATE TABLE IF NOT EXISTS mm_signal_outbox (
-    signal_id VARCHAR(80) PRIMARY KEY,
-    payload JSONB NOT NULL,
-    status VARCHAR(20) NOT NULL DEFAULT 'pending',
-    attempts INTEGER NOT NULL DEFAULT 0,
+    start_token_hash VARCHAR(128) UNIQUE,
+
+    otp_hash TEXT,
+
+    otp_salt VARCHAR(64),
+
+    otp_expires_at TIMESTAMPTZ,
+
+    otp_attempts INTEGER NOT NULL DEFAULT 0,
+
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    completed_at TIMESTAMPTZ,
-    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS mm_notification_deliveries (
+CREATE INDEX IF NOT EXISTS idx_mm_pending_registrations_phone
+    ON mm_pending_registrations(phone);
+
+CREATE INDEX IF NOT EXISTS idx_mm_pending_registrations_expiry
+    ON mm_pending_registrations(otp_expires_at);
+
+
+-- =========================================================
+-- 3. TELEGRAM USER CONNECTION
+-- =========================================================
+
+CREATE TABLE IF NOT EXISTS mm_user_telegram (
     id BIGSERIAL PRIMARY KEY,
-    signal_id VARCHAR(80) NOT NULL REFERENCES mm_signal_outbox(signal_id) ON DELETE CASCADE,
-    user_id BIGINT NOT NULL REFERENCES mm_users(id) ON DELETE CASCADE,
-    channel VARCHAR(12) NOT NULL CHECK (channel IN ('email','sms','whatsapp')),
-    destination VARCHAR(254) NOT NULL,
-    status VARCHAR(20) NOT NULL DEFAULT 'pending',
-    attempts INTEGER NOT NULL DEFAULT 0,
-    last_error TEXT,
+
+    user_id BIGINT NOT NULL UNIQUE
+        REFERENCES mm_users(id) ON DELETE CASCADE,
+
+    chat_id VARCHAR(64) NOT NULL UNIQUE,
+
+    linked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    sent_at TIMESTAMPTZ,
-    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(signal_id, user_id, channel)
+
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS idx_mm_delivery_pending
-    ON mm_notification_deliveries(status, next_attempt_at);
+
+CREATE INDEX IF NOT EXISTS idx_mm_user_telegram_chat
+    ON mm_user_telegram(chat_id);
+
+
+-- =========================================================
+-- 4. EXISTING AUTH OTP TABLE
+-- =========================================================
+
+-- Keep the existing table for compatibility.
+-- Telegram OTP will be stored in pending registrations.
+
+-- No destructive changes to existing OTP records.
+
+
+-- =========================================================
+-- 5. SIGNAL NOTIFICATION CHANNEL
+-- =========================================================
+
+-- Allow Telegram as a signal delivery channel.
+-- Preserve existing email, SMS and WhatsApp channels.
+
+ALTER TABLE mm_notification_deliveries
+    DROP CONSTRAINT IF EXISTS mm_notification_deliveries_channel_check;
+
+ALTER TABLE mm_notification_deliveries
+    ADD CONSTRAINT mm_notification_deliveries_channel_check
+    CHECK (
+        channel IN (
+            'email',
+            'sms',
+            'whatsapp',
+            'telegram'
+        )
+    );
+
+
+-- =========================================================
+-- 6. TELEGRAM DELIVERY INDEX
+-- =========================================================
+
+CREATE INDEX IF NOT EXISTS idx_mm_telegram_delivery_pending
+    ON mm_notification_deliveries(status, next_attempt_at)
+    WHERE channel = 'telegram';
+
+
+-- =========================================================
+-- 7. DATABASE CHECK
+-- =========================================================
+
+SELECT
+    'mm_users' AS table_name,
+    COUNT(*) AS total_records
+FROM mm_users
+
+UNION ALL
+
+SELECT
+    'mm_pending_registrations',
+    COUNT(*)
+FROM mm_pending_registrations
+
+UNION ALL
+
+SELECT
+    'mm_user_telegram',
+    COUNT(*)
+FROM mm_user_telegram;
+
+
+-- =========================================================
+-- MIGRATION COMPLETE
+-- =========================================================

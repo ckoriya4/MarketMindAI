@@ -76,6 +76,10 @@ from .services.kite_login import router as kite_login_router
 
 from .auth.router import router as auth_router
 
+# Telegram OTP authentication.
+from .auth.telegram_router import router as telegram_router
+from .services.telegram_service import configure_telegram_webhook
+
 from .services.trade_excel_recorder import (
     router as trade_excel_router,
     trade_excel_recorder,
@@ -125,18 +129,51 @@ async def lifespan(app: FastAPI):
 
     print("[MarketMind] Starting dashboard services...")
 
-    # Start existing OI session recorder.
+    # -----------------------------------------------------
+    # CONFIGURE TELEGRAM WEBHOOK
+    # -----------------------------------------------------
+
     try:
-        recorder.start()
-        print("[MarketMind] OI session recorder started.")
+
+        configured = await asyncio.to_thread(
+            configure_telegram_webhook
+        )
+
+        print(
+            "[MarketMind] Telegram webhook configured:",
+            configured
+        )
 
     except Exception as exc:
+
+        print(
+            "[MarketMind] Telegram webhook startup warning:",
+            str(exc)
+        )
+
+    # -----------------------------------------------------
+    # START EXISTING OI SESSION RECORDER
+    # -----------------------------------------------------
+
+    try:
+
+        recorder.start()
+
+        print(
+            "[MarketMind] OI session recorder started."
+        )
+
+    except Exception as exc:
+
         print(
             "[MarketMind] Recorder startup warning:",
             str(exc)
         )
 
-    # Reload token from PostgreSQL and verify with Zerodha.
+    # -----------------------------------------------------
+    # RESTORE KITE SESSION
+    # -----------------------------------------------------
+
     try:
 
         restored = kite_manager.reconnect()
@@ -171,7 +208,10 @@ async def lifespan(app: FastAPI):
             str(exc)
         )
 
-    # Start stock OI collector.
+    # -----------------------------------------------------
+    # START STOCK OI COLLECTOR
+    # -----------------------------------------------------
+
     try:
 
         stock_oi_collector.start()
@@ -187,7 +227,10 @@ async def lifespan(app: FastAPI):
             str(exc)
         )
 
-    # Start durable signal-notification delivery worker.
+    # -----------------------------------------------------
+    # START SIGNAL NOTIFICATION WORKER
+    # -----------------------------------------------------
+
     try:
 
         from .services.notification_service import notification_worker
@@ -205,7 +248,10 @@ async def lifespan(app: FastAPI):
             str(exc)
         )
 
-    # Start background Excel signal recorder.
+    # -----------------------------------------------------
+    # START EXCEL SIGNAL RECORDER
+    # -----------------------------------------------------
+
     try:
 
         trade_excel_recorder.start()
@@ -221,6 +267,10 @@ async def lifespan(app: FastAPI):
             str(exc)
         )
 
+    # -----------------------------------------------------
+    # APPLICATION RUNNING
+    # -----------------------------------------------------
+
     try:
 
         yield
@@ -231,7 +281,10 @@ async def lifespan(app: FastAPI):
             "[MarketMind] Stopping dashboard services..."
         )
 
-        # Stop notification delivery worker.
+        # -------------------------------------------------
+        # STOP NOTIFICATION WORKER
+        # -------------------------------------------------
+
         try:
 
             from .services.notification_service import notification_worker
@@ -247,7 +300,10 @@ async def lifespan(app: FastAPI):
                 str(exc)
             )
 
-        # Stop Excel recorder.
+        # -------------------------------------------------
+        # STOP EXCEL RECORDER
+        # -------------------------------------------------
+
         try:
 
             await asyncio.to_thread(
@@ -265,7 +321,10 @@ async def lifespan(app: FastAPI):
                 str(exc)
             )
 
-        # Stop Kite WebSocket.
+        # -------------------------------------------------
+        # STOP KITE WEBSOCKET
+        # -------------------------------------------------
+
         try:
 
             kite_stream.stop()
@@ -277,7 +336,10 @@ async def lifespan(app: FastAPI):
                 str(exc)
             )
 
-        # Stop stock OI collector.
+        # -------------------------------------------------
+        # STOP STOCK OI COLLECTOR
+        # -------------------------------------------------
+
         try:
 
             stock_oi_collector.stop()
@@ -289,7 +351,10 @@ async def lifespan(app: FastAPI):
                 str(exc)
             )
 
-        # Stop existing OI session recorder.
+        # -------------------------------------------------
+        # STOP OI SESSION RECORDER
+        # -------------------------------------------------
+
         try:
 
             await asyncio.to_thread(
@@ -335,7 +400,12 @@ app.include_router(trade_setup_router)
 app.include_router(oi_reference_router)
 
 app.include_router(kite_login_router)
+
+# Authentication routes.
 app.include_router(auth_router)
+
+# Telegram OTP webhook route.
+app.include_router(telegram_router)
 
 # Excel recorder configuration API.
 app.include_router(trade_excel_router)
@@ -689,6 +759,7 @@ def option_chart_candles(
 # ---------------------------------------------------------
 
 @app.get("/api/chart/tick")
+
 def chart_tick(
 
     symbol: str = Query("NIFTY"),

@@ -5,7 +5,7 @@
     background: radial-gradient(circle at 20% 10%, #12304a, #06111e 55%, #030912);
     padding: 24px;
     color: #eaf4ff;
-    font-family: Inter, system-ui, sans-serif
+    font-family: Inter, system-ui, sans-serif;
 }
 
 .mm-auth-card {
@@ -17,24 +17,25 @@
     box-shadow: 0 24px 80px #0008;
     display: flex;
     flex-direction: column;
-    gap: 14px
+    gap: 14px;
 }
 
 .mm-auth-brand {
     font-weight: 800;
     color: #48dfbd;
-    letter-spacing: .4px
+    letter-spacing: .4px;
 }
 
 .mm-auth-card h1 {
     font-size: 26px;
-    margin: 8px 0 0
+    margin: 8px 0 0;
 }
 
 .mm-auth-sub {
     color: #91a9bd;
     font-size: 13px;
-    margin: 0 0 8px
+    margin: 0 0 8px;
+    line-height: 1.6;
 }
 
 .mm-auth-card label {
@@ -42,7 +43,7 @@
     flex-direction: column;
     gap: 7px;
     font-size: 13px;
-    color: #b9ccdc
+    color: #b9ccdc;
 }
 
 .mm-auth-card input,
@@ -55,12 +56,22 @@
     color: #eff8ff;
     padding: 12px;
     font: inherit;
-    outline: none
+    outline: none;
 }
 
 .mm-auth-card input:focus,
 .mm-auth-card select:focus {
-    border-color: #38d9b5
+    border-color: #38d9b5;
+}
+
+.mm-auth-card input:read-only {
+    opacity: .75;
+    cursor: not-allowed;
+}
+
+.mm-auth-card small {
+    color: #91a9bd;
+    font-size: 11px;
 }
 
 .mm-auth-submit {
@@ -71,12 +82,12 @@
     font-weight: 800;
     padding: 13px;
     cursor: pointer;
-    margin-top: 6px
+    margin-top: 6px;
 }
 
 .mm-auth-submit:disabled {
     opacity: .6;
-    cursor: wait
+    cursor: wait;
 }
 
 .mm-auth-link {
@@ -84,24 +95,43 @@
     border: 0;
     color: #69cdbd;
     cursor: pointer;
-    padding: 8px
+    padding: 8px;
+}
+
+.mm-telegram-link {
+    display: block;
+    text-align: center;
+    text-decoration: none;
+    border: 1px solid #299bd0;
+    border-radius: 8px;
+    background: #087db4;
+    color: #ffffff;
+    font-weight: 700;
+    padding: 13px;
+    transition: background .2s ease;
+}
+
+.mm-telegram-link:hover {
+    background: #096b99;
 }
 
 .mm-auth-error,
 .mm-auth-message {
     padding: 10px;
     border-radius: 7px;
-    font-size: 13px
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-line;
 }
 
 .mm-auth-error {
     background: #4a1b28;
-    color: #ffb9c6
+    color: #ffb9c6;
 }
 
 .mm-auth-message {
     background: #123b38;
-    color: #a9f4df
+    color: #a9f4df;
 }
 
 .mm-auth-loading {
@@ -109,7 +139,7 @@
     display: grid;
     place-items: center;
     background: #06111e;
-    color: #dcefff
+    color: #dcefff;
 }
 
 .mm-logout {
@@ -123,5 +153,5 @@
     border-radius: 8px;
     padding: 8px 12px;
     cursor: pointer;
-    font-size: 12px
+    font-size: 12px;
 }
