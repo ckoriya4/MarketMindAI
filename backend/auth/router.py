@@ -7,7 +7,7 @@ import secrets
 from fastapi import APIRouter, Depends, Header, HTTPException
 from psycopg.errors import UniqueViolation
 
-from ..services.database import get_db_connection
+from ..services.database import get_user_db_connection
 from ..services.telegram_service import send_telegram_message
 
 from .schemas import (
@@ -26,6 +26,7 @@ from .security import (
     utc_now,
 )
 
+
 logger = logging.getLogger("marketmind.auth")
 
 router = APIRouter(
@@ -34,7 +35,12 @@ router = APIRouter(
 )
 
 
+# =====================================================
+# CURRENT USER
+# =====================================================
+
 def current_user(authorization: str = Header(default="")):
+
     if not authorization.startswith("Bearer "):
         raise HTTPException(401, "Authentication required.")
 
@@ -42,6 +48,7 @@ def current_user(authorization: str = Header(default="")):
 
     try:
         user_id = decode_access_token(token)
+
     except Exception:
         raise HTTPException(
             401,
@@ -49,7 +56,8 @@ def current_user(authorization: str = Header(default="")):
         ) from None
 
     try:
-        with get_db_connection() as conn:
+        with get_user_db_connection() as conn:
+
             user = conn.execute(
                 """
                 SELECT
@@ -69,23 +77,41 @@ def current_user(authorization: str = Header(default="")):
 
     except Exception:
         logger.exception("Current user lookup failed")
+
         raise HTTPException(
-            503, "Unable to verify user session."
+            503,
+            "Unable to verify user session."
         ) from None
 
     if not user:
-        raise HTTPException(401, "User account is unavailable.")
+        raise HTTPException(
+            401,
+            "User account is unavailable."
+        )
 
     return user
 
 
-def _token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+# =====================================================
+# TOKEN HASH
+# =====================================================
 
+def _token_hash(token: str) -> str:
+
+    return hashlib.sha256(
+        token.encode("utf-8")
+    ).hexdigest()
+
+
+# =====================================================
+# TELEGRAM BOT LINK
+# =====================================================
 
 def _bot_link(token: str) -> str:
+
     username = os.getenv(
-        "TELEGRAM_BOT_USERNAME", ""
+        "TELEGRAM_BOT_USERNAME",
+        ""
     ).strip().lstrip("@")
 
     if not username:
@@ -103,15 +129,17 @@ def _bot_link(token: str) -> str:
 
 @router.post("/register")
 def register(data: RegisterRequest):
+
     full_name = data.full_name.strip()
     phone = data.phone.strip()
+
     password_hash = hash_password(data.password)
 
     raw_token = secrets.token_urlsafe(32)
     hashed_token = _token_hash(raw_token)
 
     try:
-        with get_db_connection() as conn:
+        with get_user_db_connection() as conn:
 
             # Remove expired pending registrations.
             conn.execute(
@@ -165,7 +193,10 @@ def register(data: RegisterRequest):
                     created_at
                 )
                 VALUES (
-                    %s, %s, %s, %s,
+                    %s,
+                    %s,
+                    %s,
+                    %s,
                     NOW() + INTERVAL '15 minutes',
                     NOW()
                 )
@@ -183,13 +214,16 @@ def register(data: RegisterRequest):
 
     except UniqueViolation:
         raise HTTPException(
-            409, "This phone number already has a registration."
+            409,
+            "This phone number already has a registration."
         ) from None
 
     except Exception:
         logger.exception("Registration creation failed")
+
         raise HTTPException(
-            503, "Unable to start registration. Please try again."
+            503,
+            "Unable to start registration. Please try again."
         ) from None
 
     return {
@@ -206,10 +240,11 @@ def register(data: RegisterRequest):
 
 @router.post("/verify")
 def verify_registration(data: VerifyRegistrationRequest):
+
     phone = data.phone.strip()
 
     try:
-        with get_db_connection() as conn:
+        with get_user_db_connection() as conn:
 
             row = conn.execute(
                 """
@@ -264,6 +299,7 @@ def verify_registration(data: VerifyRegistrationRequest):
             )
 
             if not valid:
+
                 conn.execute(
                     """
                     UPDATE mm_pending_registrations
@@ -274,7 +310,8 @@ def verify_registration(data: VerifyRegistrationRequest):
                 )
 
                 raise HTTPException(
-                    400, "Invalid or expired Telegram OTP."
+                    400,
+                    "Invalid or expired Telegram OTP."
                 )
 
             user = conn.execute(
@@ -351,9 +388,13 @@ def verify_registration(data: VerifyRegistrationRequest):
         ) from None
 
     except Exception:
-        logger.exception("Telegram registration verification failed")
+        logger.exception(
+            "Telegram registration verification failed"
+        )
+
         raise HTTPException(
-            503, "Could not complete registration."
+            503,
+            "Could not complete registration."
         ) from None
 
     return {
@@ -369,10 +410,12 @@ def verify_registration(data: VerifyRegistrationRequest):
 
 @router.post("/login")
 def login(data: LoginRequest):
+
     phone = data.identifier.strip()
 
     try:
-        with get_db_connection() as conn:
+        with get_user_db_connection() as conn:
+
             user = conn.execute(
                 """
                 SELECT
@@ -394,21 +437,27 @@ def login(data: LoginRequest):
 
     except Exception:
         logger.exception("Login database lookup failed")
+
         raise HTTPException(
-            503, "Login service temporarily unavailable."
+            503,
+            "Login service temporarily unavailable."
         ) from None
 
     if (
         not user
         or not user["is_active"]
-        or not verify_password(data.password, user["password_hash"])
+        or not verify_password(
+            data.password,
+            user["password_hash"]
+        )
     ):
         raise HTTPException(
-            401, "Invalid phone number or password."
+            401,
+            "Invalid phone number or password."
         )
 
-    # Existing email-verified and phone-verified accounts
-    # remain able to log in. New accounts use Telegram verification.
+    # Existing verified accounts remain able to log in.
+    # New accounts use Telegram verification.
     if not (
         user["telegram_verified"]
         or user["email_verified"]
@@ -445,7 +494,10 @@ def login(data: LoginRequest):
 
 @router.get("/me")
 def me(user=Depends(current_user)):
-    return {"user": user}
+
+    return {
+        "user": user
+    }
 
 
 # =====================================================
@@ -454,4 +506,7 @@ def me(user=Depends(current_user)):
 
 @router.post("/logout")
 def logout(user=Depends(current_user)):
-    return {"message": "Logged out."}
+
+    return {
+        "message": "Logged out."
+    }

@@ -1,13 +1,17 @@
 
+import hashlib
 import logging
 import os
 import secrets
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi import APIRouter, Header, HTTPException, Request
 
-from ..services.database import get_db_connection
+from ..services.database import get_user_db_connection
 from ..services.telegram_service import send_telegram_message
 from .security import make_otp, otp_digest
+
 
 logger = logging.getLogger("marketmind.telegram.webhook")
 
@@ -26,7 +30,8 @@ async def telegram_webhook(
     ),
 ):
     expected_secret = os.getenv(
-        "TELEGRAM_WEBHOOK_SECRET", ""
+        "TELEGRAM_WEBHOOK_SECRET",
+        "",
     ).strip()
 
     if (
@@ -36,12 +41,19 @@ async def telegram_webhook(
             expected_secret,
         )
     ):
-        raise HTTPException(403, "Invalid webhook secret.")
+        raise HTTPException(
+            403,
+            "Invalid webhook secret.",
+        )
 
     try:
         update = await request.json()
+
     except Exception:
-        raise HTTPException(400, "Invalid Telegram update.") from None
+        raise HTTPException(
+            400,
+            "Invalid Telegram update.",
+        ) from None
 
     message = update.get("message") or {}
     chat = message.get("chat") or {}
@@ -67,6 +79,7 @@ async def telegram_webhook(
             "Please start registration from the MarketMind AI website "
             "using your personal registration link.",
         )
+
         return {"ok": True}
 
     raw_token = parts[1].strip()
@@ -78,9 +91,8 @@ async def telegram_webhook(
             "Invalid registration link. Please register again "
             "from the MarketMind AI website.",
         )
-        return {"ok": True}
 
-    import hashlib
+        return {"ok": True}
 
     token_hash = hashlib.sha256(
         raw_token.encode("utf-8")
@@ -90,7 +102,7 @@ async def telegram_webhook(
     salt = secrets.token_hex(16)
 
     try:
-        with get_db_connection() as conn:
+        with get_user_db_connection() as conn:
 
             pending = conn.execute(
                 """
@@ -113,6 +125,7 @@ async def telegram_webhook(
                     "This registration link is invalid or expired. "
                     "Please register again on the website.",
                 )
+
                 return {"ok": True}
 
             # A registration link cannot be moved to another Telegram
@@ -126,19 +139,23 @@ async def telegram_webhook(
                     "This registration link has already been connected "
                     "to another Telegram account.",
                 )
+
                 return {"ok": True}
 
             if pending["otp_last_sent_at"] is not None:
-                from datetime import timedelta
-                from datetime import timezone
-                now = __import__("datetime").datetime.now(timezone.utc)
 
-                if now - pending["otp_last_sent_at"] < timedelta(seconds=60):
+                now = datetime.now(timezone.utc)
+
+                if (
+                    now - pending["otp_last_sent_at"]
+                    < timedelta(seconds=60)
+                ):
                     send_telegram_message(
                         int(chat_id),
                         "Your OTP was recently sent. Please check your "
                         "previous message and wait 60 seconds before retrying.",
                     )
+
                     return {"ok": True}
 
             if pending["otp_send_count"] >= 5:
@@ -147,6 +164,7 @@ async def telegram_webhook(
                     "OTP resend limit reached. Please start a new "
                     "registration on the website.",
                 )
+
                 return {"ok": True}
 
             conn.execute(
@@ -180,7 +198,9 @@ async def telegram_webhook(
         )
 
     except Exception:
-        logger.exception("Telegram registration OTP handling failed")
+        logger.exception(
+            "Telegram registration OTP handling failed"
+        )
 
         # Do not expose internal errors or tokens to Telegram.
         try:
@@ -189,7 +209,10 @@ async def telegram_webhook(
                 "We could not send your OTP right now. "
                 "Please try again after a minute.",
             )
+
         except Exception:
-            logger.exception("Could not send Telegram error message")
+            logger.exception(
+                "Could not send Telegram error message"
+            )
 
     return {"ok": True}
