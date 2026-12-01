@@ -16,8 +16,8 @@ def _require_secret():
         raise RuntimeError("JWT_SECRET must be set to a random value of at least 32 characters.")
 
 def hash_password(password: str) -> str:
-    if len(password) < 10:
-        raise ValueError("Password must contain at least 10 characters.")
+    if len(password) < 8:
+        raise ValueError("Password must contain at least 8 characters.")
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2**14, r=8, p=1)
     return "scrypt${}${}${}".format(
