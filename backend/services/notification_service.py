@@ -1,138 +1,13 @@
 
-import os
 import json
 import threading
 import logging
 
-import requests
-
-from .database import get_db_connection
+from .database import get_user_db_connection
+from .telegram_service import send_telegram_message
 
 
 log = logging.getLogger("marketmind.notifications")
-
-
-# =========================================================
-# RESEND EMAIL API
-# =========================================================
-
-RESEND_API_URL = "https://api.resend.com/emails"
-
-
-def _resend_send(to_email: str, subject: str, body: str):
-    """
-    Send email using Resend HTTP API.
-    Gmail SMTP is not used.
-    """
-
-    api_key = os.getenv("RESEND_API_KEY", "").strip()
-    sender = os.getenv("RESEND_FROM_EMAIL", "").strip()
-
-    if not api_key:
-        raise RuntimeError("RESEND_API_KEY is missing.")
-
-    if not sender:
-        raise RuntimeError(
-            "RESEND_FROM_EMAIL is missing. "
-            "Example: MarketMind AI <noreply@yourdomain.com>"
-        )
-
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
-    payload = {
-        "from": sender,
-        "to": [to_email],
-        "subject": subject,
-        "text": body,
-    }
-
-    try:
-        response = requests.post(
-            RESEND_API_URL,
-            headers=headers,
-            json=payload,
-            timeout=30,
-        )
-
-        if not response.ok:
-            log.error(
-                "Resend email failed. Status=%s Response=%s",
-                response.status_code,
-                response.text[:1000],
-            )
-
-        response.raise_for_status()
-
-        result = response.json()
-
-        log.info(
-            "Email successfully sent using Resend. "
-            "Recipient=%s EmailID=%s",
-            to_email,
-            result.get("id"),
-        )
-
-        return result.get("id")
-
-    except requests.RequestException:
-        log.exception(
-            "Resend email delivery failed. Recipient=%s",
-            to_email,
-        )
-        raise
-
-
-# =========================================================
-# REGISTRATION EMAIL OTP
-# =========================================================
-
-def send_email_otp(to_email: str, otp: str):
-    body = (
-        "Hello,\n\n"
-        "Your MarketMind AI verification code is:\n\n"
-        f"{otp}\n\n"
-        "This OTP expires in 10 minutes.\n"
-        "Do not share this code with anyone.\n\n"
-        "Regards,\n"
-        "MarketMind AI"
-    )
-
-    return _resend_send(
-        to_email,
-        "MarketMind AI - Email Verification",
-        body,
-    )
-
-
-# =========================================================
-# TWILIO COMPATIBILITY FUNCTIONS
-# Registration and notifications currently use EMAIL ONLY.
-# These functions are retained in case another module imports them.
-# They are intentionally disabled.
-# =========================================================
-
-def send_twilio_verification(phone: str, otp: str):
-    raise RuntimeError(
-        "Phone OTP verification is currently disabled. "
-        "Only email verification is enabled."
-    )
-
-
-def verify_twilio_code(phone: str, otp: str) -> bool:
-    raise RuntimeError(
-        "Phone OTP verification is currently disabled. "
-        "Only email verification is enabled."
-    )
-
-
-def send_twilio_message(to: str, body: str, channel: str):
-    raise RuntimeError(
-        "SMS and WhatsApp notifications are currently disabled. "
-        "Only email notifications are enabled."
-    )
 
 
 # =========================================================
@@ -176,7 +51,7 @@ def enqueue_signal_notification(signal: dict):
 
     signal_id = str(signal["unique_id"])
 
-    with get_db_connection() as conn:
+    with get_user_db_connection() as conn:
         conn.execute(
             """
             INSERT INTO mm_signal_outbox(
@@ -197,12 +72,12 @@ def enqueue_signal_notification(signal: dict):
 
 # =========================================================
 # PROCESS ONE SIGNAL
-# EMAIL ONLY
+# TELEGRAM ONLY
 # =========================================================
 
 def _deliver_one():
 
-    with get_db_connection() as conn:
+    with get_user_db_connection() as conn:
 
         event = conn.execute(
             """
@@ -210,7 +85,10 @@ def _deliver_one():
             FROM mm_signal_outbox
             WHERE (
                 status IN ('pending', 'retry')
-                AND next_attempt_at <= NOW()
+                AND (
+                    next_attempt_at IS NULL
+                    OR next_attempt_at <= NOW()
+                )
             )
             OR (
                 status = 'processing'
@@ -225,6 +103,9 @@ def _deliver_one():
         if not event:
             return False
 
+        signal_id = event["signal_id"]
+        payload = event["payload"]
+
         conn.execute(
             """
             UPDATE mm_signal_outbox
@@ -232,19 +113,16 @@ def _deliver_one():
                 attempts = attempts + 1
             WHERE signal_id = %s
             """,
-            (event["signal_id"],),
+            (signal_id,),
         )
-
-        payload = event["payload"]
-        signal_id = event["signal_id"]
 
     body = _signal_message(payload)
 
     # -----------------------------------------------------
-    # CREATE EMAIL DELIVERY ROWS ONLY
+    # CREATE TELEGRAM DELIVERY ROWS ONLY
     # -----------------------------------------------------
 
-    with get_db_connection() as conn:
+    with get_user_db_connection() as conn:
 
         conn.execute(
             """
@@ -257,13 +135,15 @@ def _deliver_one():
             )
             SELECT
                 %s,
-                id,
-                'email',
-                email,
+                u.id,
+                'telegram',
+                t.chat_id,
                 'pending'
-            FROM mm_users
-            WHERE is_active = TRUE
-              AND email_verified = TRUE
+            FROM mm_users u
+            INNER JOIN mm_user_telegram t
+                ON t.user_id = u.id
+            WHERE u.is_active = TRUE
+              AND u.telegram_verified = TRUE
             ON CONFLICT (
                 signal_id,
                 user_id,
@@ -274,43 +154,41 @@ def _deliver_one():
         )
 
     # -----------------------------------------------------
-    # LOAD PENDING EMAIL DELIVERIES
+    # LOAD PENDING TELEGRAM DELIVERIES
     # -----------------------------------------------------
 
-    with get_db_connection() as conn:
+    with get_user_db_connection() as conn:
 
         deliveries = conn.execute(
             """
-            SELECT
-                id,
-                channel,
-                destination
+            SELECT id, destination
             FROM mm_notification_deliveries
             WHERE signal_id = %s
-              AND channel = 'email'
+              AND channel = 'telegram'
               AND status IN ('pending', 'retry')
-              AND next_attempt_at <= NOW()
+              AND (
+                  next_attempt_at IS NULL
+                  OR next_attempt_at <= NOW()
+              )
             ORDER BY id
             """,
             (signal_id,),
         ).fetchall()
 
     # -----------------------------------------------------
-    # SEND EMAIL NOTIFICATIONS
+    # SEND TELEGRAM NOTIFICATIONS
     # -----------------------------------------------------
 
     for item in deliveries:
 
         try:
 
-            _resend_send(
-                item["destination"],
-                "MarketMind AI - New Signal",
+            send_telegram_message(
+                int(item["destination"]),
                 body,
             )
 
-            with get_db_connection() as conn:
-
+            with get_user_db_connection() as conn:
                 conn.execute(
                     """
                     UPDATE mm_notification_deliveries
@@ -322,15 +200,19 @@ def _deliver_one():
                     (item["id"],),
                 )
 
-        except Exception as exc:
-
-            log.exception(
-                "Email notification delivery failed: %s",
+            log.info(
+                "Telegram signal notification sent. DeliveryID=%s",
                 item["id"],
             )
 
-            with get_db_connection() as conn:
+        except Exception as exc:
 
+            log.exception(
+                "Telegram notification delivery failed: %s",
+                item["id"],
+            )
+
+            with get_user_db_connection() as conn:
                 conn.execute(
                     """
                     UPDATE mm_notification_deliveries
@@ -351,14 +233,14 @@ def _deliver_one():
     # UPDATE SIGNAL STATUS
     # -----------------------------------------------------
 
-    with get_db_connection() as conn:
+    with get_user_db_connection() as conn:
 
         remaining = conn.execute(
             """
             SELECT COUNT(*) AS n
             FROM mm_notification_deliveries
             WHERE signal_id = %s
-              AND channel = 'email'
+              AND channel = 'telegram'
               AND status IN ('pending', 'retry')
             """,
             (signal_id,),
@@ -414,7 +296,7 @@ class NotificationWorker:
 
         self._thread.start()
 
-        log.info("Notification worker started.")
+        log.info("Telegram notification worker started.")
 
     def stop(self):
 
@@ -423,7 +305,7 @@ class NotificationWorker:
         if self._thread:
             self._thread.join(timeout=10)
 
-        log.info("Notification worker stopped.")
+        log.info("Telegram notification worker stopped.")
 
     def _run(self):
 
@@ -434,7 +316,7 @@ class NotificationWorker:
 
             except Exception:
                 log.exception(
-                    "Notification worker cycle failed"
+                    "Telegram notification worker cycle failed"
                 )
                 worked = False
 

@@ -24,3 +24,7 @@ latest_nifty_chain.json
 .idea/
 .DS_Store
 Thumbs.db
+
+# Tailscale local state and credentials
+.tailscale/
+tailscaled.state
