@@ -12,8 +12,6 @@ import {
 } from "lightweight-charts";
 import { sessionData } from "./marketSession";
 import type { MarketSession } from "./marketSession";
-import { attachChartScrollbar } from "./chartScrollbar.js";
-import type { ChartScrollController } from "./chartScrollbar.js";
 import { findCrossovers } from "./oiCrossovers.js";
 import type { OICrossover } from "./oiCrossovers.js";
 import { continuousChanges } from "./continuousOi.js";
@@ -121,9 +119,7 @@ export default function OISignalChart({
   onOiUpdate?: (snapshot: OILiveSnapshot | null) => void;
 }) {
   const el = useRef<HTMLDivElement>(null);
-  const scrollEl = useRef<HTMLDivElement>(null);
   const chart = useRef<ReturnType<typeof createChart> | null>(null);
-  const scrollbar = useRef<ChartScrollController | null>(null);
 
   const hoverAtm = useRef(new Map<number, number>());
   const pairs = useRef(new Map<number, Pair>());
@@ -165,7 +161,7 @@ export default function OISignalChart({
 
   // Initialize chart.
   useEffect(() => {
-    if (!el.current || !scrollEl.current) return;
+    if (!el.current) return;
 
     const c = createChart(el.current, {
       autoSize: true,
@@ -185,7 +181,28 @@ export default function OISignalChart({
         timeVisible: true,
         secondsVisible: true,
         tickMarkFormatter: (t: Time) => istTime(Number(t)),
-        borderColor: "#1b3447"
+        borderColor: "#1b3447",
+        // Allow the user to pan across the complete loaded session history.
+        // Do not pin either edge or constrain the visible range.
+        fixLeftEdge: false,
+        fixRightEdge: false,
+        lockVisibleTimeRangeOnResize: false,
+        rightBarStaysOnScroll: false,
+        shiftVisibleRangeOnNewBar: false,
+        rightOffset: 5,
+        barSpacing: 6,
+        minBarSpacing: 0.5
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false
+      },
+      handleScale: {
+        axisPressedMouseMove: true,
+        mouseWheel: true,
+        pinch: true
       },
       localization: {
         timeFormatter: (t: Time) => istTime(Number(t))
@@ -201,8 +218,6 @@ export default function OISignalChart({
       visible: true,
       borderColor: "#a974ed"
     });
-
-    scrollbar.current = attachChartScrollbar(c, scrollEl.current);
 
     c.subscribeCrosshairMove(p => {
       let found: {
@@ -231,8 +246,6 @@ export default function OISignalChart({
     });
 
     return () => {
-      scrollbar.current?.destroy();
-      scrollbar.current = null;
       pairs.current.clear();
       c.remove();
       chart.current = null;
@@ -388,8 +401,12 @@ export default function OISignalChart({
     if (!data || !c) return;
 
     const key = `${symbol}:${data.scope}:${mode}`;
+    const isNewSeriesSet = rendered.current !== key;
+    const previousVisibleRange = isNewSeriesSet
+      ? null
+      : c.timeScale().getVisibleLogicalRange();
 
-    if (rendered.current !== key) {
+    if (isNewSeriesSet) {
       for (const pair of pairs.current.values()) {
         c.removeSeries(pair.put);
         c.removeSeries(pair.call);
@@ -569,43 +586,43 @@ export default function OISignalChart({
       );
     }
 
-    scrollbar.current?.setExtent(
-      Math.floor(
-        (data.session.close - data.session.open) / 60
-      ) + 1
-    );
-
-    if (fitted.current !== key) {
-      scrollbar.current?.showWindow(
-        Math.floor(
-          (data.latest.time - data.session.open) / 60
-        ),
-        120
-      );
-
-      fitted.current = key;
+    // Preserve the exact visible logical range during live polling. This is
+    // what prevents every 3-second refresh from jumping the user back to now.
+    if (previousVisibleRange) {
+      c.timeScale().setVisibleLogicalRange(previousVisibleRange);
+    } else if (fitted.current !== key && data.latest?.time) {
+      // First load only: start at the latest selected window. The complete
+      // session remains loaded and can be reached by dragging/wheeling left.
+      const to = Math.floor(data.latest.time) as UTCTimestamp;
+      const from = Math.max(
+        Math.floor(data.session.open),
+        Math.floor(data.latest.time - chartWindowSeconds[chartWindow])
+      ) as UTCTimestamp;
+      if (Number(to) > Number(from)) {
+        c.timeScale().setVisibleRange({ from, to });
+      }
     }
 
+    fitted.current = key;
     setHover(null);
   }, [data, mode, symbol]);
 
-  // The API continues polling every 3 seconds. This control changes the
-  // visible chart window without changing the backend sampling frequency.
+  // Changing a View button intentionally moves to the latest selected window.
+  // Subsequent live polling preserves the user's manual historical position.
   useEffect(() => {
     const c = chart.current;
     if (!c || !data?.latest?.time) return;
 
     const to = Math.floor(data.latest.time) as UTCTimestamp;
-    const seconds = chartWindowSeconds[chartWindow];
     const from = Math.max(
       Math.floor(data.session.open),
-      Math.floor(data.latest.time - seconds)
+      Math.floor(data.latest.time - chartWindowSeconds[chartWindow])
     ) as UTCTimestamp;
 
     if (Number(to) > Number(from)) {
       c.timeScale().setVisibleRange({ from, to });
     }
-  }, [data, chartWindow]);
+  }, [chartWindow]);
 
   // Draw crossover intersections.
   useEffect(() => {
@@ -1165,13 +1182,6 @@ export default function OISignalChart({
           </div>
         )}
       </div>
-
-      <div
-        className="chart-horizontal-scroll"
-        ref={scrollEl}
-        tabIndex={0}
-        aria-label="Scroll dynamic OI history horizontally"
-      />
 
       <div className="oi-caption" role="status">
         {crosses.length ? (
