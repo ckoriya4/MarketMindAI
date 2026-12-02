@@ -10,6 +10,7 @@ import {
   type ISeriesApi,
   type UTCTimestamp
 } from "lightweight-charts";
+
 import { sessionData } from "./marketSession";
 import type { MarketSession } from "./marketSession";
 import { findCrossovers } from "./oiCrossovers.js";
@@ -17,6 +18,7 @@ import type { OICrossover } from "./oiCrossovers.js";
 import { continuousChanges } from "./continuousOi.js";
 import { makeSegments } from "./dynamicSeries";
 import type { DynamicOIPoint } from "./dynamicSeries";
+import { attachChartScrollbar } from "./chartScrollbar.js";
 import { apiUrl } from "./config/api";
 
 interface OIData {
@@ -57,7 +59,6 @@ interface OIData {
   segment_points: number;
 }
 
-// Live OI snapshot passed to App.tsx for notification calculation.
 export interface OILiveSnapshot {
   putOI: number;
   callOI: number;
@@ -66,11 +67,7 @@ export interface OILiveSnapshot {
   expiry: string;
 }
 
-type LineKey =
-  | "put"
-  | "call"
-  | "average";
-
+type LineKey = "put" | "call" | "average";
 type ChartWindow = "3s" | "5s" | "3m" | "5m";
 
 const chartWindowSeconds: Record<ChartWindow, number> = {
@@ -106,8 +103,6 @@ const istTime = (t: number) =>
 
 const number = (n: number) => n.toLocaleString("en-IN");
 
-// numStrikes remains accepted for existing App.tsx.
-// Wide table range does not control this near-ATM graph.
 export default function OISignalChart({
   symbol = "NIFTY",
   expiry,
@@ -119,7 +114,13 @@ export default function OISignalChart({
   onOiUpdate?: (snapshot: OILiveSnapshot | null) => void;
 }) {
   const el = useRef<HTMLDivElement>(null);
+  const scrollHost = useRef<HTMLDivElement>(null);
+
   const chart = useRef<ReturnType<typeof createChart> | null>(null);
+
+  const scrollbar = useRef<
+    ReturnType<typeof attachChartScrollbar> | null
+  >(null);
 
   const hoverAtm = useRef(new Map<number, number>());
   const pairs = useRef(new Map<number, Pair>());
@@ -159,7 +160,7 @@ export default function OISignalChart({
 
   const [now, setNow] = useState(Date.now());
 
-  // Initialize chart.
+  // Initialize chart and attach the horizontal scrollbar.
   useEffect(() => {
     if (!el.current) return;
 
@@ -182,8 +183,6 @@ export default function OISignalChart({
         secondsVisible: true,
         tickMarkFormatter: (t: Time) => istTime(Number(t)),
         borderColor: "#1b3447",
-        // Allow the user to pan across the complete loaded session history.
-        // Do not pin either edge or constrain the visible range.
         fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
@@ -213,6 +212,14 @@ export default function OISignalChart({
     });
 
     chart.current = c;
+
+    // Attach native horizontal scrollbar.
+    if (scrollHost.current) {
+      scrollbar.current = attachChartScrollbar(
+        c,
+        scrollHost.current
+      );
+    }
 
     c.priceScale("left").applyOptions({
       visible: true,
@@ -246,6 +253,9 @@ export default function OISignalChart({
     });
 
     return () => {
+      scrollbar.current?.destroy();
+      scrollbar.current = null;
+
       pairs.current.clear();
       c.remove();
       chart.current = null;
@@ -318,7 +328,6 @@ export default function OISignalChart({
           );
         }
 
-        // Prevent displaying another market's response.
         if (
           result.symbol &&
           String(result.symbol).toUpperCase() !== symbol.toUpperCase()
@@ -368,8 +377,7 @@ export default function OISignalChart({
     return () => clearInterval(timer);
   }, []);
 
-  // Send the exact live chart OI values to App.tsx.
-  // No additional API request or polling timer is created.
+  // Send exact live chart OI values to App.tsx.
   useEffect(() => {
     if (!data || error) {
       onOiUpdate?.(null);
@@ -402,6 +410,7 @@ export default function OISignalChart({
 
     const key = `${symbol}:${data.scope}:${mode}`;
     const isNewSeriesSet = rendered.current !== key;
+
     const previousVisibleRange = isNewSeriesSet
       ? null
       : c.timeScale().getVisibleLogicalRange();
@@ -503,31 +512,21 @@ export default function OISignalChart({
 
       pair.atm = group.atm;
 
-      const current = true;
-
       pair.put.applyOptions({
-        lastValueVisible: current,
-        priceLineVisible: current,
-        title: current
-          ? mode === "total"
-            ? "A · Put OI"
-            : "A · Put ΔOI"
-          : ""
+        lastValueVisible: true,
+        priceLineVisible: true,
+        title: mode === "total" ? "A · Put OI" : "A · Put ΔOI"
       });
 
       pair.call.applyOptions({
-        lastValueVisible: current,
-        priceLineVisible: current,
-        title: current
-          ? mode === "total"
-            ? "B · Call OI"
-            : "B · Call ΔOI"
-          : ""
+        lastValueVisible: true,
+        priceLineVisible: true,
+        title: mode === "total" ? "B · Call OI" : "B · Call ΔOI"
       });
 
       pair.average.applyOptions({
-        lastValueVisible: current,
-        priceLineVisible: current,
+        lastValueVisible: true,
+        priceLineVisible: true,
         title: "Average · (A+B)/2"
       });
 
@@ -586,18 +585,25 @@ export default function OISignalChart({
       );
     }
 
-    // Preserve the exact visible logical range during live polling. This is
-    // what prevents every 3-second refresh from jumping the user back to now.
+    // Set the full session extent for the native scrollbar.
+    // sessionData provides minute anchors from session.open to session.close.
+    const sessionMinutes = Math.floor(
+      (data.session.close - data.session.open) / 60
+    ) + 1;
+
+    scrollbar.current?.setExtent(sessionMinutes);
+
+    // Preserve the user's historical chart position during live polling.
     if (previousVisibleRange) {
       c.timeScale().setVisibleLogicalRange(previousVisibleRange);
     } else if (fitted.current !== key && data.latest?.time) {
-      // First load only: start at the latest selected window. The complete
-      // session remains loaded and can be reached by dragging/wheeling left.
       const to = Math.floor(data.latest.time) as UTCTimestamp;
+
       const from = Math.max(
         Math.floor(data.session.open),
         Math.floor(data.latest.time - chartWindowSeconds[chartWindow])
       ) as UTCTimestamp;
+
       if (Number(to) > Number(from)) {
         c.timeScale().setVisibleRange({ from, to });
       }
@@ -607,13 +613,14 @@ export default function OISignalChart({
     setHover(null);
   }, [data, mode, symbol]);
 
-  // Changing a View button intentionally moves to the latest selected window.
-  // Subsequent live polling preserves the user's manual historical position.
+  // Changing a View button moves to the latest selected time window.
   useEffect(() => {
     const c = chart.current;
+
     if (!c || !data?.latest?.time) return;
 
     const to = Math.floor(data.latest.time) as UTCTimestamp;
+
     const from = Math.max(
       Math.floor(data.session.open),
       Math.floor(data.latest.time - chartWindowSeconds[chartWindow])
@@ -840,7 +847,6 @@ export default function OISignalChart({
         };
       });
 
-      // Keep labels clickable even when two latest values are very close.
       for (const side of ["left", "right"] as const) {
         const group = rows
           .filter(r => r.side === side)
@@ -918,13 +924,11 @@ export default function OISignalChart({
     data.status !== "fresh" ||
     now / 1000 - data.quote_time > 30;
 
-  // CALL BUY / PUT BUY signal based on Total OI.
   const putSumOI = Number(data?.latest.put_oi);
   const callSumOI = Number(data?.latest.call_oi);
 
   const oiDifference = Math.abs(putSumOI - callSumOI);
-
-  const OI_THRESHOLD = 10_00_000; // 10 lakh
+  const OI_THRESHOLD = 10_00_000;
 
   const bias = !data
     ? "WAITING FOR OI"
@@ -1015,6 +1019,7 @@ export default function OISignalChart({
         <small style={{ color: "#9cb0c6", marginRight: 3 }}>
           View:
         </small>
+
         {(["3s", "5s", "3m", "5m"] as ChartWindow[]).map(window => (
           <button
             key={window}
@@ -1035,6 +1040,7 @@ export default function OISignalChart({
             {window}
           </button>
         ))}
+
         <small style={{ color: "#71899d", marginLeft: 4 }}>
           Auto refresh: 3 sec
         </small>
@@ -1078,6 +1084,15 @@ export default function OISignalChart({
 
       <div style={{ position: "relative" }}>
         <div className="oi-plot" ref={el} />
+
+        {/* Visible horizontal scrollbar */}
+        <div
+          ref={scrollHost}
+          className="chart-scroll-host"
+          aria-label="Scroll through the full market session"
+          role="scrollbar"
+          aria-orientation="horizontal"
+        />
 
         {axisButtons.map(item => (
           <button
@@ -1177,8 +1192,6 @@ export default function OISignalChart({
             <span style={{ color: "#ffdd00" }}>
               — Average: {number((hover.a + hover.b) / 2)}
             </span>
-            <br />
-
           </div>
         )}
       </div>
@@ -1202,13 +1215,7 @@ export default function OISignalChart({
         ) : (
           "No confirmed crossover in the available continuous line history."
         )}
-
         <br />
-
-        {/* Circled × shows an estimated line intersection; arrow shows the
-        confirming observation. Markers use completed displayed minutes;
-        label time is the confirming observation, not an exact intraminute
-        intersection. Historical markers are not current trade recommendations. */}
       </div>
 
       <div className="oi-values">
