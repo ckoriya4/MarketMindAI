@@ -32,10 +32,22 @@ export interface ChartStats {
   mfi14?: number | null;
   pvt?: number | null;
 
-  // Previous PVT values for real crossover detection.
+  // Previous PVT values for trend confirmation.
   pvt_previous?: number | null;
   pvt_signal_line?: number | null;
   pvt_signal_line_previous?: number | null;
+
+  // Previous and current plotted MA8/WMA8 values.
+  ma8_previous?: number | null;
+  wma8_previous?: number | null;
+  crossover_direction?: "BULLISH" | "BEARISH" | "NONE";
+  crossover_confirmed?: boolean;
+
+  // Feed and candle quality used by the crossover entry gate.
+  quote_status?: string;
+  quote_time?: number | null;
+  last_candle_closed?: boolean;
+  chart_timeframe?: string;
 
   // Separate 15-minute trend values.
   trend15_ema9?: number | null;
@@ -45,7 +57,7 @@ export interface ChartStats {
   ma8: number | null;
   wma8: number | null;
 
-  [key: string]: number | string | null | undefined;
+  [key: string]: number | string | boolean | null | undefined;
 }
 
 interface Point {
@@ -887,16 +899,76 @@ export default function IndicatorCandleChart({
           latestCandleTime
         );
 
+        // Previous values are read from the same plotted indicator
+        // series, aligned to the immediately preceding candle.
+        const previousCandleTime = Number(
+          bars[bars.length - 2]?.time
+        );
+
+        const previousChartMa8 = Number.isFinite(previousCandleTime)
+          ? getIndicatorValueAtTime(data.ma8, previousCandleTime)
+          : null;
+
+        const previousChartWma8 = Number.isFinite(previousCandleTime)
+          ? getIndicatorValueAtTime(data.wma8, previousCandleTime)
+          : null;
+
+        let crossoverDirection: "BULLISH" | "BEARISH" | "NONE" = "NONE";
+
+        if (
+          previousChartMa8 !== null &&
+          previousChartWma8 !== null &&
+          chartMa8 !== null &&
+          chartWma8 !== null
+        ) {
+          if (
+            previousChartWma8 <= previousChartMa8 &&
+            chartWma8 > chartMa8
+          ) {
+            crossoverDirection = "BULLISH";
+          } else if (
+            previousChartWma8 >= previousChartMa8 &&
+            chartWma8 < chartMa8
+          ) {
+            crossoverDirection = "BEARISH";
+          }
+        }
+
+        const quoteTime = getNumber(data.quote_time);
+        const quoteIsFresh =
+          quoteStatus === "fresh" &&
+          quoteTime !== null &&
+          Date.now() / 1000 - quoteTime <= 90;
+        const lastCandleClosed = data.last_candle_closed === true;
+        const isFifteenMinuteChart =
+          selectedTimeframe.toLowerCase() === "15m";
+
+        const crossoverConfirmed =
+          quoteIsFresh &&
+          lastCandleClosed &&
+          isFifteenMinuteChart &&
+          crossoverDirection !== "NONE";
+
         const value: ChartStats = {
           ...data.indicators,
 
           // These are exactly the values plotted by the chart overlays.
           ma8: chartMa8,
           wma8: chartWma8,
+          ma8_previous: previousChartMa8,
+          wma8_previous: previousChartWma8,
+          crossover_direction: crossoverDirection,
+          crossover_confirmed: crossoverConfirmed,
+
+          // Verified Kite feed/candle state for signal eligibility.
+          quote_status: String(quoteStatus || "unknown"),
+          quote_time: quoteTime,
+          last_candle_closed: lastCandleClosed,
+          chart_timeframe: selectedTimeframe,
 
           instrument: data.instrument,
 
-          // Previous PVT values for true crossover checks.
+          // Previous PVT values for trend confirmation.
           pvt_previous: pvtPrevious,
           pvt_signal_line_previous: pvtSignalLinePrevious,
 

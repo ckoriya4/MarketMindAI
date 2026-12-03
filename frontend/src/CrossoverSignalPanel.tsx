@@ -1,4 +1,3 @@
-
 import { useMemo } from "react";
 import type { ChartStats } from "./IndicatorCandleChart";
 
@@ -22,6 +21,7 @@ interface Props {
 }
 
 type FilterStatus = "PASS" | "FAIL" | "WAITING";
+type Signal = "CALL BUY" | "PUT BUY" | "WATCH CALL" | "WATCH PUT" | "HOLD";
 
 interface Filter {
     name: string;
@@ -36,22 +36,15 @@ export default function CrossoverSignalPanel({
     stocks,
     stockMetadata
 }: Props) {
-
     const result = useMemo(() => {
-
-        const getNumber = (value: unknown): number | null => {
-            if (
-                typeof value !== "number" ||
-                !Number.isFinite(value)
-            ) {
-                return null;
-            }
-
-            return value;
-        };
+        const getNumber = (value: unknown): number | null =>
+            typeof value === "number" && Number.isFinite(value)
+                ? value
+                : null;
 
         const getChange = (row: string[]) => {
-            const metadataValue = stockMetadata[row[0]]?.change_pct;
+            const symbol = String(row[0] ?? "").toUpperCase();
+            const metadataValue = stockMetadata[symbol]?.change_pct;
 
             if (
                 typeof metadataValue === "number" &&
@@ -61,9 +54,7 @@ export default function CrossoverSignalPanel({
             }
 
             const parsed = Number(
-                String(row[2] ?? "")
-                    .replace(/[%+,]/g, "")
-                    .trim()
+                String(row[2] ?? "").replace(/[%+,]/g, "").trim()
             );
 
             return Number.isFinite(parsed) ? parsed : null;
@@ -71,276 +62,136 @@ export default function CrossoverSignalPanel({
 
         const validChanges = stocks
             .map(row => ({
-                symbol: row[0],
+                symbol: String(row[0] ?? "").toUpperCase().replace(/[^A-Z]/g, ""),
                 change: getChange(row)
             }))
             .filter(
                 (row): row is { symbol: string; change: number } =>
-                    row.change !== null
+                    row.symbol.length > 0 && row.change !== null
             );
 
-        const advances = validChanges.filter(
-            row => row.change > 0
-        ).length;
+        const advances = validChanges.filter(row => row.change > 0).length;
+        const declines = validChanges.filter(row => row.change < 0).length;
+        const netBreadth = advances - declines;
 
-        const declines = validChanges.filter(
-            row => row.change < 0
-        ).length;
-
-        // --------------------------------------------------
-        // 1. TOP-WEIGHTED STOCKS
-        // CALL: all three positive.
-        // PUT: all three negative.
-        // --------------------------------------------------
-
-        const leaders = [
-            "HDFCBANK",
-            "RELIANCE",
-            "ICICIBANK"
-        ];
-
+        // 1. Top-weighted stocks: all three must agree directionally.
+        const leaders = ["HDFCBANK", "RELIANCE", "ICICIBANK"];
         const leaderRows = leaders.map(symbol =>
-            validChanges.find(row =>
-                row.symbol
-                    .toUpperCase()
-                    .replace(/[^A-Z]/g, "")
-                    .includes(symbol)
-            )
+            validChanges.find(row => row.symbol.includes(symbol))
         );
-
         const leadersAvailable = leaderRows.every(Boolean);
 
-        const callLeaderStatus: FilterStatus =
-            !leadersAvailable
-                ? "WAITING"
-                : leaderRows.every(row => row!.change > 0)
-                    ? "PASS"
-                    : "FAIL";
+        const callLeaderStatus: FilterStatus = !leadersAvailable
+            ? "WAITING"
+            : leaderRows.every(row => row!.change > 0)
+                ? "PASS"
+                : "FAIL";
 
-        const putLeaderStatus: FilterStatus =
-            !leadersAvailable
-                ? "WAITING"
-                : leaderRows.every(row => row!.change < 0)
-                    ? "PASS"
-                    : "FAIL";
+        const putLeaderStatus: FilterStatus = !leadersAvailable
+            ? "WAITING"
+            : leaderRows.every(row => row!.change < 0)
+                ? "PASS"
+                : "FAIL";
 
-        // --------------------------------------------------
-        // 2. ADVANCE / DECLINE
-        // CALL: advances >= 35.
-        // PUT: declines >= 35.
-        // --------------------------------------------------
-
+        // 2. Advance/decline uses NET breadth, not raw advances/declines.
         const breadthAvailable = validChanges.length >= 35;
+        const callBreadthStatus: FilterStatus = !breadthAvailable
+            ? "WAITING"
+            : netBreadth >= 35
+                ? "PASS"
+                : "FAIL";
+        const putBreadthStatus: FilterStatus = !breadthAvailable
+            ? "WAITING"
+            : netBreadth <= -35
+                ? "PASS"
+                : "FAIL";
 
-        const callBreadthStatus: FilterStatus =
-            !breadthAvailable
-                ? "WAITING"
-                : advances >= 35
-                    ? "PASS"
-                    : "FAIL";
-
-        const putBreadthStatus: FilterStatus =
-            !breadthAvailable
-                ? "WAITING"
-                : declines >= 35
-                    ? "PASS"
-                    : "FAIL";
-
-        // --------------------------------------------------
-        // 3. MONEY FLOW INDEX
-        // CALL: MFI > 50 and < 70.
-        // PUT: MFI > 30 and < 50.
-        // --------------------------------------------------
-
+        // 3. MFI: 50 is neutral; above is CALL bias, below is PUT bias.
         const mfiValue = getNumber(stats?.mfi14);
-
-        const mfiSignal =
-            typeof stats?.mfi_signal === "string"
-                ? stats.mfi_signal.toUpperCase()
-                : null;
-
-        const callMfiStatus: FilterStatus =
-            mfiValue === null
-                ? "WAITING"
-                : mfiValue > 50 && mfiValue < 70
-                    ? "PASS"
-                    : "FAIL";
-
-        const putMfiStatus: FilterStatus =
-            mfiValue === null
-                ? "WAITING"
-                : mfiValue > 30 && mfiValue < 50
-                    ? "PASS"
-                    : "FAIL";
+        const mfiSignal = typeof stats?.mfi_signal === "string"
+            ? stats.mfi_signal.toUpperCase()
+            : null;
+        const callMfiStatus: FilterStatus = mfiValue === null
+            ? "WAITING"
+            : mfiValue > 50 ? "PASS" : "FAIL";
+        const putMfiStatus: FilterStatus = mfiValue === null
+            ? "WAITING"
+            : mfiValue < 50 ? "PASS" : "FAIL";
 
         let mfiDetail = "Waiting for actual MFI data";
-
         if (mfiValue !== null) {
-            let zone = "";
-
-            if (mfiValue >= 80) {
-                zone = "Overbought";
-            } else if (mfiValue >= 70) {
-                zone = "Above preferred range";
-            } else if (mfiValue <= 20) {
-                zone = "Oversold";
-            } else if (mfiValue <= 30) {
-                zone = "Below preferred range";
-            } else if (mfiValue < 50) {
-                zone = "PUT range";
-            } else if (mfiValue < 70) {
-                zone = "CALL range";
-            } else {
-                zone = "Outside preferred range";
-            }
-
-            mfiDetail =
-                `MFI ${mfiValue.toFixed(2)} · ${zone}`;
-
-            if (
-                mfiSignal &&
-                mfiSignal !== "UNAVAILABLE"
-            ) {
+            const zone = mfiValue > 50
+                ? "CALL bias"
+                : mfiValue < 50
+                    ? "PUT bias"
+                    : "Neutral";
+            mfiDetail = `MFI ${mfiValue.toFixed(2)} · ${zone} · CALL > 50 · PUT < 50`;
+            if (mfiSignal && mfiSignal !== "UNAVAILABLE") {
                 mfiDetail += ` · ${mfiSignal}`;
             }
-
-            mfiDetail += " · CALL: 50–70 · PUT: 30–50";
         }
 
-        // --------------------------------------------------
-        // 4. PRICE VOLUME TREND
-        // CALL: PVT crosses above EMA9.
-        // PUT: PVT crosses below EMA9.
-        // --------------------------------------------------
-
+        // 4. PVT trend: direction and position versus its signal line.
         const pvtValue = getNumber(stats?.pvt);
-
-        const pvtSignalLine = getNumber(
-            stats?.pvt_signal_line
-        );
-
-        const previousPvt = getNumber(
-            stats?.pvt_previous
-        );
-
-        const previousPvtSignalLine = getNumber(
-            stats?.pvt_signal_line_previous
-        );
-
+        const pvtPrevious = getNumber(stats?.pvt_previous);
+        const pvtSignalLine = getNumber(stats?.pvt_signal_line);
         const pvtAvailable =
             pvtValue !== null &&
-            pvtSignalLine !== null &&
-            previousPvt !== null &&
-            previousPvtSignalLine !== null;
+            pvtPrevious !== null &&
+            pvtSignalLine !== null;
 
-        const callPvtStatus: FilterStatus =
-            !pvtAvailable
-                ? "WAITING"
-                : previousPvt! <= previousPvtSignalLine! &&
-                    pvtValue! > pvtSignalLine!
-                    ? "PASS"
-                    : "FAIL";
+        const callPvtStatus: FilterStatus = !pvtAvailable
+            ? "WAITING"
+            : pvtValue! > pvtPrevious! && pvtValue! > pvtSignalLine!
+                ? "PASS"
+                : "FAIL";
+        const putPvtStatus: FilterStatus = !pvtAvailable
+            ? "WAITING"
+            : pvtValue! < pvtPrevious! && pvtValue! < pvtSignalLine!
+                ? "PASS"
+                : "FAIL";
 
-        const putPvtStatus: FilterStatus =
-            !pvtAvailable
-                ? "WAITING"
-                : previousPvt! >= previousPvtSignalLine! &&
-                    pvtValue! < pvtSignalLine!
-                    ? "PASS"
-                    : "FAIL";
+        const pvtDetail = pvtAvailable
+            ? `PVT ${pvtValue!.toFixed(2)} · Previous ${pvtPrevious!.toFixed(2)} · EMA9 ${pvtSignalLine!.toFixed(2)} · ${pvtValue! > pvtPrevious! ? "rising" : pvtValue! < pvtPrevious! ? "falling" : "flat"}`
+            : "Waiting for current/previous PVT and PVT signal-line data";
 
-        let pvtDetail =
-            "Waiting for actual PVT crossover data";
-
-        if (pvtAvailable) {
-            pvtDetail =
-                `PVT ${pvtValue!.toFixed(2)} · ` +
-                `EMA9 ${pvtSignalLine!.toFixed(2)} · ` +
-                "Crossover checked";
-        } else if (pvtValue !== null) {
-            pvtDetail =
-                `PVT ${pvtValue.toFixed(2)} · Waiting for previous PVT values`;
-        }
-
-        // --------------------------------------------------
-        // 5. VWAP
-        // CALL: price above VWAP.
-        // PUT: price below VWAP.
-        // --------------------------------------------------
-
+        // 5. VWAP position. Repeated VWAP crosses are not inferred here.
         const ltp = getNumber(stats?.ltp);
         const vwap = getNumber(stats?.vwap);
+        const vwapAvailable = ltp !== null && vwap !== null;
+        const callVwapStatus: FilterStatus = !vwapAvailable
+            ? "WAITING"
+            : ltp! > vwap! ? "PASS" : "FAIL";
+        const putVwapStatus: FilterStatus = !vwapAvailable
+            ? "WAITING"
+            : ltp! < vwap! ? "PASS" : "FAIL";
+        const vwapDetail = vwapAvailable
+            ? `Price ${ltp!.toFixed(2)} · VWAP ${vwap!.toFixed(2)}`
+            : "Waiting for actual contract price and VWAP";
 
-        const vwapAvailable =
-            ltp !== null && vwap !== null;
-
-        const callVwapStatus: FilterStatus =
-            !vwapAvailable
-                ? "WAITING"
-                : ltp! > vwap!
-                    ? "PASS"
-                    : "FAIL";
-
-        const putVwapStatus: FilterStatus =
-            !vwapAvailable
-                ? "WAITING"
-                : ltp! < vwap!
-                    ? "PASS"
-                    : "FAIL";
-
-        const vwapDetail =
-            vwapAvailable
-                ? `Price ${ltp!.toFixed(2)} · VWAP ${vwap!.toFixed(2)}`
-                : "Waiting for actual contract price and VWAP";
-
-        // --------------------------------------------------
-        // 6. 15-MINUTE TREND
-        // CALL: EMA9 > EMA21.
-        // PUT: EMA9 < EMA21.
-        // --------------------------------------------------
-
-        const trend15Ema9 = getNumber(
-            stats?.trend15_ema9
-        );
-
-        const trend15Ema21 = getNumber(
-            stats?.trend15_ema21
-        );
-
-        const trend15Available =
-            trend15Ema9 !== null &&
-            trend15Ema21 !== null;
-
-        const callTrendStatus: FilterStatus =
-            !trend15Available
-                ? "WAITING"
-                : trend15Ema9! > trend15Ema21!
-                    ? "PASS"
-                    : "FAIL";
-
-        const putTrendStatus: FilterStatus =
-            !trend15Available
-                ? "WAITING"
-                : trend15Ema9! < trend15Ema21!
-                    ? "PASS"
-                    : "FAIL";
-
-        // --------------------------------------------------
-        // FILTERS
-        // --------------------------------------------------
+        // 6. Separate 15-minute EMA trend.
+        const trend15Ema9 = getNumber(stats?.trend15_ema9);
+        const trend15Ema21 = getNumber(stats?.trend15_ema21);
+        const trend15Available = trend15Ema9 !== null && trend15Ema21 !== null;
+        const callTrendStatus: FilterStatus = !trend15Available
+            ? "WAITING"
+            : trend15Ema9! > trend15Ema21! ? "PASS" : "FAIL";
+        const putTrendStatus: FilterStatus = !trend15Available
+            ? "WAITING"
+            : trend15Ema9! < trend15Ema21! ? "PASS" : "FAIL";
 
         const filters: Filter[] = [
             {
                 name: "Top-weighted stocks",
                 detail: leadersAvailable
-                    ? "HDFC Bank, Reliance and ICICI Bank · All positive / all negative"
+                    ? "HDFC Bank, Reliance and ICICI Bank · All three must agree"
                     : "Waiting for HDFC Bank, Reliance and ICICI Bank quotes",
                 callStatus: callLeaderStatus,
                 putStatus: putLeaderStatus
             },
             {
                 name: "Advance / Decline",
-                detail: `${advances} advances · ${declines} declines · Required: 35`,
+                detail: `${advances} advances · ${declines} declines · Net ${netBreadth >= 0 ? "+" : ""}${netBreadth} · Required net ±35`,
                 callStatus: callBreadthStatus,
                 putStatus: putBreadthStatus
             },
@@ -372,185 +223,150 @@ export default function CrossoverSignalPanel({
             }
         ];
 
-        // --------------------------------------------------
-        // DIRECTIONAL SCORES
-        // These remain separate for trading decisions.
-        // --------------------------------------------------
+        const count = (direction: "call" | "put", status: FilterStatus) =>
+            filters.filter(filter =>
+                (direction === "call" ? filter.callStatus : filter.putStatus) === status
+            ).length;
 
-        const callPassed = filters.filter(
-            filter => filter.callStatus === "PASS"
-        ).length;
+        const callPassed = count("call", "PASS");
+        const putPassed = count("put", "PASS");
+        const callWaiting = count("call", "WAITING");
+        const putWaiting = count("put", "WAITING");
+        const callFailed = count("call", "FAIL");
+        const putFailed = count("put", "FAIL");
 
-        const putPassed = filters.filter(
-            filter => filter.putStatus === "PASS"
-        ).length;
+        // The WMA8/MA8 cross is a separate trigger, not a seventh score filter.
+        const crossoverDirection = stats?.crossover_direction ?? "NONE";
+        const quoteTime = getNumber(stats?.quote_time);
+        const quoteFresh =
+            stats?.quote_status === "fresh" &&
+            quoteTime !== null &&
+            Date.now() / 1000 - quoteTime <= 90;
+        const closedCandle = stats?.last_candle_closed === true;
+        const timeframe15 = String(stats?.chart_timeframe ?? "").toLowerCase() === "15m";
+        const crossoverConfirmed =
+            stats?.crossover_confirmed === true &&
+            quoteFresh &&
+            closedCandle &&
+            timeframe15 &&
+            (crossoverDirection === "BULLISH" || crossoverDirection === "BEARISH");
 
-        const callWaiting = filters.filter(
-            filter => filter.callStatus === "WAITING"
-        ).length;
+        const indiaClock = new Intl.DateTimeFormat("en-GB", {
+            timeZone: "Asia/Kolkata",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false
+        }).format(new Date());
+        const [indiaHour, indiaMinute] = indiaClock.split(":").map(Number);
+        const indiaMinutes = indiaHour * 60 + indiaMinute;
+        const afterThreePm = indiaMinutes >= 15 * 60;
+        const afterMarketClose = indiaMinutes >= 15 * 60 + 30;
 
-        const putWaiting = filters.filter(
-            filter => filter.putStatus === "WAITING"
-        ).length;
+        const callCorePass = callLeaderStatus === "PASS" && callPvtStatus === "PASS";
+        const putCorePass = putLeaderStatus === "PASS" && putPvtStatus === "PASS";
 
-        const callFailed = filters.filter(
-            filter => filter.callStatus === "FAIL"
-        ).length;
+        const callEntryReady =
+            callPassed >= 5 && callWaiting === 0 && callCorePass &&
+            crossoverConfirmed && crossoverDirection === "BULLISH" &&
+            !afterMarketClose;
+        const putEntryReady =
+            putPassed >= 5 && putWaiting === 0 && putCorePass &&
+            crossoverConfirmed && crossoverDirection === "BEARISH" &&
+            !afterMarketClose;
 
-        const putFailed = filters.filter(
-            filter => filter.putStatus === "FAIL"
-        ).length;
-
-        const callReady =
-            callWaiting === 0 && callPassed >= 3;
-
-        const putReady =
-            putWaiting === 0 && putPassed >= 3;
-
-        // --------------------------------------------------
-        // FINAL SIGNAL
-        // Original trading conditions preserved.
-        // --------------------------------------------------
-
-        let signal: "CALL BUY" | "PUT BUY" | "HOLD" = "HOLD";
-
-        if (callReady && !putReady) {
+        let signal: Signal = "HOLD";
+        if (callEntryReady && !putEntryReady) {
             signal = "CALL BUY";
-        } else if (putReady && !callReady) {
+        } else if (putEntryReady && !callEntryReady) {
             signal = "PUT BUY";
+        } else if (callPassed >= 3 && callPassed <= 4 && callPassed > putPassed) {
+            signal = "WATCH CALL";
+        } else if (putPassed >= 3 && putPassed <= 4 && putPassed > callPassed) {
+            signal = "WATCH PUT";
+        } else if (callPassed >= 5 && callPassed > putPassed && !callEntryReady) {
+            signal = "WATCH CALL";
+        } else if (putPassed >= 5 && putPassed > callPassed && !putEntryReady) {
+            signal = "WATCH PUT";
         }
 
-        // --------------------------------------------------
-        // CORRECTED DISPLAY SCORE
-        //
-        // Count exactly the same status displayed
-        // on each filter row.
-        //
-        // PASS:
-        // CALL PASS OR PUT PASS.
-        //
-        // WAITING:
-        // Neither direction PASS, and at least one WAITING.
-        //
-        // FAIL:
-        // Both directions FAIL.
-        // --------------------------------------------------
+        const displayPassed = signal.includes("PUT") ? putPassed : callPassed;
+        const displayWaiting = signal.includes("PUT") ? putWaiting : callWaiting;
+        const displayFailed = signal.includes("PUT") ? putFailed : callFailed;
 
-        const passed = filters.filter(
-            filter =>
-                filter.callStatus === "PASS" ||
-                filter.putStatus === "PASS"
-        ).length;
+        // OI totals are context only. Aggregate totals cannot reliably
+        // distinguish writing from unwinding by strike, so they do not
+        // independently authorize a trade.
+        const oiRows = chain?.strikes ?? [];
+        const callOiValues = oiRows
+            .map(item => getNumber(item.call_oi_chg))
+            .filter((value): value is number => value !== null);
+        const putOiValues = oiRows
+            .map(item => getNumber(item.put_oi_chg))
+            .filter((value): value is number => value !== null);
+        const callOiChange = callOiValues.reduce((sum, value) => sum + value, 0);
+        const putOiChange = putOiValues.reduce((sum, value) => sum + value, 0);
+        const oiAvailable = callOiValues.length > 0 || putOiValues.length > 0;
 
-        const waiting = filters.filter(
-            filter =>
-                filter.callStatus !== "PASS" &&
-                filter.putStatus !== "PASS" &&
-                (
-                    filter.callStatus === "WAITING" ||
-                    filter.putStatus === "WAITING"
-                )
-        ).length;
-
-        const failed = filters.filter(
-            filter =>
-                filter.callStatus === "FAIL" &&
-                filter.putStatus === "FAIL"
-        ).length;
-
-        // --------------------------------------------------
-        // OPEN INTEREST CONTEXT
-        // --------------------------------------------------
-
-        const callOiChange = chain?.strikes.reduce(
-            (sum, strike) =>
-                sum +
-                (
-                    typeof strike.call_oi_chg === "number"
-                        ? strike.call_oi_chg
-                        : 0
-                ),
-            0
-        );
-
-        const putOiChange = chain?.strikes.reduce(
-            (sum, strike) =>
-                sum +
-                (
-                    typeof strike.put_oi_chg === "number"
-                        ? strike.put_oi_chg
-                        : 0
-                ),
-            0
-        );
-
-        const oiAvailable = Boolean(
-            chain?.strikes.some(
-                strike =>
-                    strike.call_oi_chg !== null ||
-                    strike.put_oi_chg !== null
-            )
-        );
+        const dataQuality = !stats
+            ? "Waiting for chart data"
+            : !quoteFresh
+                ? "Kite quote stale / timestamp unavailable"
+                : !closedCandle
+                    ? "Latest candle is still forming"
+                    : !timeframe15
+                        ? "Select the 15-minute chart"
+                        : crossoverDirection === "NONE"
+                            ? "No fresh MA8/WMA8 crossover on latest closed candle"
+                            : crossoverConfirmed
+                                ? `${crossoverDirection} MA8/WMA8 crossover confirmed on closed 15m candle`
+                                : "Crossover confirmation unavailable";
 
         return {
             filters,
-            passed,
-            waiting,
-            failed,
-            signal,
-
+            advances,
+            declines,
+            netBreadth,
             callPassed,
             putPassed,
             callWaiting,
             putWaiting,
             callFailed,
             putFailed,
-
-            callReady,
-            putReady,
-
+            displayPassed,
+            displayWaiting,
+            displayFailed,
+            signal,
+            crossoverDirection,
+            crossoverConfirmed,
+            dataQuality,
+            afterThreePm,
+            afterMarketClose,
             callOiChange,
             putOiChange,
-            oiAvailable,
-
-            advances,
-            declines,
-
-            mfiValue,
-            mfiSignal,
-            pvtValue,
-            pvtSignalLine
+            oiAvailable
         };
-
     }, [stats, chain, stocks, stockMetadata]);
 
-    // --------------------------------------------------
-    // OVERALL SIGNAL STRENGTH
-    // --------------------------------------------------
+    const signalColor =
+        result.signal === "CALL BUY"
+            ? "#00d6a3"
+            : result.signal === "PUT BUY"
+                ? "#ff4566"
+                : result.signal === "WATCH CALL"
+                    ? "#54b8ff"
+                    : result.signal === "WATCH PUT"
+                        ? "#d69cff"
+                        : "#f5b82e";
 
     const strength =
-        result.passed >= 5
-            ? "VERY STRONG"
-            : result.passed >= 3
-                ? "MEDIUM"
-                : "WEAK / WAIT";
-
-    const signal = result.signal;
-
-    const signalColor =
-        signal === "CALL BUY"
-            ? "#00d6a3"
-            : signal === "PUT BUY"
-                ? "#ff4566"
-                : "#f5b82e";
-
-    // --------------------------------------------------
-    // UI - ORIGINAL DESIGN PRESERVED
-    // --------------------------------------------------
+        result.signal === "CALL BUY" || result.signal === "PUT BUY"
+            ? result.displayPassed === 6 ? "VERY STRONG" : "STRONG"
+            : result.signal.startsWith("WATCH")
+                ? "WATCH ONLY · NO ENTRY"
+                : "NO TRADE";
 
     return (
         <section className="panel crossover-signal-panel">
-
             <div className="panel-title">
                 <span>
                     <i className="live-dot" />
@@ -559,134 +375,75 @@ export default function CrossoverSignalPanel({
             </div>
 
             <div className="crossover-signal-main">
-
-                <div
-                    className="crossover-direction"
-                    style={{
-                        borderColor: signalColor
-                    }}
-                >
+                <div className="crossover-direction" style={{ borderColor: signalColor }}>
                     <small>TRADE SIGNAL</small>
-
-                    <strong
-                        style={{
-                            color: signalColor
-                        }}
-                    >
-                        {signal}
-                    </strong>
-
+                    <strong style={{ color: signalColor }}>{result.signal}</strong>
                     <span>{strength}</span>
                 </div>
 
                 <div className="crossover-score">
                     <small>FILTER SCORE</small>
-
-                    <strong>
-                        {result.passed} / 6
-                    </strong>
-
-                    <span>
-                        {result.waiting} filters waiting
-                    </span>
+                    <strong>{result.callPassed}/6 CALL · {result.putPassed}/6 PUT</strong>
+                    <span>{result.displayWaiting} selected-side filters waiting</span>
                 </div>
-
             </div>
 
             <div className="crossover-filter-list">
-
                 {result.filters.map((filter, index) => {
-
-                    // Same status logic used by display score.
                     const status: FilterStatus =
-                        filter.callStatus === "PASS" ||
-                            filter.putStatus === "PASS"
+                        filter.callStatus === "PASS" || filter.putStatus === "PASS"
                             ? "PASS"
-                            : filter.callStatus === "WAITING" ||
-                                filter.putStatus === "WAITING"
+                            : filter.callStatus === "WAITING" || filter.putStatus === "WAITING"
                                 ? "WAITING"
                                 : "FAIL";
-
-                    const detail =
-                        `${filter.detail} · CALL: ${filter.callStatus} · PUT: ${filter.putStatus}`;
+                    const detail = `${filter.detail} · CALL: ${filter.callStatus} · PUT: ${filter.putStatus}`;
 
                     return (
-                        <div
-                            className="crossover-filter-row"
-                            key={filter.name}
-                        >
-
-                            <span className="crossover-filter-number">
-                                {index + 1}
-                            </span>
-
+                        <div className="crossover-filter-row" key={filter.name}>
+                            <span className="crossover-filter-number">{index + 1}</span>
                             <div className="crossover-filter-info">
                                 <strong>{filter.name}</strong>
-
                                 <small>{detail}</small>
                             </div>
-
-                            <b
-                                className={`crossover-filter-status ${status.toLowerCase()}`}
-                            >
+                            <b className={`crossover-filter-status ${status.toLowerCase()}`}>
                                 {status}
                             </b>
-
                         </div>
                     );
                 })}
-
             </div>
 
             <div className="crossover-market-context">
-
                 <div>
                     <span>ADVANCES</span>
-
-                    <strong className="positive">
-                        {result.advances}
-                    </strong>
+                    <strong className="positive">{result.advances}</strong>
                 </div>
-
                 <div>
                     <span>DECLINES</span>
-
-                    <strong className="negative">
-                        {result.declines}
-                    </strong>
+                    <strong className="negative">{result.declines}</strong>
                 </div>
-
                 <div>
                     <span>CALL OI CHANGE</span>
-
-                    <strong>
-                        {result.oiAvailable
-                            ? (result.callOiChange ?? 0).toLocaleString("en-IN")
-                            : "—"}
-                    </strong>
+                    <strong>{result.oiAvailable ? result.callOiChange.toLocaleString("en-IN") : "—"}</strong>
                 </div>
-
                 <div>
                     <span>PUT OI CHANGE</span>
-
-                    <strong>
-                        {result.oiAvailable
-                            ? (result.putOiChange ?? 0).toLocaleString("en-IN")
-                            : "—"}
-                    </strong>
+                    <strong>{result.oiAvailable ? result.putOiChange.toLocaleString("en-IN") : "—"}</strong>
                 </div>
-
             </div>
 
             <div className="crossover-signal-footer">
-                5–6 PASS: Very Strong · 3–4 PASS: Medium · 0–2 PASS: Weak.
-                CALL BUY / PUT BUY requires at least 3 directional passes and all six filters available.
-                HOLD when neither or both directions qualify.
-                {result.failed > 0
-                    ? ` · ${result.failed} filters failed.`
-                    : ""}
+                <strong>{result.dataQuality}</strong>
+                <br />
+                6/6: Very Strong · 5/6: Strong only when top-weighted stocks and PVT pass · 3–4/6: Watch only · 0–2/6: No trade.
+                <br />
+                Entry requires a fresh closed-candle 15m MA8/WMA8 cross, at least 5/6 directional filters, and Top-weighted stocks + PVT PASS.
+                {result.afterThreePm ? " After 3:00 PM IST, the 5/6 minimum remains mandatory." : ""}
+                {result.afterMarketClose ? " Market session has ended; new entries are blocked." : ""}
+                <br />
+                OI totals are displayed as context only; aggregate OI change is not treated as confirmed writing/unwinding.
+                {result.displayFailed > 0 ? ` · ${result.displayFailed} selected-side filters failed.` : ""}
             </div>
-
         </section>
     );
 }
