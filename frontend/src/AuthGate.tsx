@@ -47,9 +47,7 @@ export function useAuth() {
     const context = useContext(AuthContext);
 
     if (!context) {
-        throw new Error(
-            "useAuth must be used inside AuthGate."
-        );
+        throw new Error("useAuth must be used inside AuthGate.");
     }
 
     return context;
@@ -57,16 +55,9 @@ export function useAuth() {
 
 const TOKEN_KEY = "marketmind_access_token";
 
-type Page =
-    | "dashboard"
-    | "profile"
-    | "change-password";
+type Page = "dashboard" | "profile" | "change-password";
 
-type AuthMode =
-    | "login"
-    | "register"
-    | "verify"
-    | "forgot";
+type AuthMode = "login" | "register" | "verify" | "forgot";
 
 async function api(
     path: string,
@@ -77,13 +68,9 @@ async function api(
         method: body !== undefined ? "POST" : "GET",
         headers: {
             "Content-Type": "application/json",
-            ...(token
-                ? { Authorization: `Bearer ${token}` }
-                : {}),
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        ...(body !== undefined
-            ? { body: JSON.stringify(body) }
-            : {}),
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
 
     const data = await response.json().catch(() => ({}));
@@ -93,10 +80,7 @@ async function api(
 
         if (Array.isArray(data.detail)) {
             errorMessage = data.detail
-                .map((item: {
-                    loc?: unknown[];
-                    msg?: string;
-                }) => {
+                .map((item: { loc?: unknown[]; msg?: string }) => {
                     const field = Array.isArray(item.loc)
                         ? item.loc.filter(Boolean).join(" → ")
                         : "Field";
@@ -106,6 +90,8 @@ async function api(
                 .join("\n");
         } else if (typeof data.detail === "string") {
             errorMessage = data.detail;
+        } else if (typeof data.message === "string") {
+            errorMessage = data.message;
         }
 
         throw new Error(errorMessage);
@@ -193,9 +179,7 @@ function PasswordField({
                 <input
                     type={visible ? "text" : "password"}
                     value={value}
-                    onChange={(event) =>
-                        onChange(event.target.value)
-                    }
+                    onChange={(event) => onChange(event.target.value)}
                     required
                     minLength={minLength}
                     maxLength={128}
@@ -254,7 +238,7 @@ export default function AuthGate({
 
     const [showPassword, setShowPassword] = useState(false);
 
-    // Change password page
+    // Change password
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
@@ -263,7 +247,7 @@ export default function AuthGate({
     const [showNewPassword, setShowNewPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
-    // Forgot password page
+    // Forgot password
     const [resetPhone, setResetPhone] = useState("+91");
     const [resetOtp, setResetOtp] = useState("");
     const [resetNewPassword, setResetNewPassword] = useState("");
@@ -354,7 +338,7 @@ export default function AuthGate({
         try {
             await api("/api/auth/logout", {}, token);
         } catch {
-            // Local logout continues even if the server is unavailable.
+            // Local logout continues if the server is unavailable.
         }
 
         localStorage.removeItem(TOKEN_KEY);
@@ -375,9 +359,7 @@ export default function AuthGate({
     };
 
     // Registration, verification and login
-    const submitAuth = async (
-        event: FormEvent<HTMLFormElement>
-    ) => {
+    const submitAuth = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
 
         setBusy(true);
@@ -391,9 +373,7 @@ export default function AuthGate({
                 const cleanName = name.trim();
 
                 if (cleanName.length < 2) {
-                    throw new Error(
-                        "Please enter your full name."
-                    );
+                    throw new Error("Please enter your full name.");
                 }
 
                 if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
@@ -408,14 +388,11 @@ export default function AuthGate({
                     );
                 }
 
-                const data = await api(
-                    "/api/auth/register",
-                    {
-                        full_name: cleanName,
-                        phone: cleanPhone,
-                        password,
-                    }
-                );
+                const data = await api("/api/auth/register", {
+                    full_name: cleanName,
+                    phone: cleanPhone,
+                    password,
+                });
 
                 setPhone(cleanPhone);
                 setTelegramLink(data.telegram_link || "");
@@ -428,18 +405,13 @@ export default function AuthGate({
                 );
             } else if (mode === "verify") {
                 if (!/^\d{6}$/.test(otp)) {
-                    throw new Error(
-                        "Enter your 6-digit Telegram OTP."
-                    );
+                    throw new Error("Enter your 6-digit Telegram OTP.");
                 }
 
-                const data = await api(
-                    "/api/auth/verify",
-                    {
-                        phone: cleanPhone,
-                        otp,
-                    }
-                );
+                const data = await api("/api/auth/verify", {
+                    phone: cleanPhone,
+                    otp,
+                });
 
                 saveSession(data);
             } else if (mode === "login") {
@@ -453,13 +425,10 @@ export default function AuthGate({
                     throw new Error("Enter your password.");
                 }
 
-                const data = await api(
-                    "/api/auth/login",
-                    {
-                        identifier: cleanPhone,
-                        password,
-                    }
-                );
+                const data = await api("/api/auth/login", {
+                    identifier: cleanPhone,
+                    password,
+                });
 
                 saveSession(data);
             }
@@ -484,16 +453,12 @@ export default function AuthGate({
         setMessage("");
 
         if (newPassword.length < 8) {
-            setError(
-                "New password must contain at least 8 characters."
-            );
+            setError("New password must contain at least 8 characters.");
             return;
         }
 
         if (newPassword !== confirmPassword) {
-            setError(
-                "New password and confirm password do not match."
-            );
+            setError("New password and confirm password do not match.");
             return;
         }
 
@@ -517,10 +482,7 @@ export default function AuthGate({
             );
 
             clearPasswordFields();
-
-            setMessage(
-                "Your password has been changed successfully."
-            );
+            setMessage("Your password has been changed successfully.");
         } catch (exception) {
             setError(
                 exception instanceof Error
@@ -532,12 +494,8 @@ export default function AuthGate({
         }
     };
 
-    // Request Telegram reset OTP
-    const requestResetOtp = async (
-        event: FormEvent<HTMLFormElement>
-    ) => {
-        event.preventDefault();
-
+    // Request or resend Telegram reset OTP
+    const requestResetOtp = async () => {
         setError("");
         setMessage("");
 
@@ -563,20 +521,27 @@ export default function AuthGate({
 
             setMessage(
                 data.message ||
-                "If this account has a linked Telegram account, a reset OTP will be sent there."
+                "If this account has a linked Telegram account, a reset OTP has been sent there."
             );
         } catch (exception) {
             setError(
                 exception instanceof Error
                     ? exception.message
-                    : "Unable to request an OTP."
+                    : "Unable to send Telegram OTP. Please try again."
             );
         } finally {
             setBusy(false);
         }
     };
 
-    // Verify Telegram OTP and reset password
+    const handleSendResetOtp = (
+        event: FormEvent<HTMLFormElement>
+    ) => {
+        event.preventDefault();
+        void requestResetOtp();
+    };
+
+    // Reset password
     const submitResetPassword = async (
         event: FormEvent<HTMLFormElement>
     ) => {
@@ -591,16 +556,12 @@ export default function AuthGate({
         }
 
         if (resetNewPassword.length < 8) {
-            setError(
-                "New password must contain at least 8 characters."
-            );
+            setError("New password must contain at least 8 characters.");
             return;
         }
 
         if (resetNewPassword !== resetConfirmPassword) {
-            setError(
-                "New password and confirm password do not match."
-            );
+            setError("New password and confirm password do not match.");
             return;
         }
 
@@ -691,10 +652,7 @@ export default function AuthGate({
                                     </div>
 
                                     <div className="mm-profile-avatar">
-                                        {user.full_name
-                                            .trim()
-                                            .charAt(0)
-                                            .toUpperCase()}
+                                        {user.full_name.trim().charAt(0).toUpperCase()}
                                     </div>
 
                                     <div className="mm-profile-details">
@@ -736,9 +694,7 @@ export default function AuthGate({
 
                                         <div className="mm-profile-row">
                                             <span>Registration Date</span>
-                                            <strong>
-                                                {formatDate(user.created_at)}
-                                            </strong>
+                                            <strong>{formatDate(user.created_at)}</strong>
                                         </div>
                                     </div>
 
@@ -832,9 +788,7 @@ export default function AuthGate({
                                             className="mm-auth-submit"
                                             disabled={busy}
                                         >
-                                            {busy
-                                                ? "Updating..."
-                                                : "Update Password"}
+                                            {busy ? "Updating..." : "Update Password"}
                                         </button>
 
                                         <button
@@ -850,9 +804,7 @@ export default function AuthGate({
                             )}
 
                             {page === "profile" && error && (
-                                <div className="mm-auth-error">
-                                    {error}
-                                </div>
+                                <div className="mm-auth-error">{error}</div>
                             )}
                         </div>
                     </div>
@@ -861,7 +813,7 @@ export default function AuthGate({
         );
     }
 
-    // Forgot password screen
+    // Forgot password page
     if (mode === "forgot") {
         return (
             <div className="mm-auth-shell">
@@ -870,7 +822,7 @@ export default function AuthGate({
                     onSubmit={
                         resetOtpRequested
                             ? submitResetPassword
-                            : requestResetOtp
+                            : handleSendResetOtp
                     }
                 >
                     <div className="mm-auth-brand">
@@ -882,6 +834,11 @@ export default function AuthGate({
                     <p className="mm-auth-sub">
                         Reset your password using the Telegram account
                         linked during registration.
+                    </p>
+
+                    <p className="mm-auth-sub">
+                        If this account has a linked Telegram account,
+                        a password reset OTP will be sent there.
                     </p>
 
                     {!resetOtpRequested ? (
@@ -906,15 +863,11 @@ export default function AuthGate({
                             </p>
 
                             {error && (
-                                <div className="mm-auth-error">
-                                    {error}
-                                </div>
+                                <div className="mm-auth-error">{error}</div>
                             )}
 
                             {message && (
-                                <div className="mm-auth-message">
-                                    {message}
-                                </div>
+                                <div className="mm-auth-message">{message}</div>
                             )}
 
                             <button
@@ -922,15 +875,13 @@ export default function AuthGate({
                                 className="mm-auth-submit"
                                 disabled={busy}
                             >
-                                {busy
-                                    ? "Sending..."
-                                    : "Send Telegram OTP"}
+                                {busy ? "Sending Telegram OTP..." : "Send Telegram OTP"}
                             </button>
                         </>
                     ) : (
                         <>
                             <div className="mm-auth-message">
-                                {message}
+                                {message || "Check your linked Telegram account for the OTP."}
                             </div>
 
                             <label>
@@ -994,9 +945,7 @@ export default function AuthGate({
                             </p>
 
                             {error && (
-                                <div className="mm-auth-error">
-                                    {error}
-                                </div>
+                                <div className="mm-auth-error">{error}</div>
                             )}
 
                             <button
@@ -1004,9 +953,16 @@ export default function AuthGate({
                                 className="mm-auth-submit"
                                 disabled={busy}
                             >
-                                {busy
-                                    ? "Resetting..."
-                                    : "Reset Password"}
+                                {busy ? "Resetting..." : "Reset Password"}
+                            </button>
+
+                            <button
+                                type="button"
+                                className="mm-auth-link"
+                                disabled={busy}
+                                onClick={() => void requestResetOtp()}
+                            >
+                                Resend Telegram OTP
                             </button>
                         </>
                     )}
@@ -1014,6 +970,7 @@ export default function AuthGate({
                     <button
                         type="button"
                         className="mm-auth-link"
+                        disabled={busy}
                         onClick={() => {
                             changeMode("login");
                             setPhone(resetPhone);
@@ -1029,10 +986,7 @@ export default function AuthGate({
     // Login, registration and Telegram verification
     return (
         <div className="mm-auth-shell">
-            <form
-                className="mm-auth-card"
-                onSubmit={submitAuth}
-            >
+            <form className="mm-auth-card" onSubmit={submitAuth}>
                 <div className="mm-auth-brand">
                     ◈ MarketMind AI
                 </div>
@@ -1056,9 +1010,7 @@ export default function AuthGate({
                             <input
                                 type="text"
                                 value={name}
-                                onChange={(event) =>
-                                    setName(event.target.value)
-                                }
+                                onChange={(event) => setName(event.target.value)}
                                 required
                                 minLength={2}
                                 maxLength={100}
@@ -1072,9 +1024,7 @@ export default function AuthGate({
                             <input
                                 type="tel"
                                 value={phone}
-                                onChange={(event) =>
-                                    setPhone(event.target.value)
-                                }
+                                onChange={(event) => setPhone(event.target.value)}
                                 required
                                 autoComplete="tel"
                                 placeholder="+919876543210"
@@ -1089,9 +1039,7 @@ export default function AuthGate({
                             value={password}
                             onChange={setPassword}
                             visible={showPassword}
-                            onToggle={() =>
-                                setShowPassword((v) => !v)
-                            }
+                            onToggle={() => setShowPassword((v) => !v)}
                             placeholder="Minimum 8 characters"
                             autoComplete="new-password"
                             minLength={8}
@@ -1111,9 +1059,7 @@ export default function AuthGate({
                             <input
                                 type="tel"
                                 value={phone}
-                                onChange={(event) =>
-                                    setPhone(event.target.value)
-                                }
+                                onChange={(event) => setPhone(event.target.value)}
                                 required
                                 autoComplete="username"
                                 placeholder="+919876543210"
@@ -1125,9 +1071,7 @@ export default function AuthGate({
                             value={password}
                             onChange={setPassword}
                             visible={showPassword}
-                            onToggle={() =>
-                                setShowPassword((v) => !v)
-                            }
+                            onToggle={() => setShowPassword((v) => !v)}
                             placeholder="Enter your password"
                             autoComplete="current-password"
                         />
@@ -1173,11 +1117,7 @@ export default function AuthGate({
 
                         <label>
                             Registered phone number
-                            <input
-                                type="tel"
-                                value={phone}
-                                readOnly
-                            />
+                            <input type="tel" value={phone} readOnly />
                         </label>
 
                         <label>
@@ -1208,15 +1148,11 @@ export default function AuthGate({
                 )}
 
                 {error && (
-                    <div className="mm-auth-error">
-                        {error}
-                    </div>
+                    <div className="mm-auth-error">{error}</div>
                 )}
 
                 {message && (
-                    <div className="mm-auth-message">
-                        {message}
-                    </div>
+                    <div className="mm-auth-message">{message}</div>
                 )}
 
                 <button
@@ -1238,11 +1174,7 @@ export default function AuthGate({
                         type="button"
                         className="mm-auth-link"
                         onClick={() =>
-                            changeMode(
-                                mode === "login"
-                                    ? "register"
-                                    : "login"
-                            )
+                            changeMode(mode === "login" ? "register" : "login")
                         }
                     >
                         {mode === "login"
