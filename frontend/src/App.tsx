@@ -11,7 +11,12 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   UserRound,
-  Volume2
+  Volume2,
+  ChevronDown,
+  User,
+  LockKeyhole,
+  LogOut,
+  CheckCircle2
 } from "lucide-react";
 import "./App.css";
 import OISignalChart, { type OILiveSnapshot } from "./OISignalChart";
@@ -26,7 +31,7 @@ import IndicatorCandleChart, {
 } from "./IndicatorCandleChart";
 import { apiUrl } from "./config/api";
 import CrossoverSignalPanel from "./CrossoverSignalPanel";
-import AuthGate from "./AuthGate";
+import AuthGate, { useAuth } from "./AuthGate";
 
 const navItems = [
   "Dashboard",
@@ -115,6 +120,36 @@ function PanelTitle({
 }
 
 function DashboardApp() {
+  // Authentication context.
+  const {
+    user,
+    openProfile,
+    openChangePassword,
+    logout
+  } = useAuth();
+
+  // Profile dropdown.
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
+
+  // Close profile menu when clicking outside.
+  useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        profileMenuRef.current &&
+        !profileMenuRef.current.contains(event.target as Node)
+      ) {
+        setProfileMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleOutsideClick);
+
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+    };
+  }, []);
+
   const [active, setActive] = useState("Dashboard");
   const [search, setSearch] = useState("");
   const [timeframe, setTimeframe] = useState("15m");
@@ -546,6 +581,9 @@ function DashboardApp() {
     optionMarkets.find(m => m.symbol === selectedMarket)?.label ||
     selectedMarket;
 
+  const profileInitial =
+    user?.full_name?.trim()?.charAt(0)?.toUpperCase() || "U";
+
   return (
     <div className="app">
       <header className="topbar">
@@ -591,9 +629,227 @@ function DashboardApp() {
           <i>3</i>
         </button>
 
-        <button className="avatar">
-          <UserRound size={17} />
-        </button>
+        {/* PROFILE BUTTON AND DROPDOWN */}
+        <div
+          className="mm-profile-wrap"
+          ref={profileMenuRef}
+          style={{ position: "relative" }}
+        >
+          <button
+            className="avatar"
+            type="button"
+            title="My Profile"
+            aria-label="Open profile menu"
+            aria-expanded={profileMenuOpen}
+            onClick={() => setProfileMenuOpen(value => !value)}
+          >
+            <UserRound size={17} />
+            <ChevronDown
+              size={11}
+              style={{
+                marginLeft: 3,
+                transform: profileMenuOpen ? "rotate(180deg)" : "none",
+                transition: "transform 0.2s"
+              }}
+            />
+          </button>
+
+          {profileMenuOpen && (
+            <div
+              className="mm-profile-dropdown"
+              style={{
+                position: "absolute",
+                top: "calc(100% + 10px)",
+                right: 0,
+                width: 265,
+                zIndex: 1000,
+                background: "#0b1b2b",
+                border: "1px solid #24415a",
+                borderRadius: 10,
+                padding: 12,
+                boxShadow: "0 12px 35px rgba(0,0,0,0.45)",
+                color: "#eaf4ff"
+              }}
+            >
+              {/* USER INFORMATION */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 11,
+                  padding: "5px 3px 12px",
+                  borderBottom: "1px solid #20384e"
+                }}
+              >
+                <div
+                  style={{
+                    width: 40,
+                    height: 40,
+                    minWidth: 40,
+                    borderRadius: "50%",
+                    display: "grid",
+                    placeItems: "center",
+                    background: "linear-gradient(135deg, #087f78, #00c99a)",
+                    color: "#ffffff",
+                    fontSize: 18,
+                    fontWeight: 800
+                  }}
+                >
+                  {profileInitial}
+                </div>
+
+                <div style={{ minWidth: 0 }}>
+                  <div
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 700,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap"
+                    }}
+                  >
+                    {user?.full_name || "MarketMind User"}
+                  </div>
+
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: "#91a9bd",
+                      marginTop: 3,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap"
+                    }}
+                  >
+                    {user?.phone || "Phone not available"}
+                  </div>
+                </div>
+              </div>
+
+              {/* TELEGRAM VERIFICATION */}
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "10px 3px",
+                  borderBottom: "1px solid #20384e",
+                  fontSize: 11
+                }}
+              >
+                <span style={{ color: "#9db1c4" }}>
+                  Telegram verification
+                </span>
+
+                {user?.telegram_verified ? (
+                  <span
+                    style={{
+                      color: "#00e6a5",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 4,
+                      fontWeight: 700
+                    }}
+                  >
+                    <CheckCircle2 size={12} />
+                    Verified
+                  </span>
+                ) : (
+                  <span style={{ color: "#f5b82e" }}>
+                    Not verified
+                  </span>
+                )}
+              </div>
+
+              {/* MY PROFILE */}
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  openProfile();
+                }}
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  padding: "11px 7px",
+                  marginTop: 5,
+                  background: "transparent",
+                  border: "none",
+                  color: "#eaf4ff",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  borderRadius: 6,
+                  fontSize: 12
+                }}
+              >
+                <User size={15} color="#00d6a3" />
+                <span>My Profile</span>
+              </button>
+
+              {/* CHANGE PASSWORD */}
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  openChangePassword();
+                }}
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  padding: "11px 7px",
+                  background: "transparent",
+                  border: "none",
+                  color: "#eaf4ff",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  borderRadius: 6,
+                  fontSize: 12
+                }}
+              >
+                <LockKeyhole size={15} color="#8ba9c4" />
+                <span>Change Password</span>
+              </button>
+
+              <div
+                style={{
+                  height: 1,
+                  background: "#20384e",
+                  margin: "5px 0"
+                }}
+              />
+
+              {/* LOGOUT */}
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  logout();
+                }}
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 10,
+                  padding: "11px 7px",
+                  background: "transparent",
+                  border: "none",
+                  color: "#ff7188",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  borderRadius: 6,
+                  fontSize: 12
+                }}
+              >
+                <LogOut size={15} />
+                <span>Logout</span>
+              </button>
+            </div>
+          )}
+        </div>
       </header>
 
       <div className={`demo-banner ${oiSignal.hasData ? "oi-signal-active" : ""}`}>
@@ -1403,5 +1659,9 @@ function DashboardApp() {
 }
 
 export default function App() {
-  return <AuthGate><DashboardApp /></AuthGate>;
+  return (
+    <AuthGate>
+      <DashboardApp />
+    </AuthGate>
+  );
 }
