@@ -79,6 +79,39 @@ def clear_warning():
         _last_warning = None
 
 
+def clean_text(value):
+    if value is None:
+        return None
+
+    value = str(value).strip()
+
+    if not value or value.lower() in ("none", "null", "nan"):
+        return None
+
+    return value
+
+
+def get_leg_symbol(leg):
+    """
+    Extract the actual trading symbol from the Kite execution leg.
+    No synthetic symbol is generated.
+    """
+
+    for key in (
+        "symbol",
+        "trading_symbol",
+        "tradingsymbol",
+        "tradingSymbol",
+        "instrument_symbol",
+    ):
+        value = clean_text(leg.get(key))
+
+        if value:
+            return value
+
+    return None
+
+
 # ============================================================
 # SQLITE DATABASE
 # ============================================================
@@ -114,7 +147,6 @@ def initialize_db():
 
 # ============================================================
 # SAVE COMPLETE CONFIG
-# PRESERVE EXISTING VALUES WHEN INPUT IS NONE
 # ============================================================
 
 def save_config(expiry=None, risk_budget=None):
@@ -140,7 +172,6 @@ def save_config(expiry=None, risk_budget=None):
                 WHERE id = 1
             """).fetchone()
 
-            # Preserve existing values when frontend sends null.
             if existing:
                 if expiry is None:
                     expiry = existing["expiry"]
@@ -508,10 +539,6 @@ def process_card(action, card, config, expiry, quote_time):
 
     risk_budget = config.get("risk_budget")
 
-    # Always use Base Score for Excel signal selection.
-    # Risk Budget and Dashboard Score do not affect
-    # the Excel recorder's 60% entry condition.
-
     score = base_score
 
     print(
@@ -541,8 +568,6 @@ def process_card(action, card, config, expiry, quote_time):
 
     state = read_state(state_key)
 
-    # BELOW 60%: RESET ACTIVE SIGNAL
-
     if score < MIN_SCORE:
 
         print(
@@ -561,8 +586,6 @@ def process_card(action, card, config, expiry, quote_time):
 
         return
 
-    # GET ACTUAL EXECUTION LTP
-
     execution = card.get("execution") or {}
     legs = execution.get("legs") or []
 
@@ -577,25 +600,43 @@ def process_card(action, card, config, expiry, quote_time):
         return
 
     leg = legs[0]
+
     ltp = leg.get("ltp")
 
     if not number(ltp) or ltp <= 0:
 
         print(
             f"[TradeExcelRecorder] Skipped {action}: "
-            f"Invalid execution LTP: {ltp}; score trigger will be "
-            "checked again on the next fresh polling cycle."
+            f"Invalid execution LTP: {ltp}"
         )
 
         return
 
     ltp = float(ltp)
 
+    trading_symbol = get_leg_symbol(leg)
+
+    if not trading_symbol:
+
+        print(
+            f"[TradeExcelRecorder] WARNING: {action} execution leg "
+            "does not contain a trading symbol. "
+            f"Available leg fields: {list(leg.keys())}"
+        )
+
+        return
+
+    instrument_token = (
+        leg.get("instrument_token")
+        or leg.get("instrumentToken")
+        or leg.get("token")
+    )
+
     current_contract = {
         "expiry": expiry,
         "strike": leg.get("strike"),
-        "option_type": leg.get("type"),
-        "trading_symbol": leg.get("symbol"),
+        "option_type": leg.get("type") or leg.get("option_type"),
+        "trading_symbol": trading_symbol,
     }
 
     same_contract = (
@@ -607,10 +648,6 @@ def process_card(action, card, config, expiry, quote_time):
 
     previous_score = state.get("last_score")
     active = state.get("active", False)
-
-    # Compare with the LAST RECORDED ENTRY score.
-    # Increases and decreases both trigger a new entry.
-    # Exactly 5.00 also triggers.
 
     score_difference = (
         abs(score - float(previous_score))
@@ -630,7 +667,6 @@ def process_card(action, card, config, expiry, quote_time):
         or not same_contract
     )
 
-    # FIX: Do not format None with .2f.
     difference_text = (
         f"{score_difference:.2f}%"
         if score_difference is not None
@@ -648,13 +684,16 @@ def process_card(action, card, config, expiry, quote_time):
     )
 
     if not new_entry:
+
         print(
             f"[TradeExcelRecorder] No new {action} entry: "
             f"score difference is below {SCORE_STEP:.2f} "
             "and the contract has not changed."
         )
 
+    # --------------------------------------------------------
     # CREATE NEW SIGNAL
+    # --------------------------------------------------------
 
     if new_entry:
 
@@ -662,15 +701,17 @@ def process_card(action, card, config, expiry, quote_time):
 
         signal = {
             "unique_id": unique_id,
+            "signal_id": unique_id,
             "action": action,
             "score": round(score, 2),
             "base_score": round(float(base_score), 2),
             "risk_budget": risk_budget,
             "expiry": expiry,
             "strike": leg.get("strike"),
-            "option_type": leg.get("type"),
-            "trading_symbol": leg.get("symbol"),
-            "instrument_token": leg.get("instrument_token"),
+            "option_type": current_contract["option_type"],
+            "trading_symbol": trading_symbol,
+            "symbol": trading_symbol,
+            "instrument_token": instrument_token,
             "initial_ltp": ltp,
             "oi": leg.get("oi"),
             "oi_change": leg.get("oi_change"),
@@ -684,11 +725,21 @@ def process_card(action, card, config, expiry, quote_time):
         # Sheet 2: Initial LTP baseline.
         append_initial_ltp(signal)
 
-        # Queue notifications only after both Excel writes succeed.
+        # Queue notification only after both Excel writes succeed.
         try:
+
             from .notification_service import enqueue_signal_notification
+
             enqueue_signal_notification(signal)
+
+            print(
+                "[TradeExcelRecorder] Telegram notification queued | "
+                f"Signal ID: {unique_id} | "
+                f"Symbol: {trading_symbol}"
+            )
+
         except Exception as exc:
+
             print(
                 "[TradeExcelRecorder] Notification enqueue warning:",
                 str(exc)
@@ -701,8 +752,8 @@ def process_card(action, card, config, expiry, quote_time):
             "initial_ltp": ltp,
             "expiry": expiry,
             "strike": leg.get("strike"),
-            "option_type": leg.get("type"),
-            "trading_symbol": leg.get("symbol"),
+            "option_type": current_contract["option_type"],
+            "trading_symbol": trading_symbol,
             "seen_up": False,
             "seen_down": False,
         }
@@ -712,12 +763,15 @@ def process_card(action, card, config, expiry, quote_time):
         print(
             f"[TradeExcelRecorder] New signal: "
             f"{action} | Base Score: {score:.2f}% | "
-            f"ID: {unique_id} | LTP: {ltp}"
+            f"ID: {unique_id} | Symbol: {trading_symbol} | "
+            f"LTP: {ltp}"
         )
 
         return
 
+    # --------------------------------------------------------
     # MONITOR EXISTING SIGNAL
+    # --------------------------------------------------------
 
     initial_ltp = state.get("initial_ltp")
 
@@ -739,11 +793,10 @@ def process_card(action, card, config, expiry, quote_time):
         "action": action,
         "expiry": expiry,
         "strike": leg.get("strike"),
-        "option_type": leg.get("type"),
+        "option_type": current_contract["option_type"],
+        "trading_symbol": trading_symbol,
         "initial_ltp": float(initial_ltp),
     }
-
-    # +20% EVENT
 
     if change_pct >= LTP_MOVE and not state.get("seen_up"):
 
@@ -761,10 +814,9 @@ def process_card(action, card, config, expiry, quote_time):
         print(
             f"[TradeExcelRecorder] +20% reached: "
             f"{action} | ID: {state['unique_id']} | "
+            f"Symbol: {trading_symbol} | "
             f"Change: {change_pct:.2f}%"
         )
-
-    # -20% EVENT
 
     elif change_pct <= -LTP_MOVE and not state.get("seen_down"):
 
@@ -782,6 +834,7 @@ def process_card(action, card, config, expiry, quote_time):
         print(
             f"[TradeExcelRecorder] -20% reached: "
             f"{action} | ID: {state['unique_id']} | "
+            f"Symbol: {trading_symbol} | "
             f"Change: {change_pct:.2f}%"
         )
 
@@ -860,8 +913,6 @@ class TradeExcelRecorder:
 
             self._stop.wait(POLL_SECONDS)
 
-    # EXPIRY VALIDATION
-
     def get_valid_expiry(self, config):
 
         from .option_chain import get_upcoming_expiries
@@ -907,8 +958,6 @@ class TradeExcelRecorder:
             config["expiry"] = selected_expiry
 
         return selected_expiry
-
-    # ONE RECORDING CYCLE
 
     def record_once(self):
 

@@ -11,32 +11,190 @@ log = logging.getLogger("marketmind.notifications")
 
 
 # =========================================================
+# SAFE FIELD HELPERS
+# =========================================================
+
+def _get_value(data, *keys, default=None):
+    """
+    Return the first non-empty value from possible field names.
+    """
+
+    if not isinstance(data, dict):
+        return default
+
+    for key in keys:
+        value = data.get(key)
+
+        if value is not None and str(value).strip():
+            return value
+
+    return default
+
+
+def _display(value, default="Not available"):
+    """
+    Format missing values safely.
+    """
+
+    if value is None:
+        return default
+
+    result = str(value).strip()
+
+    if not result or result.lower() in ("none", "null", "nan"):
+        return default
+
+    return result
+
+
+def _normalize_signal(signal, signal_id=None):
+    """
+    Normalize signal fields before sending Telegram notification.
+    """
+
+    if isinstance(signal, str):
+        try:
+            signal = json.loads(signal)
+        except (ValueError, TypeError):
+            signal = {}
+
+    if not isinstance(signal, dict):
+        signal = {}
+
+    signal = dict(signal)
+
+    # Always prefer the database outbox ID.
+    unique_id = (
+        signal_id
+        or _get_value(
+            signal,
+            "unique_id",
+            "signal_id",
+            "id",
+        )
+    )
+
+    # Trading symbol may be stored under different names.
+    trading_symbol = _get_value(
+        signal,
+        "trading_symbol",
+        "tradingsymbol",
+        "tradingSymbol",
+        "instrument_symbol",
+        "kite_symbol",
+        "option_symbol",
+        "symbol",
+    )
+
+    # Store normalized fields.
+    if unique_id is not None:
+        signal["unique_id"] = str(unique_id)
+
+    if trading_symbol is not None:
+        signal["trading_symbol"] = str(trading_symbol)
+
+    return signal
+
+
+# =========================================================
 # SIGNAL MESSAGE
 # =========================================================
 
-def _signal_message(signal):
+def _signal_message(signal, signal_id=None):
+    """
+    Build Telegram message with guaranteed signal ID
+    and all available signal details.
+    """
+
+    signal = _normalize_signal(signal, signal_id)
+
+    unique_id = _display(
+        signal.get("unique_id")
+    )
+
+    trading_symbol = _display(
+        signal.get("trading_symbol")
+    )
+
+    action = _display(
+        _get_value(signal, "action", "signal", "recommendation")
+    )
+
+    score = _display(
+        _get_value(signal, "score", "final_score")
+    )
+
+    base_score = _display(
+        _get_value(signal, "base_score")
+    )
+
+    expiry = _display(
+        _get_value(signal, "expiry", "expiry_date")
+    )
+
+    strike = _display(
+        _get_value(signal, "strike", "strike_price")
+    )
+
+    option_type = _display(
+        _get_value(signal, "option_type", "instrument_type")
+    )
+
+    initial_ltp = _display(
+        _get_value(
+            signal,
+            "initial_ltp",
+            "entry_ltp",
+            "ltp",
+            "price",
+        )
+    )
+
+    oi = _display(
+        _get_value(signal, "oi", "total_oi")
+    )
+
+    oi_change = _display(
+        _get_value(signal, "oi_change")
+    )
+
+    oi_change_pct = _display(
+        _get_value(signal, "oi_change_pct")
+    )
+
     fields = [
-        "MarketMind AI - New Signal",
-        f"Signal: {signal.get('action')}",
-        f"Score: {signal.get('score')}%",
-        f"Base Score: {signal.get('base_score')}%",
-        f"Expiry: {signal.get('expiry')}",
-        (
-            f"Strike: {signal.get('strike')} "
-            f"{signal.get('option_type')}"
-        ),
-        f"Symbol: {signal.get('trading_symbol')}",
-        f"Initial LTP: {signal.get('initial_ltp')}",
-        f"OI: {signal.get('oi')}",
-        (
-            f"OI Change: {signal.get('oi_change')} "
-            f"({signal.get('oi_change_pct')}%)"
-        ),
-        f"Signal ID: {signal.get('unique_id')}",
+        "📊 MARKETMIND AI - NEW SIGNAL",
+        "",
+        f"Signal ID: {unique_id}",
+        f"Symbol: {trading_symbol}",
+        "",
+        f"Action: {action}",
+        f"Score: {score}%",
+        f"Base Score: {base_score}%",
+        "",
+        f"Expiry: {expiry}",
+        f"Strike: {strike} {option_type}",
+        f"Initial LTP: {initial_ltp}",
+        "",
+        f"OI: {oi}",
+        f"OI Change: {oi_change} ({oi_change_pct}%)",
+        "",
         "Educational signal only; not investment advice.",
     ]
 
-    return "\n".join(str(x) for x in fields)
+    if unique_id == "Not available":
+        log.warning(
+            "Signal ID missing from notification payload."
+        )
+
+    if trading_symbol == "Not available":
+        log.warning(
+            "Trading symbol missing from notification payload. "
+            "Available fields: %s",
+            list(signal.keys()),
+        )
+
+    return "\n".join(fields)
 
 
 # =========================================================
@@ -49,7 +207,20 @@ def enqueue_signal_notification(signal: dict):
     Duplicate unique_id is ignored.
     """
 
-    signal_id = str(signal["unique_id"])
+    if not isinstance(signal, dict):
+        raise ValueError("Signal notification payload must be a dictionary.")
+
+    signal = _normalize_signal(signal)
+
+    signal_id = signal.get("unique_id")
+
+    if not signal_id:
+        raise ValueError(
+            "Cannot enqueue notification: signal unique_id is missing."
+        )
+
+    # Keep canonical ID in JSON payload as well.
+    signal["unique_id"] = str(signal_id)
 
     with get_user_db_connection() as conn:
         conn.execute(
@@ -64,10 +235,16 @@ def enqueue_signal_notification(signal: dict):
             ON CONFLICT (signal_id) DO NOTHING
             """,
             (
-                signal_id,
+                str(signal_id),
                 json.dumps(signal, default=str),
             ),
         )
+
+    log.info(
+        "Signal notification queued. SignalID=%s Symbol=%s",
+        signal_id,
+        signal.get("trading_symbol", "Not available"),
+    )
 
 
 # =========================================================
@@ -76,6 +253,10 @@ def enqueue_signal_notification(signal: dict):
 # =========================================================
 
 def _deliver_one():
+
+    # -----------------------------------------------------
+    # CLAIM ONE OUTBOX EVENT
+    # -----------------------------------------------------
 
     with get_user_db_connection() as conn:
 
@@ -103,7 +284,7 @@ def _deliver_one():
         if not event:
             return False
 
-        signal_id = event["signal_id"]
+        signal_id = str(event["signal_id"])
         payload = event["payload"]
 
         conn.execute(
@@ -116,7 +297,19 @@ def _deliver_one():
             (signal_id,),
         )
 
-    body = _signal_message(payload)
+    # -----------------------------------------------------
+    # BUILD MESSAGE
+    # -----------------------------------------------------
+
+    signal = _normalize_signal(
+        payload,
+        signal_id=signal_id,
+    )
+
+    body = _signal_message(
+        signal,
+        signal_id=signal_id,
+    )
 
     # -----------------------------------------------------
     # CREATE TELEGRAM DELIVERY ROWS ONLY
@@ -201,8 +394,11 @@ def _deliver_one():
                 )
 
             log.info(
-                "Telegram signal notification sent. DeliveryID=%s",
+                "Telegram signal notification sent. "
+                "DeliveryID=%s SignalID=%s Symbol=%s",
                 item["id"],
+                signal_id,
+                signal.get("trading_symbol", "Not available"),
             )
 
         except Exception as exc:
