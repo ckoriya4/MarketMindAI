@@ -1976,6 +1976,96 @@ footer span {
     line-height: 1.5;
 }
 
+
+/* =====================================================
+   MARKETMIND AI PROFILE DROPDOWN
+===================================================== */
+
+.mm-profile-menu {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.mm-profile-menu .avatar {
+    position: relative;
+    z-index: 20;
+    cursor: pointer;
+}
+
+.mm-profile-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    border: 0;
+    background: transparent;
+    cursor: default;
+}
+
+.mm-profile-dropdown {
+    position: absolute;
+    top: calc(100% + 9px);
+    right: 0;
+    z-index: 1001;
+    width: 225px;
+    padding: 8px;
+    border: 1px solid #29465c;
+    border-radius: 10px;
+    background: #0b1b2b;
+    box-shadow: 0 15px 40px #0009;
+}
+
+.mm-profile-dropdown-user {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 10px;
+    margin-bottom: 5px;
+    border-bottom: 1px solid #29465c;
+    color: #eaf4ff;
+    overflow-wrap: anywhere;
+}
+
+.mm-profile-dropdown-user strong {
+    font-size: 13px;
+}
+
+.mm-profile-dropdown-user small {
+    color: #91a9bd;
+    font-size: 11px;
+}
+
+.mm-profile-dropdown>button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #d9ecf8;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.mm-profile-dropdown>button:hover {
+    background: #142c3d;
+    color: #48dfbd;
+}
+
+.mm-profile-dropdown>.mm-profile-logout {
+    color: #ff8198;
+}
+
+.mm-profile-dropdown>.mm-profile-logout:hover {
+    background: #351b2a;
+    color: #ff8198;
+}
+
+
 @media (max-width: 600px) {
     .crossover-market-context {
         grid-template-columns: repeat(2, minmax(0, 1fr));

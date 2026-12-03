@@ -1,6 +1,16 @@
 
-import { useEffect, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import {
+    createContext,
+    useContext,
+    useEffect,
+    useState,
+} from "react";
+
+import type {
+    FormEvent,
+    ReactNode,
+} from "react";
+
 import { apiUrl } from "./config/api";
 import "./AuthGate.css";
 
@@ -12,6 +22,8 @@ type User = {
     email_verified: boolean;
     phone_verified: boolean;
     telegram_verified: boolean;
+    is_active?: boolean;
+    created_at?: string | null;
 };
 
 type AuthResponse = {
@@ -20,14 +32,54 @@ type AuthResponse = {
     user: User;
 };
 
+type AuthContextType = {
+    user: User;
+    token: string;
+    openProfile: () => void;
+    openChangePassword: () => void;
+    closeAccountPage: () => void;
+    logout: () => Promise<void>;
+};
+
+const AuthContext = createContext<AuthContextType | null>(null);
+
+export function useAuth() {
+    const context = useContext(AuthContext);
+
+    if (!context) {
+        throw new Error(
+            "useAuth must be used inside AuthGate."
+        );
+    }
+
+    return context;
+}
+
 const TOKEN_KEY = "marketmind_access_token";
 
-async function api(path: string, body?: unknown, token?: string) {
+type Page =
+    | "dashboard"
+    | "profile"
+    | "change-password";
+
+type AuthMode =
+    | "login"
+    | "register"
+    | "verify"
+    | "forgot";
+
+async function api(
+    path: string,
+    body?: unknown,
+    token?: string
+) {
     const response = await fetch(apiUrl(path), {
         method: body !== undefined ? "POST" : "GET",
         headers: {
             "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(token
+                ? { Authorization: `Bearer ${token}` }
+                : {}),
         },
         ...(body !== undefined
             ? { body: JSON.stringify(body) }
@@ -62,7 +114,6 @@ async function api(path: string, body?: unknown, token?: string) {
     return data;
 }
 
-// Reusable password visibility button
 function PasswordVisibility({
     visible,
     onClick,
@@ -79,7 +130,6 @@ function PasswordVisibility({
             title={visible ? "Hide password" : "Show password"}
         >
             {visible ? (
-                // Eye-off icon
                 <svg
                     viewBox="0 0 24 24"
                     width="19"
@@ -97,7 +147,6 @@ function PasswordVisibility({
                     <path d="M6.2 6.2C3.8 7.7 2.5 10 2.5 12c1 2.5 4.5 7 9.5 7 1.2 0 2.3-.2 3.3-.7" />
                 </svg>
             ) : (
-                // Eye icon
                 <svg
                     viewBox="0 0 24 24"
                     width="19"
@@ -117,7 +166,6 @@ function PasswordVisibility({
     );
 }
 
-// Reusable password input
 function PasswordField({
     label,
     value,
@@ -126,9 +174,7 @@ function PasswordField({
     onToggle,
     placeholder,
     autoComplete,
-    required = true,
     minLength,
-    maxLength = 128,
 }: {
     label: string;
     value: string;
@@ -137,9 +183,7 @@ function PasswordField({
     onToggle: () => void;
     placeholder: string;
     autoComplete: string;
-    required?: boolean;
     minLength?: number;
-    maxLength?: number;
 }) {
     return (
         <label className="mm-password-label">
@@ -149,10 +193,12 @@ function PasswordField({
                 <input
                     type={visible ? "text" : "password"}
                     value={value}
-                    onChange={(e) => onChange(e.target.value)}
-                    required={required}
+                    onChange={(event) =>
+                        onChange(event.target.value)
+                    }
+                    required
                     minLength={minLength}
-                    maxLength={maxLength}
+                    maxLength={128}
                     autoComplete={autoComplete}
                     placeholder={placeholder}
                 />
@@ -166,14 +212,28 @@ function PasswordField({
     );
 }
 
+function formatDate(value?: string | null) {
+    if (!value) return "Not available";
+
+    const date = new Date(value);
+
+    if (Number.isNaN(date.getTime())) {
+        return "Not available";
+    }
+
+    return date.toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+    });
+}
+
 export default function AuthGate({
     children,
 }: {
     children: ReactNode;
 }) {
-    const [mode, setMode] = useState<
-        "login" | "register" | "verify"
-    >("login");
+    const [mode, setMode] = useState<AuthMode>("login");
 
     const [name, setName] = useState("");
     const [phone, setPhone] = useState("+91");
@@ -181,11 +241,20 @@ export default function AuthGate({
     const [otp, setOtp] = useState("");
     const [telegramLink, setTelegramLink] = useState("");
 
-    // Password visibility
+    const [token, setToken] = useState(
+        () => localStorage.getItem(TOKEN_KEY) || ""
+    );
+
+    const [user, setUser] = useState<User | null>(null);
+    const [page, setPage] = useState<Page>("dashboard");
+
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const [message, setMessage] = useState("");
+
     const [showPassword, setShowPassword] = useState(false);
 
-    // Change password
-    const [showChangePassword, setShowChangePassword] = useState(false);
+    // Change password page
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
@@ -194,17 +263,17 @@ export default function AuthGate({
     const [showNewPassword, setShowNewPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
-    const [token, setToken] = useState(
-        () => localStorage.getItem(TOKEN_KEY) || ""
-    );
+    // Forgot password page
+    const [resetPhone, setResetPhone] = useState("+91");
+    const [resetOtp, setResetOtp] = useState("");
+    const [resetNewPassword, setResetNewPassword] = useState("");
+    const [resetConfirmPassword, setResetConfirmPassword] = useState("");
+    const [resetOtpRequested, setResetOtpRequested] = useState(false);
 
-    const [user, setUser] = useState<User | null>(null);
-    const [busy, setBusy] = useState(false);
-    const [passwordBusy, setPasswordBusy] = useState(false);
+    const [showResetPassword, setShowResetPassword] = useState(false);
+    const [showResetConfirmPassword, setShowResetConfirmPassword] = useState(false);
 
-    const [error, setError] = useState("");
-    const [message, setMessage] = useState("");
-
+    // Restore authenticated session
     useEffect(() => {
         if (!token) {
             setUser(null);
@@ -215,7 +284,9 @@ export default function AuthGate({
 
         api("/api/auth/me", undefined, token)
             .then((data) => {
-                if (!cancelled) setUser(data.user);
+                if (!cancelled) {
+                    setUser(data.user);
+                }
             })
             .catch(() => {
                 if (!cancelled) {
@@ -234,10 +305,79 @@ export default function AuthGate({
         localStorage.setItem(TOKEN_KEY, data.access_token);
         setToken(data.access_token);
         setUser(data.user);
+        setPage("dashboard");
+        setMode("login");
+        setError("");
+        setMessage("");
     };
 
-    // Register / Login / Telegram verification
-    const submit = async (event: FormEvent<HTMLFormElement>) => {
+    const clearPasswordFields = () => {
+        setCurrentPassword("");
+        setNewPassword("");
+        setConfirmPassword("");
+
+        setShowCurrentPassword(false);
+        setShowNewPassword(false);
+        setShowConfirmPassword(false);
+    };
+
+    const clearResetFields = () => {
+        setResetOtp("");
+        setResetNewPassword("");
+        setResetConfirmPassword("");
+        setResetOtpRequested(false);
+        setShowResetPassword(false);
+        setShowResetConfirmPassword(false);
+    };
+
+    const openProfile = () => {
+        setError("");
+        setMessage("");
+        setPage("profile");
+    };
+
+    const openChangePassword = () => {
+        clearPasswordFields();
+        setError("");
+        setMessage("");
+        setPage("change-password");
+    };
+
+    const closeAccountPage = () => {
+        clearPasswordFields();
+        setError("");
+        setMessage("");
+        setPage("dashboard");
+    };
+
+    const logout = async () => {
+        try {
+            await api("/api/auth/logout", {}, token);
+        } catch {
+            // Local logout continues even if the server is unavailable.
+        }
+
+        localStorage.removeItem(TOKEN_KEY);
+
+        setToken("");
+        setUser(null);
+        setPage("dashboard");
+        setMode("login");
+
+        setPassword("");
+        setShowPassword(false);
+
+        clearPasswordFields();
+        clearResetFields();
+
+        setError("");
+        setMessage("");
+    };
+
+    // Registration, verification and login
+    const submitAuth = async (
+        event: FormEvent<HTMLFormElement>
+    ) => {
         event.preventDefault();
 
         setBusy(true);
@@ -251,7 +391,9 @@ export default function AuthGate({
                 const cleanName = name.trim();
 
                 if (cleanName.length < 2) {
-                    throw new Error("Please enter your full name.");
+                    throw new Error(
+                        "Please enter your full name."
+                    );
                 }
 
                 if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
@@ -266,32 +408,41 @@ export default function AuthGate({
                     );
                 }
 
-                const data = await api("/api/auth/register", {
-                    full_name: cleanName,
-                    phone: cleanPhone,
-                    password,
-                });
+                const data = await api(
+                    "/api/auth/register",
+                    {
+                        full_name: cleanName,
+                        phone: cleanPhone,
+                        password,
+                    }
+                );
 
                 setPhone(cleanPhone);
                 setTelegramLink(data.telegram_link || "");
                 setOtp("");
                 setPassword("");
                 setMode("verify");
+
                 setMessage(
                     "Registration started. Open Telegram and press Start to receive your OTP."
                 );
             } else if (mode === "verify") {
                 if (!/^\d{6}$/.test(otp)) {
-                    throw new Error("Enter your 6-digit Telegram OTP.");
+                    throw new Error(
+                        "Enter your 6-digit Telegram OTP."
+                    );
                 }
 
-                const data = await api("/api/auth/verify", {
-                    phone: cleanPhone,
-                    otp,
-                });
+                const data = await api(
+                    "/api/auth/verify",
+                    {
+                        phone: cleanPhone,
+                        otp,
+                    }
+                );
 
                 saveSession(data);
-            } else {
+            } else if (mode === "login") {
                 if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
                     throw new Error(
                         "Enter your phone number with country code."
@@ -302,17 +453,20 @@ export default function AuthGate({
                     throw new Error("Enter your password.");
                 }
 
-                const data = await api("/api/auth/login", {
-                    identifier: cleanPhone,
-                    password,
-                });
+                const data = await api(
+                    "/api/auth/login",
+                    {
+                        identifier: cleanPhone,
+                        password,
+                    }
+                );
 
                 saveSession(data);
             }
-        } catch (e) {
+        } catch (exception) {
             setError(
-                e instanceof Error
-                    ? e.message
+                exception instanceof Error
+                    ? exception.message
                     : "Something went wrong. Please try again."
             );
         } finally {
@@ -321,7 +475,7 @@ export default function AuthGate({
     };
 
     // Change password
-    const changePassword = async (
+    const submitChangePassword = async (
         event: FormEvent<HTMLFormElement>
     ) => {
         event.preventDefault();
@@ -330,28 +484,27 @@ export default function AuthGate({
         setMessage("");
 
         if (newPassword.length < 8) {
-            setError("New password must contain at least 8 characters.");
-            return;
-        }
-
-        if (newPassword.length > 128) {
-            setError("Password cannot exceed 128 characters.");
+            setError(
+                "New password must contain at least 8 characters."
+            );
             return;
         }
 
         if (newPassword !== confirmPassword) {
-            setError("New password and confirm password do not match.");
+            setError(
+                "New password and confirm password do not match."
+            );
             return;
         }
 
-        if (currentPassword === newPassword) {
+        if (newPassword === currentPassword) {
             setError(
                 "New password must be different from your current password."
             );
             return;
         }
 
-        setPasswordBusy(true);
+        setBusy(true);
 
         try {
             await api(
@@ -363,62 +516,130 @@ export default function AuthGate({
                 token
             );
 
-            setCurrentPassword("");
-            setNewPassword("");
-            setConfirmPassword("");
+            clearPasswordFields();
 
-            setShowCurrentPassword(false);
-            setShowNewPassword(false);
-            setShowConfirmPassword(false);
-
-            setShowChangePassword(false);
-
-            setMessage("Your password has been changed successfully.");
-        } catch (e) {
+            setMessage(
+                "Your password has been changed successfully."
+            );
+        } catch (exception) {
             setError(
-                e instanceof Error
-                    ? e.message
-                    : "Unable to change password. Please try again."
+                exception instanceof Error
+                    ? exception.message
+                    : "Unable to change password."
             );
         } finally {
-            setPasswordBusy(false);
+            setBusy(false);
         }
     };
 
-    const closeChangePassword = () => {
-        setShowChangePassword(false);
-
-        setCurrentPassword("");
-        setNewPassword("");
-        setConfirmPassword("");
-
-        setShowCurrentPassword(false);
-        setShowNewPassword(false);
-        setShowConfirmPassword(false);
+    // Request Telegram reset OTP
+    const requestResetOtp = async (
+        event: FormEvent<HTMLFormElement>
+    ) => {
+        event.preventDefault();
 
         setError("");
         setMessage("");
-    };
 
-    const logout = async () => {
+        const cleanPhone = resetPhone.trim().replace(/[\s-]/g, "");
+
+        if (!/^\+[1-9]\d{7,14}$/.test(cleanPhone)) {
+            setError(
+                "Enter your registered phone number with country code."
+            );
+            return;
+        }
+
+        setBusy(true);
+
         try {
-            await api("/api/auth/logout", {}, token);
-        } catch {
-            // Continue local logout.
-        }
+            const data = await api(
+                "/api/auth/forgot-password/request",
+                { phone: cleanPhone }
+            );
 
-        localStorage.removeItem(TOKEN_KEY);
-        setToken("");
-        setUser(null);
-        setPassword("");
-        setShowPassword(false);
-        setShowChangePassword(false);
-        setMode("login");
-        setError("");
-        setMessage("");
+            setResetPhone(cleanPhone);
+            setResetOtpRequested(true);
+
+            setMessage(
+                data.message ||
+                "If this account has a linked Telegram account, a reset OTP will be sent there."
+            );
+        } catch (exception) {
+            setError(
+                exception instanceof Error
+                    ? exception.message
+                    : "Unable to request an OTP."
+            );
+        } finally {
+            setBusy(false);
+        }
     };
 
-    const changeMode = (nextMode: "login" | "register") => {
+    // Verify Telegram OTP and reset password
+    const submitResetPassword = async (
+        event: FormEvent<HTMLFormElement>
+    ) => {
+        event.preventDefault();
+
+        setError("");
+        setMessage("");
+
+        if (!/^\d{6}$/.test(resetOtp)) {
+            setError("Enter the 6-digit Telegram OTP.");
+            return;
+        }
+
+        if (resetNewPassword.length < 8) {
+            setError(
+                "New password must contain at least 8 characters."
+            );
+            return;
+        }
+
+        if (resetNewPassword !== resetConfirmPassword) {
+            setError(
+                "New password and confirm password do not match."
+            );
+            return;
+        }
+
+        setBusy(true);
+
+        try {
+            const cleanPhone = resetPhone.trim().replace(/[\s-]/g, "");
+
+            const data = await api(
+                "/api/auth/forgot-password/reset",
+                {
+                    phone: cleanPhone,
+                    otp: resetOtp,
+                    new_password: resetNewPassword,
+                }
+            );
+
+            clearResetFields();
+
+            setPhone(cleanPhone);
+            setPassword("");
+            setMode("login");
+
+            setMessage(
+                data.message ||
+                "Password reset successfully. Please log in."
+            );
+        } catch (exception) {
+            setError(
+                exception instanceof Error
+                    ? exception.message
+                    : "Unable to reset password."
+            );
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const changeMode = (nextMode: AuthMode) => {
         setMode(nextMode);
         setError("");
         setMessage("");
@@ -426,162 +647,10 @@ export default function AuthGate({
         setShowPassword(false);
         setOtp("");
         setTelegramLink("");
+        clearResetFields();
     };
 
-    // Logged-in dashboard
-    if (token && user) {
-        return (
-            <>
-                {children}
-
-                <div className="mm-user-actions">
-                    <button
-                        className="mm-change-password-btn"
-                        type="button"
-                        onClick={() => {
-                            setError("");
-                            setMessage("");
-                            setShowChangePassword(true);
-                        }}
-                    >
-                        <svg
-                            viewBox="0 0 24 24"
-                            width="15"
-                            height="15"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            aria-hidden="true"
-                        >
-                            <rect x="3" y="11" width="18" height="11" rx="2" />
-                            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                        </svg>
-                        Change Password
-                    </button>
-
-                    <button
-                        className="mm-logout"
-                        onClick={logout}
-                        type="button"
-                    >
-                        Logout · {user.full_name}
-                    </button>
-                </div>
-
-                {message && (
-                    <div className="mm-password-toast">
-                        {message}
-                        <button
-                            type="button"
-                            onClick={() => setMessage("")}
-                            aria-label="Close message"
-                        >
-                            ×
-                        </button>
-                    </div>
-                )}
-
-                {showChangePassword && (
-                    <div className="mm-password-overlay">
-                        <form
-                            className="mm-password-modal"
-                            onSubmit={changePassword}
-                        >
-                            <div className="mm-password-modal-header">
-                                <div>
-                                    <h2>Change Password</h2>
-                                    <p>
-                                        Update your MarketMind AI account password.
-                                    </p>
-                                </div>
-
-                                <button
-                                    type="button"
-                                    className="mm-password-close"
-                                    onClick={closeChangePassword}
-                                    aria-label="Close"
-                                >
-                                    ×
-                                </button>
-                            </div>
-
-                            <PasswordField
-                                label="Current Password"
-                                value={currentPassword}
-                                onChange={setCurrentPassword}
-                                visible={showCurrentPassword}
-                                onToggle={() =>
-                                    setShowCurrentPassword((v) => !v)
-                                }
-                                placeholder="Enter current password"
-                                autoComplete="current-password"
-                            />
-
-                            <PasswordField
-                                label="New Password"
-                                value={newPassword}
-                                onChange={setNewPassword}
-                                visible={showNewPassword}
-                                onToggle={() =>
-                                    setShowNewPassword((v) => !v)
-                                }
-                                placeholder="Enter new password"
-                                autoComplete="new-password"
-                                minLength={8}
-                            />
-
-                            <PasswordField
-                                label="Confirm New Password"
-                                value={confirmPassword}
-                                onChange={setConfirmPassword}
-                                visible={showConfirmPassword}
-                                onToggle={() =>
-                                    setShowConfirmPassword((v) => !v)
-                                }
-                                placeholder="Confirm new password"
-                                autoComplete="new-password"
-                                minLength={8}
-                            />
-
-                            <p className="mm-password-hint">
-                                Password must contain at least 8 characters.
-                            </p>
-
-                            {error && (
-                                <div className="mm-auth-error">
-                                    {error}
-                                </div>
-                            )}
-
-                            <div className="mm-password-modal-actions">
-                                <button
-                                    type="button"
-                                    className="mm-password-cancel"
-                                    onClick={closeChangePassword}
-                                    disabled={passwordBusy}
-                                >
-                                    Cancel
-                                </button>
-
-                                <button
-                                    type="submit"
-                                    className="mm-auth-submit"
-                                    disabled={passwordBusy}
-                                >
-                                    {passwordBusy
-                                        ? "Updating..."
-                                        : "Update Password"}
-                                </button>
-                            </div>
-                        </form>
-                    </div>
-                )}
-            </>
-        );
-    }
-
+    // Loading session
     if (token && !user) {
         return (
             <div className="mm-auth-loading">
@@ -590,10 +659,380 @@ export default function AuthGate({
         );
     }
 
-    // Login / Register / Telegram verification screen
+    // Authenticated account pages
+    if (token && user) {
+        const contextValue: AuthContextType = {
+            user,
+            token,
+            openProfile,
+            openChangePassword,
+            closeAccountPage,
+            logout,
+        };
+
+        return (
+            <AuthContext.Provider value={contextValue}>
+                {page === "dashboard" ? (
+                    children
+                ) : (
+                    <div className="mm-auth-shell mm-account-shell">
+                        <div className="mm-auth-card mm-account-card">
+                            <div className="mm-auth-brand">
+                                ◈ MarketMind AI
+                            </div>
+
+                            {page === "profile" && (
+                                <>
+                                    <div className="mm-account-heading">
+                                        <h1>My Profile</h1>
+                                        <p>
+                                            Your MarketMind AI account information
+                                        </p>
+                                    </div>
+
+                                    <div className="mm-profile-avatar">
+                                        {user.full_name
+                                            .trim()
+                                            .charAt(0)
+                                            .toUpperCase()}
+                                    </div>
+
+                                    <div className="mm-profile-details">
+                                        <div className="mm-profile-row">
+                                            <span>Full Name</span>
+                                            <strong>{user.full_name}</strong>
+                                        </div>
+
+                                        <div className="mm-profile-row">
+                                            <span>Phone Number</span>
+                                            <strong>{user.phone}</strong>
+                                        </div>
+
+                                        <div className="mm-profile-row">
+                                            <span>Telegram Verification</span>
+                                            <strong className={
+                                                user.telegram_verified
+                                                    ? "mm-status-success"
+                                                    : "mm-status-danger"
+                                            }>
+                                                {user.telegram_verified
+                                                    ? "Verified"
+                                                    : "Not verified"}
+                                            </strong>
+                                        </div>
+
+                                        <div className="mm-profile-row">
+                                            <span>Account Status</span>
+                                            <strong className={
+                                                user.is_active === false
+                                                    ? "mm-status-danger"
+                                                    : "mm-status-success"
+                                            }>
+                                                {user.is_active === false
+                                                    ? "Inactive"
+                                                    : "Active"}
+                                            </strong>
+                                        </div>
+
+                                        <div className="mm-profile-row">
+                                            <span>Registration Date</span>
+                                            <strong>
+                                                {formatDate(user.created_at)}
+                                            </strong>
+                                        </div>
+                                    </div>
+
+                                    <button
+                                        type="button"
+                                        className="mm-auth-submit"
+                                        onClick={closeAccountPage}
+                                    >
+                                        Back to Dashboard
+                                    </button>
+
+                                    <button
+                                        type="button"
+                                        className="mm-auth-link"
+                                        onClick={openChangePassword}
+                                    >
+                                        Change Password
+                                    </button>
+                                </>
+                            )}
+
+                            {page === "change-password" && (
+                                <>
+                                    <div className="mm-account-heading">
+                                        <h1>Change Password</h1>
+                                        <p>
+                                            Update your MarketMind AI account password
+                                        </p>
+                                    </div>
+
+                                    <form
+                                        className="mm-account-form"
+                                        onSubmit={submitChangePassword}
+                                    >
+                                        <PasswordField
+                                            label="Current Password"
+                                            value={currentPassword}
+                                            onChange={setCurrentPassword}
+                                            visible={showCurrentPassword}
+                                            onToggle={() =>
+                                                setShowCurrentPassword((v) => !v)
+                                            }
+                                            placeholder="Enter current password"
+                                            autoComplete="current-password"
+                                        />
+
+                                        <PasswordField
+                                            label="New Password"
+                                            value={newPassword}
+                                            onChange={setNewPassword}
+                                            visible={showNewPassword}
+                                            onToggle={() =>
+                                                setShowNewPassword((v) => !v)
+                                            }
+                                            placeholder="Minimum 8 characters"
+                                            autoComplete="new-password"
+                                            minLength={8}
+                                        />
+
+                                        <PasswordField
+                                            label="Confirm New Password"
+                                            value={confirmPassword}
+                                            onChange={setConfirmPassword}
+                                            visible={showConfirmPassword}
+                                            onToggle={() =>
+                                                setShowConfirmPassword((v) => !v)
+                                            }
+                                            placeholder="Confirm new password"
+                                            autoComplete="new-password"
+                                            minLength={8}
+                                        />
+
+                                        <p className="mm-password-hint">
+                                            Password must contain at least 8 characters.
+                                        </p>
+
+                                        {error && (
+                                            <div className="mm-auth-error">
+                                                {error}
+                                            </div>
+                                        )}
+
+                                        {message && (
+                                            <div className="mm-auth-message">
+                                                {message}
+                                            </div>
+                                        )}
+
+                                        <button
+                                            type="submit"
+                                            className="mm-auth-submit"
+                                            disabled={busy}
+                                        >
+                                            {busy
+                                                ? "Updating..."
+                                                : "Update Password"}
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            className="mm-auth-link"
+                                            onClick={closeAccountPage}
+                                            disabled={busy}
+                                        >
+                                            Back to Dashboard
+                                        </button>
+                                    </form>
+                                </>
+                            )}
+
+                            {page === "profile" && error && (
+                                <div className="mm-auth-error">
+                                    {error}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                )}
+            </AuthContext.Provider>
+        );
+    }
+
+    // Forgot password screen
+    if (mode === "forgot") {
+        return (
+            <div className="mm-auth-shell">
+                <form
+                    className="mm-auth-card"
+                    onSubmit={
+                        resetOtpRequested
+                            ? submitResetPassword
+                            : requestResetOtp
+                    }
+                >
+                    <div className="mm-auth-brand">
+                        ◈ MarketMind AI
+                    </div>
+
+                    <h1>Forgot Password</h1>
+
+                    <p className="mm-auth-sub">
+                        Reset your password using the Telegram account
+                        linked during registration.
+                    </p>
+
+                    {!resetOtpRequested ? (
+                        <>
+                            <label>
+                                Registered phone number
+                                <input
+                                    type="tel"
+                                    value={resetPhone}
+                                    onChange={(event) =>
+                                        setResetPhone(event.target.value)
+                                    }
+                                    required
+                                    autoComplete="tel"
+                                    placeholder="+919876543210"
+                                />
+                            </label>
+
+                            <p className="mm-auth-sub">
+                                Your phone number is used only to find your
+                                account. It is not sent to Telegram.
+                            </p>
+
+                            {error && (
+                                <div className="mm-auth-error">
+                                    {error}
+                                </div>
+                            )}
+
+                            {message && (
+                                <div className="mm-auth-message">
+                                    {message}
+                                </div>
+                            )}
+
+                            <button
+                                type="submit"
+                                className="mm-auth-submit"
+                                disabled={busy}
+                            >
+                                {busy
+                                    ? "Sending..."
+                                    : "Send Telegram OTP"}
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <div className="mm-auth-message">
+                                {message}
+                            </div>
+
+                            <label>
+                                Registered phone number
+                                <input
+                                    type="tel"
+                                    value={resetPhone}
+                                    readOnly
+                                />
+                            </label>
+
+                            <label>
+                                6-digit Telegram OTP
+                                <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    autoComplete="one-time-code"
+                                    value={resetOtp}
+                                    onChange={(event) =>
+                                        setResetOtp(
+                                            event.target.value
+                                                .replace(/\D/g, "")
+                                                .slice(0, 6)
+                                        )
+                                    }
+                                    required
+                                    maxLength={6}
+                                    pattern="[0-9]{6}"
+                                    placeholder="Enter Telegram OTP"
+                                />
+                            </label>
+
+                            <PasswordField
+                                label="New Password"
+                                value={resetNewPassword}
+                                onChange={setResetNewPassword}
+                                visible={showResetPassword}
+                                onToggle={() =>
+                                    setShowResetPassword((v) => !v)
+                                }
+                                placeholder="Minimum 8 characters"
+                                autoComplete="new-password"
+                                minLength={8}
+                            />
+
+                            <PasswordField
+                                label="Confirm New Password"
+                                value={resetConfirmPassword}
+                                onChange={setResetConfirmPassword}
+                                visible={showResetConfirmPassword}
+                                onToggle={() =>
+                                    setShowResetConfirmPassword((v) => !v)
+                                }
+                                placeholder="Confirm new password"
+                                autoComplete="new-password"
+                                minLength={8}
+                            />
+
+                            <p className="mm-password-hint">
+                                OTP expires after 10 minutes.
+                            </p>
+
+                            {error && (
+                                <div className="mm-auth-error">
+                                    {error}
+                                </div>
+                            )}
+
+                            <button
+                                type="submit"
+                                className="mm-auth-submit"
+                                disabled={busy}
+                            >
+                                {busy
+                                    ? "Resetting..."
+                                    : "Reset Password"}
+                            </button>
+                        </>
+                    )}
+
+                    <button
+                        type="button"
+                        className="mm-auth-link"
+                        onClick={() => {
+                            changeMode("login");
+                            setPhone(resetPhone);
+                        }}
+                    >
+                        Back to Login
+                    </button>
+                </form>
+            </div>
+        );
+    }
+
+    // Login, registration and Telegram verification
     return (
         <div className="mm-auth-shell">
-            <form className="mm-auth-card" onSubmit={submit}>
+            <form
+                className="mm-auth-card"
+                onSubmit={submitAuth}
+            >
                 <div className="mm-auth-brand">
                     ◈ MarketMind AI
                 </div>
@@ -617,7 +1056,9 @@ export default function AuthGate({
                             <input
                                 type="text"
                                 value={name}
-                                onChange={(e) => setName(e.target.value)}
+                                onChange={(event) =>
+                                    setName(event.target.value)
+                                }
                                 required
                                 minLength={2}
                                 maxLength={100}
@@ -631,7 +1072,9 @@ export default function AuthGate({
                             <input
                                 type="tel"
                                 value={phone}
-                                onChange={(e) => setPhone(e.target.value)}
+                                onChange={(event) =>
+                                    setPhone(event.target.value)
+                                }
                                 required
                                 autoComplete="tel"
                                 placeholder="+919876543210"
@@ -668,7 +1111,9 @@ export default function AuthGate({
                             <input
                                 type="tel"
                                 value={phone}
-                                onChange={(e) => setPhone(e.target.value)}
+                                onChange={(event) =>
+                                    setPhone(event.target.value)
+                                }
                                 required
                                 autoComplete="username"
                                 placeholder="+919876543210"
@@ -686,13 +1131,27 @@ export default function AuthGate({
                             placeholder="Enter your password"
                             autoComplete="current-password"
                         />
+
+                        <button
+                            type="button"
+                            className="mm-forgot-link"
+                            onClick={() => {
+                                setResetPhone(phone || "+91");
+                                clearResetFields();
+                                setError("");
+                                setMessage("");
+                                setMode("forgot");
+                            }}
+                        >
+                            Forgot Password?
+                        </button>
                     </>
                 )}
 
                 {mode === "verify" && (
                     <>
                         <p className="mm-auth-sub">
-                            Step 1: Open the Telegram bot using the button below.
+                            Open the Telegram bot using the button below.
                             Press Start. Your 6-digit OTP will be sent to Telegram.
                         </p>
 
@@ -707,7 +1166,8 @@ export default function AuthGate({
                             </a>
                         ) : (
                             <p className="mm-auth-error">
-                                Telegram registration link is missing. Please register again.
+                                Telegram registration link is missing.
+                                Please register again.
                             </p>
                         )}
 
@@ -727,9 +1187,9 @@ export default function AuthGate({
                                 inputMode="numeric"
                                 autoComplete="one-time-code"
                                 value={otp}
-                                onChange={(e) =>
+                                onChange={(event) =>
                                     setOtp(
-                                        e.target.value
+                                        event.target.value
                                             .replace(/\D/g, "")
                                             .slice(0, 6)
                                     )
@@ -742,7 +1202,7 @@ export default function AuthGate({
                         </label>
 
                         <p className="mm-auth-sub">
-                            OTP expires after 10 minutes. You do not need to share your phone number with Telegram.
+                            OTP expires after 10 minutes.
                         </p>
                     </>
                 )}
@@ -765,7 +1225,7 @@ export default function AuthGate({
                     disabled={busy}
                 >
                     {busy
-                        ? "Please wait…"
+                        ? "Please wait..."
                         : mode === "register"
                             ? "Register"
                             : mode === "verify"
@@ -779,7 +1239,9 @@ export default function AuthGate({
                         className="mm-auth-link"
                         onClick={() =>
                             changeMode(
-                                mode === "login" ? "register" : "login"
+                                mode === "login"
+                                    ? "register"
+                                    : "login"
                             )
                         }
                     >
