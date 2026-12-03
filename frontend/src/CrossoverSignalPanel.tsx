@@ -374,6 +374,7 @@ export default function CrossoverSignalPanel({
 
         // --------------------------------------------------
         // DIRECTIONAL SCORES
+        // These remain separate for trading decisions.
         // --------------------------------------------------
 
         const callPassed = filters.filter(
@@ -408,6 +409,7 @@ export default function CrossoverSignalPanel({
 
         // --------------------------------------------------
         // FINAL SIGNAL
+        // Original trading conditions preserved.
         // --------------------------------------------------
 
         let signal: "CALL BUY" | "PUT BUY" | "HOLD" = "HOLD";
@@ -418,26 +420,43 @@ export default function CrossoverSignalPanel({
             signal = "PUT BUY";
         }
 
-        const passed =
-            signal === "CALL BUY"
-                ? callPassed
-                : signal === "PUT BUY"
-                    ? putPassed
-                    : Math.max(callPassed, putPassed);
+        // --------------------------------------------------
+        // CORRECTED DISPLAY SCORE
+        //
+        // Count exactly the same status displayed
+        // on each filter row.
+        //
+        // PASS:
+        // CALL PASS OR PUT PASS.
+        //
+        // WAITING:
+        // Neither direction PASS, and at least one WAITING.
+        //
+        // FAIL:
+        // Both directions FAIL.
+        // --------------------------------------------------
 
-        const waiting =
-            signal === "CALL BUY"
-                ? callWaiting
-                : signal === "PUT BUY"
-                    ? putWaiting
-                    : Math.min(callWaiting, putWaiting);
+        const passed = filters.filter(
+            filter =>
+                filter.callStatus === "PASS" ||
+                filter.putStatus === "PASS"
+        ).length;
 
-        const failed =
-            signal === "CALL BUY"
-                ? callFailed
-                : signal === "PUT BUY"
-                    ? putFailed
-                    : Math.max(callFailed, putFailed);
+        const waiting = filters.filter(
+            filter =>
+                filter.callStatus !== "PASS" &&
+                filter.putStatus !== "PASS" &&
+                (
+                    filter.callStatus === "WAITING" ||
+                    filter.putStatus === "WAITING"
+                )
+        ).length;
+
+        const failed = filters.filter(
+            filter =>
+                filter.callStatus === "FAIL" &&
+                filter.putStatus === "FAIL"
+        ).length;
 
         // --------------------------------------------------
         // OPEN INTEREST CONTEXT
@@ -479,17 +498,24 @@ export default function CrossoverSignalPanel({
             waiting,
             failed,
             signal,
+
             callPassed,
             putPassed,
             callWaiting,
             putWaiting,
+            callFailed,
+            putFailed,
+
             callReady,
             putReady,
+
             callOiChange,
             putOiChange,
             oiAvailable,
+
             advances,
             declines,
+
             mfiValue,
             mfiSignal,
             pvtValue,
@@ -570,6 +596,8 @@ export default function CrossoverSignalPanel({
             <div className="crossover-filter-list">
 
                 {result.filters.map((filter, index) => {
+
+                    // Same status logic used by display score.
                     const status: FilterStatus =
                         filter.callStatus === "PASS" ||
                             filter.putStatus === "PASS"
