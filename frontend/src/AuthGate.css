@@ -18,6 +18,7 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
+    box-sizing: border-box;
 }
 
 .mm-auth-brand {
@@ -38,7 +39,8 @@
     line-height: 1.6;
 }
 
-.mm-auth-card label {
+.mm-auth-card label,
+.mm-password-label {
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -47,7 +49,8 @@
 }
 
 .mm-auth-card input,
-.mm-auth-card select {
+.mm-auth-card select,
+.mm-password-modal input {
     width: 100%;
     box-sizing: border-box;
     border: 1px solid #29465c;
@@ -60,7 +63,8 @@
 }
 
 .mm-auth-card input:focus,
-.mm-auth-card select:focus {
+.mm-auth-card select:focus,
+.mm-password-modal input:focus {
     border-color: #38d9b5;
 }
 
@@ -74,6 +78,48 @@
     font-size: 11px;
 }
 
+/* Password input and eye button */
+
+.mm-password-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+}
+
+.mm-password-wrap input {
+    padding-right: 46px;
+}
+
+.mm-password-toggle {
+    position: absolute;
+    right: 7px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 34px;
+    height: 34px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: #91a9bd;
+    cursor: pointer;
+    padding: 0;
+}
+
+.mm-password-toggle:hover {
+    color: #48dfbd;
+    background: #142c3d;
+}
+
+.mm-password-toggle:focus-visible {
+    outline: 2px solid #38d9b5;
+    outline-offset: 2px;
+}
+
+/* Main submit */
+
 .mm-auth-submit {
     border: 0;
     border-radius: 8px;
@@ -83,6 +129,10 @@
     padding: 13px;
     cursor: pointer;
     margin-top: 6px;
+}
+
+.mm-auth-submit:hover:not(:disabled) {
+    background: #24d2ad;
 }
 
 .mm-auth-submit:disabled {
@@ -96,6 +146,10 @@
     color: #69cdbd;
     cursor: pointer;
     padding: 8px;
+}
+
+.mm-auth-link:hover {
+    color: #9af3df;
 }
 
 .mm-telegram-link {
@@ -142,11 +196,20 @@
     color: #dcefff;
 }
 
-.mm-logout {
+/* Logged-in user actions */
+
+.mm-user-actions {
     position: fixed;
     z-index: 10000;
-    right: 14px;
     top: 14px;
+    right: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.mm-logout {
+    position: static;
     border: 1px solid #35546b;
     background: #0b1b2b;
     color: #d9ecf8;
@@ -154,4 +217,190 @@
     padding: 8px 12px;
     cursor: pointer;
     font-size: 12px;
+}
+
+.mm-logout:hover {
+    border-color: #ff5575;
+    color: #ff9bad;
+}
+
+.mm-change-password-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: 1px solid #287d70;
+    background: #0b292b;
+    color: #65e2c5;
+    border-radius: 8px;
+    padding: 8px 12px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.mm-change-password-btn:hover {
+    background: #124139;
+    border-color: #38d9b5;
+}
+
+/* Change password modal */
+
+.mm-password-overlay {
+    position: fixed;
+    z-index: 20000;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: #000b;
+    backdrop-filter: blur(5px);
+}
+
+.mm-password-modal {
+    width: min(100%, 430px);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 17px;
+    padding: 26px;
+    border: 1px solid #294c63;
+    border-radius: 15px;
+    background: #0b1b2b;
+    color: #eaf4ff;
+    box-shadow: 0 25px 90px #000b;
+    font-family: Inter, system-ui, sans-serif;
+}
+
+.mm-password-modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 3px;
+}
+
+.mm-password-modal-header h2 {
+    font-size: 21px;
+    margin: 0 0 7px;
+    color: #eaf4ff;
+}
+
+.mm-password-modal-header p {
+    color: #91a9bd;
+    font-size: 12px;
+    margin: 0;
+    line-height: 1.5;
+}
+
+.mm-password-close {
+    flex-shrink: 0;
+    width: 30px;
+    height: 30px;
+    border: 1px solid #35546b;
+    border-radius: 7px;
+    background: #102638;
+    color: #b9ccdc;
+    font-size: 23px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.mm-password-close:hover {
+    color: #ff8198;
+    border-color: #ff5575;
+}
+
+.mm-password-hint {
+    color: #91a9bd;
+    font-size: 11px;
+    margin: -8px 0 0;
+}
+
+.mm-password-modal-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 3px;
+}
+
+.mm-password-modal-actions button {
+    flex: 1;
+    margin: 0;
+}
+
+.mm-password-cancel {
+    border: 1px solid #35546b;
+    border-radius: 8px;
+    background: #102638;
+    color: #d9ecf8;
+    padding: 13px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.mm-password-cancel:hover {
+    background: #19374b;
+}
+
+.mm-password-cancel:disabled {
+    opacity: .6;
+    cursor: wait;
+}
+
+/* Password success message */
+
+.mm-password-toast {
+    position: fixed;
+    z-index: 15000;
+    top: 65px;
+    right: 14px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: min(400px, calc(100vw - 28px));
+    padding: 12px 15px;
+    border: 1px solid #287d70;
+    border-radius: 8px;
+    background: #123b38;
+    color: #a9f4df;
+    font-size: 13px;
+    box-shadow: 0 8px 25px #0005;
+}
+
+.mm-password-toast button {
+    border: 0;
+    background: transparent;
+    color: #a9f4df;
+    font-size: 20px;
+    cursor: pointer;
+}
+
+@media (max-width: 520px) {
+    .mm-auth-shell {
+        padding: 14px;
+    }
+
+    .mm-auth-card {
+        padding: 24px 19px;
+    }
+
+    .mm-user-actions {
+        top: 8px;
+        right: 8px;
+        gap: 5px;
+    }
+
+    .mm-logout,
+    .mm-change-password-btn {
+        padding: 7px 8px;
+        font-size: 10px;
+    }
+
+    .mm-password-overlay {
+        padding: 12px;
+    }
+
+    .mm-password-modal {
+        padding: 21px 17px;
+    }
 }
