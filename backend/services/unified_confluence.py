@@ -29,14 +29,15 @@ import math
 import time
 from datetime import datetime
 from threading import Lock
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
 
 from . import oi_signal as shared
 from .option_chain import get_dynamic_option_chain
 from .chart_service import get_chart_data
 from .chart_indicators import enrich
-from .option_model import suitability
 
 
 router = APIRouter()
@@ -61,6 +62,56 @@ TIMEFRAME = "15m"
 CANDLE_SECONDS = 900
 
 
+# ---------------------------------------------------------
+# SWAGGER RESPONSE MODELS
+# ---------------------------------------------------------
+
+class ParameterExplanation(BaseModel):
+    name: str
+    weight: float
+    passed: bool | None
+    detail: str
+    evidence: Any | None = None
+
+
+class ActionCard(BaseModel):
+    action: str
+    score: float | None
+    base_score: float | None
+    matched_weight: float
+    known_weight: float
+    missing_weight: float
+    coverage_pct: float
+    excluded_parameters: list[str]
+    partial: bool
+    checks: list[ParameterExplanation]
+    status: str
+    trade_ready: bool
+    profit_probability: float | None
+    execution: dict[str, Any]
+    oi_error: str | None = None
+
+
+class UnifiedConfluenceResponse(BaseModel):
+    source: str
+    status: str
+    symbol: str
+    indicator_instrument: str
+    timeframe: str
+    expiry: str
+    atm_strike: float
+    spot: float | None
+    quote_time: float | None
+    fetched_at: int
+    cards: list[ActionCard]
+    parameter_weights: dict[str, float]
+    note: str
+
+
+# ---------------------------------------------------------
+# COMMON HELPERS
+# ---------------------------------------------------------
+
 def numeric(value):
     return (
         isinstance(value, (int, float))
@@ -84,6 +135,7 @@ def completed_candles(candles, now_epoch):
 
     for candle in candles:
         candle_time = candle.get("time")
+
         if not numeric(candle_time):
             continue
 
@@ -92,6 +144,10 @@ def completed_candles(candles, now_epoch):
 
     return sorted(result, key=lambda item: item["time"])
 
+
+# ---------------------------------------------------------
+# CONFLUENCE SCORING
+# ---------------------------------------------------------
 
 def score_parameters(action, checks, market_ready):
     known_weight = sum(
@@ -129,12 +185,16 @@ def score_parameters(action, checks, market_ready):
 
     if ready:
         status = "STRONG CONFLUENCE — REVIEW"
+
     elif not market_ready:
         status = "NO TRADE — STALE DATA"
+
     elif known_weight < 60:
         status = "INSUFFICIENT DATA"
+
     elif score is not None and score >= 65:
         status = "WATCH ONLY"
+
     else:
         status = "NO TRADE"
 
@@ -154,6 +214,10 @@ def score_parameters(action, checks, market_ready):
         "profit_probability": None,
     }
 
+
+# ---------------------------------------------------------
+# OPEN INTEREST CONTEXT
+# ---------------------------------------------------------
 
 def get_oi_context(data, now_epoch):
     """Calculate latest same-basket direct-sum OI direction."""
@@ -198,6 +262,10 @@ def get_oi_context(data, now_epoch):
     }
 
 
+# ---------------------------------------------------------
+# ACTUAL KITE OPTION EXECUTION
+# ---------------------------------------------------------
+
 def get_execution(action, atm, step, contracts, quotes):
     """Reuse actual Kite bid/ask execution and defined-risk structures."""
 
@@ -206,8 +274,10 @@ def get_execution(action, atm, step, contracts, quotes):
     strike_direction = 1 if option_type == "CE" else -1
 
     strikes = (
-        [atm + strike_direction * step,
-         atm + strike_direction * 2 * step]
+        [
+            atm + strike_direction * step,
+            atm + strike_direction * 2 * step,
+        ]
         if is_sell
         else [atm]
     )
@@ -230,6 +300,7 @@ def get_execution(action, atm, step, contracts, quotes):
             }
 
         side = "SELL" if is_sell and index == 0 else "BUY"
+
         symbol = "NFO:" + contract["tradingsymbol"]
         quote = quotes.get(symbol, {})
         depth = quote.get("depth", {})
@@ -248,14 +319,18 @@ def get_execution(action, atm, step, contracts, quotes):
             valid = False
             price = None
             spread = None
+
         else:
             price = bid if side == "SELL" else ask
+
             midpoint = (bid + ask) / 2
+
             spread = (
                 (ask - bid) / midpoint * 100
                 if midpoint > 0
                 else None
             )
+
             net_credit += price if side == "SELL" else -price
 
         spreads.append(spread)
@@ -323,6 +398,10 @@ def get_execution(action, atm, step, contracts, quotes):
     }
 
 
+# ---------------------------------------------------------
+# RISK-REWARD
+# ---------------------------------------------------------
+
 def risk_reward_parameter(execution):
     """Do not invent a target; no target means unavailable."""
 
@@ -332,9 +411,13 @@ def risk_reward_parameter(execution):
     return (
         None,
         "No verified target price or reward estimate is available. "
-        "Risk-reward score excluded."
+        "Risk-reward score excluded.",
     )
 
+
+# ---------------------------------------------------------
+# EIGHT PARAMETER CHECKS
+# ---------------------------------------------------------
 
 def build_checks(
     action,
@@ -352,7 +435,6 @@ def build_checks(
 
     close = last.get("close")
     high = last.get("high")
-    low = last.get("low")
 
     ema9 = indicators.get("ema9")
     ema21 = indicators.get("ema21")
@@ -365,9 +447,9 @@ def build_checks(
     mfi = indicators.get("mfi14")
 
     vwap = indicators.get("vwap")
-    macd = indicators.get("macd_histogram")
 
     volume = last.get("volume")
+
     previous_volumes = [
         candle.get("volume")
         for candle in candles[-21:-1]
@@ -377,8 +459,9 @@ def build_checks(
     if (
         numeric(close)
         and numeric(high)
-        and numeric(low)
         and len(prior) == 5
+        and all(numeric(candle.get("high")) for candle in prior)
+        and all(numeric(candle.get("low")) for candle in prior)
     ):
         if bullish:
             breakout = close > max(
@@ -388,53 +471,64 @@ def build_checks(
             breakout = close < min(
                 candle["low"] for candle in prior
             )
+
         price_detail = (
-            "Completed 15-minute futures close compared "
+            "Completed 15-minute NIFTY futures close compared "
             "with previous five completed bars"
         )
+
     else:
         breakout = None
         price_detail = "Completed candle structure unavailable"
 
-    # 2. VWAP.
-    if numeric(close) and numeric(vwap):
-        vwap_pass = close > vwap if bullish else close < vwap
-        vwap_detail = (
-            "Actual-volume NIFTY futures session VWAP. "
-            "Option-premium VWAP is not yet available."
-        )
-    else:
-        vwap_pass = None
-        vwap_detail = "Actual-volume futures VWAP unavailable"
+    # 2. Spot + option VWAP.
+    # Do not award points for futures VWAP alone.
+    # Both actual spot VWAP and actual option premium VWAP
+    # must be implemented before this parameter is scored.
+    vwap_pass = None
+
+    vwap_detail = (
+        "Excluded: actual spot VWAP and option premium VWAP "
+        "confirmation are not both available. "
+        f"NIFTY futures VWAP currently reported={vwap}."
+    )
 
     # 3. Direct-sum OI.
     if oi is None:
         oi_pass = None
         oi_detail = "Fresh direct-sum OI unavailable"
+
     else:
         oi_pass = oi["direction"] == direction
+
         oi_detail = (
             f"Put change={oi['put_change']}; "
             f"Call change={oi['call_change']}"
         )
 
-    # 4. Heavyweights.
+    # 4. Index heavyweight confirmation.
     heavyweight_pass = None
+
     heavyweight_detail = (
         "Official constituent weights and synchronized "
         "heavyweight price contributions are not configured"
     )
 
     # 5. Moving average crossover.
-    if all(numeric(value) for value in (ema9, ema21, ema50)):
+    if all(
+        numeric(value)
+        for value in (ema9, ema21, ema50, close)
+    ):
         ma_pass = (
             ema9 > ema21 and close > ema50
             if bullish
             else ema9 < ema21 and close < ema50
         )
+
         ma_detail = (
             "EMA9 / EMA21 direction confirmed against EMA50"
         )
+
     elif (
         numeric(wma8)
         and numeric(ma8)
@@ -445,43 +539,66 @@ def build_checks(
             if bullish
             else wma8 < ma8 and close < wma8
         )
-        ma_detail = "WMA8 / MA8 alignment; EMA confirmation unavailable"
+
+        ma_detail = (
+            "WMA8 / MA8 alignment; EMA confirmation unavailable"
+        )
+
     else:
         ma_pass = None
         ma_detail = "Moving average values unavailable"
 
-    # 6. RSI + MFI.
+    # 6. RSI + MFI momentum.
     if numeric(rsi) and numeric(mfi):
         momentum_pass = (
             50 < rsi < 70 and mfi > 50
             if bullish
             else 30 < rsi < 50 and mfi < 50
         )
-        momentum_detail = f"RSI14={rsi:.2f}; MFI14={mfi:.2f}"
+
+        momentum_detail = (
+            f"RSI14={rsi:.2f}; MFI14={mfi:.2f}"
+        )
+
     else:
         momentum_pass = None
-        momentum_detail = "RSI14 or actual-volume MFI14 unavailable"
+        momentum_detail = (
+            "RSI14 or actual-volume MFI14 unavailable"
+        )
 
-    # 7. Actual volume + historical IV spike.
+    # 7. Volume + IV spike.
+    # Volume spike alone is not enough to score this parameter.
+    # Historical IV comparison must also be available.
     if (
         numeric(volume)
         and len(previous_volumes) >= 10
         and all(numeric(value) for value in previous_volumes)
     ):
-        average_volume = sum(previous_volumes) / len(previous_volumes)
-        volume_pass = (
+        average_volume = (
+            sum(previous_volumes) / len(previous_volumes)
+        )
+
+        volume_spike = (
             volume > average_volume * 1.5
             if average_volume > 0
             else None
         )
+
         volume_detail = (
             f"Latest volume={volume}; "
-            f"20-bar average={average_volume:.2f}. "
-            "Historical IV spike unavailable."
+            f"20-bar average={average_volume:.2f}; "
+            f"volume spike={volume_spike}. "
+            "Excluded because historical IV spike confirmation "
+            "is unavailable."
         )
+
     else:
-        volume_pass = None
-        volume_detail = "Actual historical volume comparison unavailable"
+        volume_detail = (
+            "Actual historical volume comparison unavailable; "
+            "historical IV spike unavailable."
+        )
+
+    volume_pass = None
 
     # 8. Risk-reward.
     rr_pass, rr_detail = risk_reward_parameter(execution)
@@ -530,7 +647,14 @@ def build_checks(
     ]
 
 
-@router.get("/api/signals/unified-confluence")
+# ---------------------------------------------------------
+# API ENDPOINT
+# ---------------------------------------------------------
+
+@router.get(
+    "/api/signals/unified-confluence",
+    response_model=UnifiedConfluenceResponse,
+)
 def unified_confluence(
     expiry: str | None = Query(None),
 ):
@@ -550,11 +674,19 @@ def unified_confluence(
             now = datetime.now(shared.IST)
             epoch = now.timestamp()
 
+            # ---------------------------------------------
+            # ACTUAL KITE OPTION CHAIN
+            # ---------------------------------------------
+
             chain = get_dynamic_option_chain(
                 "NIFTY",
                 expiry,
                 3,
             )
+
+            # ---------------------------------------------
+            # ACTUAL KITE FUTURES CHART
+            # ---------------------------------------------
 
             chart = get_chart_data(
                 symbol="NIFTY_FUT",
@@ -583,6 +715,10 @@ def unified_confluence(
                     "Insufficient completed 15-minute candles.",
                 )
 
+            # ---------------------------------------------
+            # INDICATORS
+            # ---------------------------------------------
+
             computed = enrich(
                 {
                     "candles": candles,
@@ -595,7 +731,12 @@ def unified_confluence(
             indicators = computed["indicators"]
             last = candles[-1]
 
+            # ---------------------------------------------
+            # MARKET FRESHNESS
+            # ---------------------------------------------
+
             spot_time = chain.get("spot_quote_at")
+
             chart_age = (
                 epoch - (last["time"] + CANDLE_SECONDS)
             )
@@ -610,6 +751,10 @@ def unified_confluence(
                     shared.IST,
                 ).date() == now.date()
             )
+
+            # ---------------------------------------------
+            # OI RECORDER
+            # ---------------------------------------------
 
             oi = None
             oi_error = None
@@ -633,10 +778,17 @@ def unified_confluence(
                 ):
                     raise ValueError("OI recorder is stale")
 
-                oi = get_oi_context(oi_data, epoch)
+                oi = get_oi_context(
+                    oi_data,
+                    epoch,
+                )
 
             except Exception as exc:
                 oi_error = str(exc)
+
+            # ---------------------------------------------
+            # OPTION CONTRACTS
+            # ---------------------------------------------
 
             atm = float(chain["atm_strike"])
             rows = chain["strikes"]
@@ -649,7 +801,10 @@ def unified_confluence(
 
             gaps = [
                 right - left
-                for left, right in zip(ladder, ladder[1:])
+                for left, right in zip(
+                    ladder,
+                    ladder[1:],
+                )
                 if right > left
             ]
 
@@ -675,12 +830,16 @@ def unified_confluence(
                 )
 
             contracts = {
-                (float(item["strike"]), item["instrument_type"]): item
+                (
+                    float(item["strike"]),
+                    item["instrument_type"],
+                ): item
                 for item in listed
                 if (
                     item.get("name") == "NIFTY"
                     and item.get("instrument_type") in ("CE", "PE")
-                    and shared.expiry_date(item["expiry"]) == selected_expiry
+                    and shared.expiry_date(item["expiry"])
+                    == selected_expiry
                 )
             }
 
@@ -694,7 +853,8 @@ def unified_confluence(
             }
 
             missing_contracts = [
-                key for key in wanted
+                key
+                for key in wanted
                 if key not in contracts
             ]
 
@@ -710,8 +870,15 @@ def unified_confluence(
                 else {}
             )
 
-            if missing_contracts or len(raw_quotes) != len(wanted):
+            if (
+                missing_contracts
+                or len(raw_quotes) != len(wanted)
+            ):
                 market_ready = False
+
+            # ---------------------------------------------
+            # OPTION QUOTE FRESHNESS
+            # ---------------------------------------------
 
             for quote in raw_quotes.values():
                 try:
@@ -727,6 +894,10 @@ def unified_confluence(
 
                 except Exception:
                     market_ready = False
+
+            # ---------------------------------------------
+            # BUILD FOUR ACTION CARDS
+            # ---------------------------------------------
 
             cards = []
 
@@ -756,11 +927,20 @@ def unified_confluence(
 
                 result["execution"] = execution
                 result["oi_error"] = oi_error
+
                 cards.append(result)
+
+            # ---------------------------------------------
+            # API RESPONSE
+            # ---------------------------------------------
 
             result = {
                 "source": "kite",
-                "status": "fresh" if market_ready else "stale",
+                "status": (
+                    "fresh"
+                    if market_ready
+                    else "stale"
+                ),
                 "symbol": "NIFTY",
                 "indicator_instrument": "NIFTY_FUT",
                 "timeframe": TIMEFRAME,
@@ -775,13 +955,15 @@ def unified_confluence(
                 "cards": cards,
                 "parameter_weights": PARAMETERS,
                 "note": (
-                    "Eight-parameter confluence score. Missing parameters "
-                    "are excluded from the denominator. Option premium VWAP, "
-                    "official heavyweight contribution, historical IV spike, "
-                    "and verified target-based risk-reward are not yet "
-                    "available and therefore receive no points. A score is "
-                    "not a probability of profit. This endpoint is separate "
-                    "from the existing trade-setups and Excel recorder."
+                    "Eight-parameter confluence score. Missing "
+                    "parameters are excluded from the denominator. "
+                    "Spot and option premium VWAP, official heavyweight "
+                    "contribution, historical IV spike, and verified "
+                    "target-based risk-reward are not yet available "
+                    "and therefore receive no points. A score is "
+                    "not a probability of profit. This endpoint is "
+                    "separate from the existing trade-setups and "
+                    "Excel recorder."
                 ),
             }
 
@@ -802,4 +984,3 @@ def unified_confluence(
                 "authentication, live option chain, futures candles, "
                 "and OI recorder.",
             ) from None
-
