@@ -15,7 +15,7 @@ from datetime import date, datetime, timezone, timedelta
 
 from fastapi import APIRouter
 
-from ..database import get_user_db_connection
+from .database import get_user_db_connection
 from .kite_client import kite_manager
 from .kite_stream import kite_stream
 
