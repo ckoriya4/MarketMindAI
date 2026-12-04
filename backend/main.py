@@ -68,6 +68,10 @@ from .services.stock_option_data import (
 from .services.weighted_setup import router as weighted_setup_router
 from .services.live_crude import router as live_crude_router
 from .services.trade_setups import router as trade_setup_router
+
+# NEW: Unified 8-Parameter Confluence Engine
+from .services.unified_confluence import router as unified_confluence_router
+
 from .services.oi_percent_reference import router as oi_reference_router
 
 from .services.direct_alerts import install_direct_alerts
@@ -442,6 +446,10 @@ app.include_router(sector_oi_router)
 app.include_router(weighted_setup_router)
 app.include_router(live_crude_router)
 app.include_router(trade_setup_router)
+
+# NEW: Unified 8-Parameter Confluence API
+app.include_router(unified_confluence_router)
+
 app.include_router(oi_reference_router)
 
 app.include_router(kite_login_router)
