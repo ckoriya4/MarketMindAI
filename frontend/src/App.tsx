@@ -26,6 +26,7 @@ import { OfficialNewsPanel } from "./EnergyPanels";
 import CrudeOilPanel from "./LiveCrudeOilPanel";
 import LiveConfluencePanel from "./LiveConfluencePanel";
 import WeightedSetupPanel from "./WeightedSetupPanel";
+import UnifiedConfluencePanel from "./UnifiedConfluencePanel";
 import IndicatorCandleChart, {
   type ChartStats
 } from "./IndicatorCandleChart";
@@ -120,7 +121,6 @@ function PanelTitle({
 }
 
 function DashboardApp() {
-  // Authentication context.
   const {
     user,
     openProfile,
@@ -128,11 +128,9 @@ function DashboardApp() {
     logout
   } = useAuth();
 
-  // Profile dropdown.
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
-  // Close profile menu when clicking outside.
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
       if (
@@ -154,10 +152,8 @@ function DashboardApp() {
   const [search, setSearch] = useState("");
   const [timeframe, setTimeframe] = useState("15m");
 
-  // Selected option-chain market.
   const [selectedMarket, setSelectedMarket] = useState("NIFTY");
 
-  // Selected option contract for the candle chart.
   const [selectedStrike, setSelectedStrike] = useState<number | null>(null);
   const [optionType, setOptionType] = useState<"CE" | "PE">("CE");
 
@@ -167,7 +163,6 @@ function DashboardApp() {
   const [sound, setSound] = useState(true);
   const [notice, setNotice] = useState("");
 
-  // Option-chain states.
   const [chainError, setChainError] = useState("");
   const chainRequest = useRef(0);
   const [chainData, setChainData] = useState<OptionChainData | null>(null);
@@ -177,11 +172,9 @@ function DashboardApp() {
   const [backendOnline, setBackendOnline] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Candle-chart states.
   const [candleStatus, setCandleStatus] = useState("Loading Kite candles…");
   const [chartIndicators, setChartIndicators] = useState<ChartStats | null>(null);
 
-  // Scanner quote states.
   const [stocks, setStocks] = useState<string[][]>([]);
   const [stockSnapshotAt, setStockSnapshotAt] = useState("");
   const [stockQuoteError, setStockQuoteError] = useState("");
@@ -191,7 +184,6 @@ function DashboardApp() {
   const [scannerSector, setScannerSector] = useState("All Sectors");
   const [scannerSort, setScannerSort] = useState("Strongest");
 
-  // Automatically select the current ATM strike when option-chain data arrives.
   useEffect(() => {
     const strikes = chainData?.strikes?.map(s => s.strike) ?? [];
 
@@ -221,7 +213,6 @@ function DashboardApp() {
     });
   }, [chainData?.atm_strike, chainData?.strikes]);
 
-  // Fetch live stock quotes.
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -356,13 +347,11 @@ function DashboardApp() {
     window.setTimeout(() => setNotice(""), 2600);
   };
 
-  // Change selected market and clear previous market data.
   const handleMarketChange = (symbol: string) => {
     if (selectedMarket === symbol) return;
 
     const market = optionMarkets.find(m => m.symbol === symbol);
 
-    // Invalidate pending option-chain requests.
     chainRequest.current++;
 
     setSelectedMarket(symbol);
@@ -374,19 +363,16 @@ function DashboardApp() {
     setLiveOi(null);
     setBackendOnline(false);
 
-    // Do not show previous market's chart values.
     setChartIndicators(null);
     setCandleStatus(`Loading ${symbol} Kite candles…`);
 
     notify(`Switching to ${market?.label || symbol}...`);
   };
 
-  // Receive OI snapshot from OISignalChart.
   const handleOiUpdate = useCallback((snapshot: OILiveSnapshot | null) => {
     setLiveOi(snapshot);
   }, []);
 
-  // Receive chart indicators from IndicatorCandleChart.
   const handleIndicatorsUpdate = useCallback(
     (indicators: ChartStats | null) => {
       setChartIndicators(indicators);
@@ -439,7 +425,6 @@ function DashboardApp() {
         ? chartIndicators.wma8
         : null;
 
-    // Signed gap: positive means WMA8 is above MA8; negative means below.
     const maDifference =
       ma8 !== null && wma8 !== null
         ? wma8 - ma8
@@ -472,7 +457,6 @@ function DashboardApp() {
     };
   }, [liveOi, chartIndicators]);
 
-  // Fetch dynamic option chain from FastAPI backend.
   const fetchOptionChain = useCallback(
     async (exp?: string, rangeCount: number = strikeRange) => {
       const requestId = ++chainRequest.current;
@@ -555,7 +539,6 @@ function DashboardApp() {
     }, 600);
   };
 
-  // Poll selected market option chain.
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -629,7 +612,6 @@ function DashboardApp() {
           <i>3</i>
         </button>
 
-        {/* PROFILE BUTTON AND DROPDOWN */}
         <div
           className="mm-profile-wrap"
           ref={profileMenuRef}
@@ -671,7 +653,6 @@ function DashboardApp() {
                 color: "#eaf4ff"
               }}
             >
-              {/* USER INFORMATION */}
               <div
                 style={{
                   display: "flex",
@@ -726,7 +707,6 @@ function DashboardApp() {
                 </div>
               </div>
 
-              {/* TELEGRAM VERIFICATION */}
               <div
                 style={{
                   display: "flex",
@@ -761,7 +741,6 @@ function DashboardApp() {
                 )}
               </div>
 
-              {/* MY PROFILE */}
               <button
                 type="button"
                 onClick={() => {
@@ -788,7 +767,6 @@ function DashboardApp() {
                 <span>My Profile</span>
               </button>
 
-              {/* CHANGE PASSWORD */}
               <button
                 type="button"
                 onClick={() => {
@@ -822,7 +800,6 @@ function DashboardApp() {
                 }}
               />
 
-              {/* LOGOUT */}
               <button
                 type="button"
                 onClick={() => {
@@ -955,7 +932,6 @@ function DashboardApp() {
       />
 
       <main className="dashboard">
-        {/* STOCK SCANNER — POSITION 3 */}
         <section className="panel scanner" style={{ gridArea: "options" }}>
           <PanelTitle icon={<span className="live-dot" />}>
             NIFTY 50 STOCK SCANNER
@@ -1072,7 +1048,6 @@ function DashboardApp() {
           />
         </section>
 
-        {/* LIVE CHART */}
         <section className="panel chart-panel">
           <OISignalChart
             symbol={selectedMarket}
@@ -1153,7 +1128,7 @@ function DashboardApp() {
           </div>
         </section>
 
-        {/* OPTION BUY / SELL + OPTION CHAIN */}
+        {/* OPTION BUY / SELL + OPTION CHAIN + UNIFIED CONFLUENCE */}
         <div className="option-action-stack" style={{ gridArea: "scanner" }}>
           <TradeSetupPanel
             expiry={selectedExpiry || chainData?.selected_expiry || ""}
@@ -1464,9 +1439,13 @@ function DashboardApp() {
               </div>
             )}
           </section>
+
+          {/* NEW: UNIFIED 8-PARAMETER CONFLUENCE BELOW OPTION CHAIN */}
+          <UnifiedConfluencePanel
+            expiry={selectedExpiry || chainData?.selected_expiry || ""}
+          />
         </div>
 
-        {/* TRADING CONTROL */}
         <section className="panel trading">
           <PanelTitle>TRADING CONTROL</PanelTitle>
 
