@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 
+from contextlib import contextmanager
 from datetime import date, datetime, timezone, timedelta
 
 from fastapi import APIRouter
@@ -32,7 +33,6 @@ STRIKES_EACH_SIDE = 10
 EXPECTED_STRIKES = 21
 EXPECTED_CONTRACTS = 42
 
-# A tick older than this is recorded as stale, not fresh.
 TICK_FRESH_SECONDS = 30
 
 
@@ -70,16 +70,11 @@ class NiftyOptionRecorder:
     # DATABASE CONNECTION
     # -----------------------------------------------------
 
+    @contextmanager
     def _connection(self):
-
-        connection = get_user_db_connection()
-
-        if connection is None:
-            raise RuntimeError(
-                "USER_DATABASE_URL connection is unavailable."
-            )
-
-        return connection
+        """Use the USER_DATABASE_URL context-managed connection."""
+        with get_user_db_connection() as connection:
+            yield connection
 
     # -----------------------------------------------------
     # CREATE TABLES
@@ -87,9 +82,7 @@ class NiftyOptionRecorder:
 
     def _create_tables(self):
 
-        connection = self._connection()
-
-        try:
+        with self._connection() as connection:
 
             with connection.cursor() as cursor:
 
@@ -158,22 +151,11 @@ class NiftyOptionRecorder:
                     (trading_symbol, recorded_at DESC);
                 """)
 
-            connection.commit()
+        self._tables_ready = True
 
-            self._tables_ready = True
-
-            logger.info(
-                "NIFTY option snapshot database tables are ready."
-            )
-
-        except Exception:
-
-            connection.rollback()
-            raise
-
-        finally:
-
-            connection.close()
+        logger.info(
+            "NIFTY option snapshot database tables are ready in USER_DATABASE_URL."
+        )
 
     # -----------------------------------------------------
     # GET AUTHENTICATED KITE CLIENT
@@ -239,7 +221,6 @@ class NiftyOptionRecorder:
         ]
 
         if not nifty_options:
-
             raise RuntimeError(
                 "Kite returned no actual NIFTY option contracts."
             )
@@ -267,7 +248,6 @@ class NiftyOptionRecorder:
         })
 
         if not expiries:
-
             raise RuntimeError(
                 "No current or upcoming NIFTY option expiry found in Kite instruments."
             )
@@ -304,7 +284,6 @@ class NiftyOptionRecorder:
                 ]
 
                 if len(matches) != 1:
-
                     raise RuntimeError(
                         f"Expected exactly one NIFTY {strike} {option_type} "
                         f"contract for expiry {expiry}; found {len(matches)}."
@@ -313,7 +292,6 @@ class NiftyOptionRecorder:
                 selected.append(matches[0])
 
         if len(selected) != EXPECTED_CONTRACTS:
-
             raise RuntimeError(
                 f"Expected {EXPECTED_CONTRACTS} contracts, "
                 f"but selected {len(selected)}."
@@ -321,14 +299,11 @@ class NiftyOptionRecorder:
 
         self._selected_expiry = expiry
 
-        # Subscribe only to tokens owned by this recorder.
-        # Existing shared WebSocket subscriptions are preserved.
         for contract in selected:
 
             token = int(contract["instrument_token"])
 
             if token not in self._subscribed_tokens:
-
                 kite_stream.subscribe(token)
                 self._subscribed_tokens.add(token)
 
@@ -345,7 +320,6 @@ class NiftyOptionRecorder:
         quote = response.get(SPOT_KEY)
 
         if not quote:
-
             raise RuntimeError(
                 "Actual NIFTY spot quote is unavailable from Kite."
             )
@@ -353,7 +327,6 @@ class NiftyOptionRecorder:
         spot = quote.get("last_price")
 
         if spot is None or float(spot) <= 0:
-
             raise RuntimeError(
                 "Kite returned an invalid NIFTY spot price."
             )
@@ -366,20 +339,16 @@ class NiftyOptionRecorder:
         if isinstance(quote_at, str):
 
             try:
-
                 quote_at = datetime.fromisoformat(
                     quote_at.replace("Z", "+00:00")
                 )
-
             except ValueError:
-
                 quote_at = None
 
         if (
             isinstance(quote_at, datetime)
             and quote_at.tzinfo is None
         ):
-
             quote_at = quote_at.replace(tzinfo=IST)
 
         return float(spot), quote_at
@@ -392,27 +361,21 @@ class NiftyOptionRecorder:
     def _parse_tick_timestamp(value):
 
         if isinstance(value, datetime):
-
             result = value
 
         elif isinstance(value, str):
 
             try:
-
                 result = datetime.fromisoformat(
                     value.replace("Z", "+00:00")
                 )
-
             except ValueError:
-
                 return None
 
         else:
-
             return None
 
         if result.tzinfo is None:
-
             result = result.replace(tzinfo=IST)
 
         return result
@@ -425,7 +388,7 @@ class NiftyOptionRecorder:
 
         token = int(contract["instrument_token"])
 
-        tick = kite_stream.get_tick(token)
+        tick = kite_stream.get_tick(token) or {}
 
         ltp = tick.get("last_price")
 
@@ -442,15 +405,11 @@ class NiftyOptionRecorder:
             ).total_seconds()
 
             if 0 <= age <= TICK_FRESH_SECONDS:
-
                 status = "fresh"
-
             else:
-
                 status = "stale"
 
         elif ltp is not None:
-
             status = "stale"
 
         return {
@@ -496,9 +455,7 @@ class NiftyOptionRecorder:
             else "partial"
         )
 
-        connection = self._connection()
-
-        try:
+        with self._connection() as connection:
 
             with connection.cursor() as cursor:
 
@@ -538,7 +495,7 @@ class NiftyOptionRecorder:
                     ),
                 )
 
-                snapshot_id = cursor.fetchone()[0]
+                snapshot_id = cursor.fetchone()["id"]
 
                 for row in contract_rows:
 
@@ -581,33 +538,22 @@ class NiftyOptionRecorder:
                         ),
                     )
 
-            connection.commit()
+        with self._lock:
 
-            with self._lock:
+            self._last_snapshot_id = snapshot_id
+            self._last_snapshot_at = recorded_at.isoformat()
+            self._last_contract_count = saved
+            self._last_fresh_count = fresh
+            self._last_status = snapshot_status
+            self._last_error = None
 
-                self._last_snapshot_id = snapshot_id
-                self._last_snapshot_at = recorded_at.isoformat()
-                self._last_contract_count = saved
-                self._last_fresh_count = fresh
-                self._last_status = snapshot_status
-                self._last_error = None
-
-            logger.info(
-                "NIFTY snapshot saved: id=%s contracts=%s fresh=%s status=%s",
-                snapshot_id,
-                saved,
-                fresh,
-                snapshot_status,
-            )
-
-        except Exception:
-
-            connection.rollback()
-            raise
-
-        finally:
-
-            connection.close()
+        logger.info(
+            "NIFTY snapshot saved: id=%s contracts=%s fresh=%s status=%s",
+            snapshot_id,
+            saved,
+            fresh,
+            snapshot_status,
+        )
 
     # -----------------------------------------------------
     # ONE RECORDING CYCLE
@@ -618,7 +564,6 @@ class NiftyOptionRecorder:
         kite = self._get_kite()
 
         if kite is None:
-
             raise RuntimeError(
                 "Kite session is not connected. Waiting for login or session restore."
             )
@@ -633,15 +578,11 @@ class NiftyOptionRecorder:
         recorded_at = datetime.now(IST)
 
         contract_rows = [
-            self._contract_tick_row(
-                contract,
-                recorded_at
-            )
+            self._contract_tick_row(contract, recorded_at)
             for contract in contracts
         ]
 
         if len(contract_rows) != EXPECTED_CONTRACTS:
-
             raise RuntimeError(
                 f"Snapshot has {len(contract_rows)} contracts; "
                 f"expected {EXPECTED_CONTRACTS}."
@@ -682,13 +623,13 @@ class NiftyOptionRecorder:
                 message = str(exc)
 
                 with self._lock:
-
                     self._last_error = message
                     self._last_status = "waiting"
 
                 logger.warning(
                     "NIFTY option snapshot cycle failed: %s",
                     message,
+                    exc_info=True,
                 )
 
             elapsed = time.monotonic() - cycle_started
@@ -743,7 +684,6 @@ class NiftyOptionRecorder:
         thread = self._thread
 
         if thread and thread.is_alive():
-
             thread.join(timeout=15)
 
         return True
