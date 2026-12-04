@@ -20,7 +20,6 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-
 from .services.option_chart_service import get_option_chart_data
 
 
@@ -83,6 +82,12 @@ from .services.telegram_service import configure_telegram_webhook
 from .services.trade_excel_recorder import (
     router as trade_excel_router,
     trade_excel_recorder,
+)
+
+# NIFTY option-chain snapshot recorder.
+from .services.nifty_option_recorder import (
+    router as nifty_option_recorder_router,
+    nifty_option_recorder,
 )
 
 
@@ -171,7 +176,7 @@ async def lifespan(app: FastAPI):
         )
 
     # -----------------------------------------------------
-    # RESTORE KITE SESSION
+    # RESTORE KITE SESSION AND START WEBSOCKET
     # -----------------------------------------------------
 
     try:
@@ -205,6 +210,25 @@ async def lifespan(app: FastAPI):
 
         print(
             "[MarketMind] Kite startup error:",
+            str(exc)
+        )
+
+    # -----------------------------------------------------
+    # START NIFTY OPTION SNAPSHOT RECORDER
+    # -----------------------------------------------------
+
+    try:
+
+        nifty_option_recorder.start()
+
+        print(
+            "[MarketMind] NIFTY option snapshot recorder started."
+        )
+
+    except Exception as exc:
+
+        print(
+            "[MarketMind] NIFTY option recorder startup warning:",
             str(exc)
         )
 
@@ -322,6 +346,27 @@ async def lifespan(app: FastAPI):
             )
 
         # -------------------------------------------------
+        # STOP NIFTY OPTION SNAPSHOT RECORDER
+        # -------------------------------------------------
+
+        try:
+
+            await asyncio.to_thread(
+                nifty_option_recorder.stop
+            )
+
+            print(
+                "[MarketMind] NIFTY option snapshot recorder stopped."
+            )
+
+        except Exception as exc:
+
+            print(
+                "[MarketMind] NIFTY option recorder shutdown warning:",
+                str(exc)
+            )
+
+        # -------------------------------------------------
         # STOP KITE WEBSOCKET
         # -------------------------------------------------
 
@@ -409,6 +454,9 @@ app.include_router(telegram_router)
 
 # Excel recorder configuration API.
 app.include_router(trade_excel_router)
+
+# NIFTY option snapshot recorder status API.
+app.include_router(nifty_option_recorder_router)
 
 
 # ---------------------------------------------------------
@@ -759,7 +807,6 @@ def option_chart_candles(
 # ---------------------------------------------------------
 
 @app.get("/api/chart/tick")
-
 def chart_tick(
 
     symbol: str = Query("NIFTY"),
@@ -846,6 +893,7 @@ print(
 
 # Wrap the complete FastAPI application.
 # CORS headers will also be applied to error responses.
+
 app = CORSMiddleware(
     app=app,
     allow_origins=allowed_origins,
