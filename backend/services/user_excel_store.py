@@ -1,151 +1,160 @@
 
-"""
-MarketMind AI - Excel Authentication Storage
+"""MarketMind AI - Excel-backed authentication storage.
 
 Workbook:
-backend/authentication/MarketMindAI_Users.xlsx
+    backend/authentication/MarketMindAI_Users.xlsx
 
 Sheets:
-1. Registered Users
-2. Pending Registrations
-3. Login History
-4. Password Reset
+    Registered Users
+    Pending Registrations
+    Login History
+    Password Reset
 
-Passwords and OTPs are stored as hashes, never as plain text.
-All timestamps are stored in UTC.
-
-IMPORTANT:
-- Use one backend worker.
-- Use persistent storage on Render.
-- Do not use this Excel workbook as a multi-worker database.
+All timestamps are stored as UTC timezone-naive datetimes because
+Excel/openpyxl does not support timezone-aware datetime objects.
 """
 
-import os
-import threading
-import secrets
-import hmac
 import logging
+import os
+import secrets
+import tempfile
 
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from datetime import datetime, timezone
+from threading import RLock
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font, PatternFill
 
 
 logger = logging.getLogger("marketmind.user_excel_store")
 
+LOCK = RLock()
 
-# =========================================================
-# CONFIGURATION
-# =========================================================
 
-BASE_DIR = Path(__file__).resolve().parents[1]
+# ============================================================
+# FILE PATHS
+# ============================================================
 
-# Default location:
-# backend/authentication/MarketMindAI_Users.xlsx
-#
-# On Render, set AUTH_EXCEL_DIR to a mounted persistent
-# directory, for example /var/data/authentication.
+BASE_DIR = Path(__file__).resolve().parent.parent
 
-EXCEL_DIR = Path(
+AUTH_DIR = Path(
     os.getenv(
         "AUTH_EXCEL_DIR",
         str(BASE_DIR / "authentication"),
     )
 )
 
-EXCEL_FILE = EXCEL_DIR / "MarketMindAI_Users.xlsx"
-TEMP_FILE = EXCEL_DIR / "MarketMindAI_Users.tmp.xlsx"
-
-LOCK = threading.RLock()
+AUTH_FILE = AUTH_DIR / "MarketMindAI_Users.xlsx"
 
 
-USER_HEADERS = [
-    "User ID",
-    "Full Name",
-    "Email",
-    "Phone",
-    "Password Hash",
-    "Email Verified",
-    "Phone Verified",
-    "Telegram Verified",
-    "Is Active",
-    "Created At",
-    "Last Login",
-]
+# ============================================================
+# WORKSHEET HEADERS
+# ============================================================
 
-PENDING_HEADERS = [
-    "Registration ID",
-    "Full Name",
-    "Phone",
-    "Password Hash",
-    "Token Hash",
-    "Token Expires At",
-    "Telegram Chat ID",
-    "OTP Hash",
-    "OTP Salt",
-    "OTP Expires At",
-    "OTP Attempts",
-    "Created At",
-    "OTP Last Sent At",
-    "OTP Send Count",
-]
+HEADERS = {
+    "Registered Users": [
+        "User ID",
+        "Full Name",
+        "Email",
+        "Phone",
+        "Password Hash",
+        "Email Verified",
+        "Phone Verified",
+        "Telegram Verified",
+        "Is Active",
+        "Created At",
+        "Last Login",
+        "Telegram Chat ID",
+    ],
 
-LOGIN_HEADERS = [
-    "Login ID",
-    "User ID",
-    "Phone",
-    "Login Date",
-    "Login Status",
-]
+    "Pending Registrations": [
+        "Full Name",
+        "Phone",
+        "Password Hash",
+        "Token Hash",
+        "Token Expires At",
+        "Telegram Chat ID",
+        "OTP Hash",
+        "OTP Salt",
+        "OTP Expires At",
+        "OTP Attempts",
+        "Created At",
+        "OTP Last Sent At",
+        "OTP Send Count",
+    ],
 
-RESET_HEADERS = [
-    "Reset ID",
-    "User ID",
-    "OTP Hash",
-    "OTP Salt",
-    "Expires At",
-    "Attempts",
-    "Send Count",
-    "Last Sent At",
-    "Created At",
-]
+    "Login History": [
+        "Timestamp",
+        "User ID",
+        "Phone",
+        "Status",
+    ],
 
-
-# =========================================================
-# GENERAL HELPERS
-# =========================================================
-
-def now_utc():
-    return datetime.now(timezone.utc)
+    "Password Reset": [
+        "User ID",
+        "OTP Hash",
+        "OTP Salt",
+        "Expires At",
+        "Attempts",
+        "Last Sent At",
+        "Send Count",
+    ],
+}
 
 
-def _new_id():
-    return secrets.token_hex(16)
+# ============================================================
+# TIME HELPERS
+# ============================================================
+
+def current_time():
+    """Return UTC time without timezone information for Excel."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def _next_user_id(ws):
-    """Generate a numeric ID compatible with the JWT security module."""
-    highest = 0
+def _excel_datetime(value):
+    """Convert datetime values to UTC-naive Excel-compatible values."""
 
-    for row in range(2, ws.max_row + 1):
-        value = ws.cell(row, 1).value
+    if value is None:
+        return None
 
-        try:
-            highest = max(highest, int(value))
-        except (TypeError, ValueError):
-            continue
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            return value.astimezone(timezone.utc).replace(tzinfo=None)
 
-    return highest + 1
+        return value
+
+    return value
+
+
+def _make_excel_timezone_safe(wb):
+    """Remove timezone information from every datetime/time cell."""
+
+    from datetime import time
+
+    for worksheet in wb.worksheets:
+        for row in worksheet.iter_rows():
+            for cell in row:
+                value = cell.value
+
+                if isinstance(value, datetime):
+                    cell.value = _excel_datetime(value)
+
+                elif isinstance(value, time) and value.tzinfo is not None:
+                    cell.value = value.replace(tzinfo=None)
 
 
 def _as_utc(value):
+    """Interpret Excel naive timestamps as UTC."""
+
     if value is None:
         return None
 
     if isinstance(value, str):
         try:
-            value = datetime.fromisoformat(value)
+            value = datetime.fromisoformat(
+                value.replace("Z", "+00:00")
+            )
         except ValueError:
             return None
 
@@ -158,13 +167,153 @@ def _as_utc(value):
     return value.astimezone(timezone.utc)
 
 
+# ============================================================
+# WORKBOOK INITIALIZATION
+# ============================================================
+
+def _style_header(ws):
+    for cell in ws[1]:
+        cell.font = Font(
+            bold=True,
+            color="FFFFFF",
+        )
+
+        cell.fill = PatternFill(
+            fill_type="solid",
+            fgColor="17365D",
+        )
+
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+
+
+def _ensure_headers(ws, expected_headers):
+    """Add missing headers without deleting existing columns."""
+
+    existing = [
+        str(cell.value).strip()
+        if cell.value is not None
+        else ""
+        for cell in ws[1]
+    ]
+
+    if not any(existing):
+        for index, header in enumerate(expected_headers, start=1):
+            ws.cell(row=1, column=index, value=header)
+
+        _style_header(ws)
+        return True
+
+    changed = False
+
+    for header in expected_headers:
+        if header not in existing:
+            next_column = len(existing) + 1
+
+            ws.cell(
+                row=1,
+                column=next_column,
+                value=header,
+            )
+
+            existing.append(header)
+            changed = True
+
+    if changed:
+        _style_header(ws)
+
+    return changed
+
+
+def initialize():
+    """Create workbook and migrate missing worksheet headers."""
+
+    with LOCK:
+
+        AUTH_DIR.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        if AUTH_FILE.exists():
+            wb = load_workbook(AUTH_FILE)
+        else:
+            wb = Workbook()
+
+            default_sheet = wb.active
+            wb.remove(default_sheet)
+
+        changed = False
+
+        for sheet_name, headers in HEADERS.items():
+
+            if sheet_name not in wb.sheetnames:
+                ws = wb.create_sheet(sheet_name)
+
+                for index, header in enumerate(headers, start=1):
+                    ws.cell(
+                        row=1,
+                        column=index,
+                        value=header,
+                    )
+
+                _style_header(ws)
+                changed = True
+
+            else:
+                ws = wb[sheet_name]
+
+                if _ensure_headers(ws, headers):
+                    changed = True
+
+        if changed or not AUTH_FILE.exists():
+            _save(wb)
+        else:
+            wb.close()
+
+        logger.info(
+            "Authentication workbook ready: %s",
+            AUTH_FILE,
+        )
+
+
+# ============================================================
+# SAVE / OPEN
+# ============================================================
+
 def _save(wb):
-    EXCEL_DIR.mkdir(parents=True, exist_ok=True)
+    """Save safely using a temporary file and atomic replacement."""
+
+    AUTH_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    temp_path = None
 
     try:
-        wb.save(TEMP_FILE)
-        os.replace(TEMP_FILE, EXCEL_FILE)
+        _make_excel_timezone_safe(wb)
+
+        with tempfile.NamedTemporaryFile(
+            suffix=".xlsx",
+            prefix="MarketMindAI_Users_",
+            dir=AUTH_DIR,
+            delete=False,
+        ) as temp_file:
+
+            temp_path = Path(temp_file.name)
+
+        wb.save(temp_path)
+
+        os.replace(
+            temp_path,
+            AUTH_FILE,
+        )
+
     finally:
+        if temp_path and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+
         try:
             wb.close()
         except Exception:
@@ -172,161 +321,226 @@ def _save(wb):
 
 
 def _open():
-    initialize()
-    return load_workbook(EXCEL_FILE)
+    """Open workbook. Caller must hold LOCK."""
+
+    if not AUTH_FILE.exists():
+        initialize()
+
+    return load_workbook(AUTH_FILE)
 
 
-def _find_by_value(ws, column, value):
-    for row in range(2, ws.max_row + 1):
-        current = ws.cell(row, column).value
+def _save_and_close(wb):
+    _save(wb)
 
-        if str(current) == str(value):
-            return row
+
+# ============================================================
+# GENERAL ROW HELPERS
+# ============================================================
+
+def _headers(ws):
+    return {
+        str(cell.value).strip(): cell.column
+        for cell in ws[1]
+        if cell.value is not None
+    }
+
+
+def _row_dict(ws, row_number):
+    header_map = _headers(ws)
+
+    result = {}
+
+    for name, column in header_map.items():
+        result[name] = ws.cell(
+            row=row_number,
+            column=column,
+        ).value
+
+    return result
+
+
+def _get(row, *names, default=None):
+    for name in names:
+        if name in row:
+            return row[name]
+
+    return default
+
+
+def _find_row(ws, column_name, value):
+    """Return matching row number or None."""
+
+    header_map = _headers(ws)
+
+    column = header_map.get(column_name)
+
+    if not column:
+        return None
+
+    target = str(value)
+
+    for row_number in range(2, ws.max_row + 1):
+        current = ws.cell(
+            row=row_number,
+            column=column,
+        ).value
+
+        if current is not None and str(current) == target:
+            return row_number
 
     return None
 
 
-def _ensure_headers(ws, expected):
-    existing = [
-        ws.cell(1, index + 1).value
-        for index in range(len(expected))
-    ]
+def _write_row(ws, row_number, values):
+    header_map = _headers(ws)
 
-    if not any(existing):
-        for index, header in enumerate(expected, start=1):
-            ws.cell(1, index).value = header
-        return
+    for name, value in values.items():
+        column = header_map.get(name)
 
-    # Existing workbooks may have the earlier version of
-    # Pending Registrations without the two resend columns.
-    for index, header in enumerate(expected, start=1):
-        current = ws.cell(1, index).value
-
-        if current is None:
-            ws.cell(1, index).value = header
-        elif current != header:
-            raise RuntimeError(
-                f"Unexpected column structure in sheet "
-                f"'{ws.title}' at column {index}: "
-                f"expected '{header}', found '{current}'."
+        if column:
+            ws.cell(
+                row=row_number,
+                column=column,
+                value=_excel_datetime(value),
             )
 
 
-# =========================================================
-# INITIALIZE WORKBOOK
-# =========================================================
+def _append_row(ws, values):
+    row_number = ws.max_row + 1
 
-def initialize():
-    with LOCK:
-        EXCEL_DIR.mkdir(parents=True, exist_ok=True)
+    _write_row(
+        ws,
+        row_number,
+        values,
+    )
 
-        if not EXCEL_FILE.exists():
-            wb = Workbook()
-
-            users = wb.active
-            users.title = "Registered Users"
-            users.append(USER_HEADERS)
-
-            pending = wb.create_sheet("Pending Registrations")
-            pending.append(PENDING_HEADERS)
-
-            login = wb.create_sheet("Login History")
-            login.append(LOGIN_HEADERS)
-
-            reset = wb.create_sheet("Password Reset")
-            reset.append(RESET_HEADERS)
-
-            _save(wb)
-
-            logger.info(
-                "Created authentication workbook: %s",
-                EXCEL_FILE,
-            )
-            return
-
-        # Validate existing workbook and add the two new
-        # pending-registration columns if necessary.
-        wb = load_workbook(EXCEL_FILE)
-
-        required_sheets = {
-            "Registered Users": USER_HEADERS,
-            "Pending Registrations": PENDING_HEADERS,
-            "Login History": LOGIN_HEADERS,
-            "Password Reset": RESET_HEADERS,
-        }
-
-        changed = False
-
-        for sheet_name, headers in required_sheets.items():
-            if sheet_name not in wb.sheetnames:
-                ws = wb.create_sheet(sheet_name)
-                ws.append(headers)
-                changed = True
-            else:
-                ws = wb[sheet_name]
-                before = [
-                    ws.cell(1, index + 1).value
-                    for index in range(len(headers))
-                ]
-
-                _ensure_headers(ws, headers)
-
-                after = [
-                    ws.cell(1, index + 1).value
-                    for index in range(len(headers))
-                ]
-
-                if before != after:
-                    changed = True
-
-        if changed:
-            _save(wb)
-        else:
-            wb.close()
+    return row_number
 
 
-# =========================================================
-# USER AND PENDING ROW CONVERSION
-# =========================================================
+def _to_bool(value):
+    if isinstance(value, bool):
+        return value
 
-def _user_dict(ws, row):
+    if isinstance(value, (int, float)):
+        return bool(value)
+
+    return str(value).strip().lower() in (
+        "true",
+        "1",
+        "yes",
+        "y",
+    )
+
+
+# ============================================================
+# USER ID
+# ============================================================
+
+def _next_user_id(ws):
+    """Generate the next numeric user ID."""
+
+    header_map = _headers(ws)
+    column = header_map.get("User ID")
+
+    if not column:
+        raise RuntimeError("User ID column is missing.")
+
+    highest = 0
+
+    for row_number in range(2, ws.max_row + 1):
+        value = ws.cell(
+            row=row_number,
+            column=column,
+        ).value
+
+        try:
+            highest = max(highest, int(value))
+        except (TypeError, ValueError):
+            continue
+
+    return highest + 1
+
+
+# ============================================================
+# USER CONVERSION
+# ============================================================
+
+def _user_dict(row):
+    if not row:
+        return None
+
+    user_id = row.get("User ID")
+
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        # Legacy non-numeric IDs are retained, but the existing
+        # JWT security module expects numeric user IDs.
+        pass
+
     return {
-        "id": int(ws.cell(row, 1).value),
-        "full_name": ws.cell(row, 2).value,
-        "email": ws.cell(row, 3).value,
-        "phone": ws.cell(row, 4).value,
-        "password_hash": ws.cell(row, 5).value,
-        "email_verified": bool(ws.cell(row, 6).value),
-        "phone_verified": bool(ws.cell(row, 7).value),
-        "telegram_verified": bool(ws.cell(row, 8).value),
-        "is_active": bool(ws.cell(row, 9).value),
-        "created_at": ws.cell(row, 10).value,
-        "last_login": ws.cell(row, 11).value,
+        "id": user_id,
+        "full_name": row.get("Full Name") or "",
+        "email": row.get("Email"),
+        "phone": row.get("Phone") or "",
+        "password_hash": row.get("Password Hash") or "",
+        "email_verified": _to_bool(
+            row.get("Email Verified", False)
+        ),
+        "phone_verified": _to_bool(
+            row.get("Phone Verified", False)
+        ),
+        "telegram_verified": _to_bool(
+            row.get("Telegram Verified", False)
+        ),
+        "is_active": _to_bool(
+            row.get("Is Active", True)
+        ),
+        "created_at": row.get("Created At"),
+        "last_login": row.get("Last Login"),
+        "telegram_chat_id": row.get("Telegram Chat ID"),
     }
 
 
-def _pending_dict(ws, row):
+def _pending_dict(row):
+    if not row:
+        return None
+
     return {
-        "id": ws.cell(row, 1).value,
-        "full_name": ws.cell(row, 2).value,
-        "phone": ws.cell(row, 3).value,
-        "password_hash": ws.cell(row, 4).value,
-        "token_hash": ws.cell(row, 5).value,
-        "token_expires_at": ws.cell(row, 6).value,
-        "telegram_chat_id": ws.cell(row, 7).value,
-        "otp_hash": ws.cell(row, 8).value,
-        "otp_salt": ws.cell(row, 9).value,
-        "otp_expires_at": ws.cell(row, 10).value,
-        "otp_attempts": ws.cell(row, 11).value or 0,
-        "created_at": ws.cell(row, 12).value,
-        "otp_last_sent_at": ws.cell(row, 13).value,
-        "otp_send_count": ws.cell(row, 14).value or 0,
+        "full_name": row.get("Full Name"),
+        "phone": row.get("Phone"),
+        "password_hash": row.get("Password Hash"),
+        "token_hash": row.get("Token Hash"),
+        "token_expires_at": row.get("Token Expires At"),
+        "telegram_chat_id": row.get("Telegram Chat ID"),
+        "otp_hash": row.get("OTP Hash"),
+        "otp_salt": row.get("OTP Salt"),
+        "otp_expires_at": row.get("OTP Expires At"),
+        "otp_attempts": int(row.get("OTP Attempts") or 0),
+        "created_at": row.get("Created At"),
+        "otp_last_sent_at": row.get("OTP Last Sent At"),
+        "otp_send_count": int(row.get("OTP Send Count") or 0),
     }
 
 
-# =========================================================
-# CREATE PENDING REGISTRATION
-# =========================================================
+def _reset_dict(row):
+    if not row:
+        return None
+
+    return {
+        "user_id": row.get("User ID"),
+        "otp_hash": row.get("OTP Hash"),
+        "otp_salt": row.get("OTP Salt"),
+        "expires_at": row.get("Expires At"),
+        "attempts": int(row.get("Attempts") or 0),
+        "last_sent_at": row.get("Last Sent At"),
+        "send_count": int(row.get("Send Count") or 0),
+    }
+
+
+# ============================================================
+# PENDING REGISTRATION
+# ============================================================
 
 def create_pending_registration(
     full_name,
@@ -336,472 +550,603 @@ def create_pending_registration(
     token_expires_at,
 ):
     with LOCK:
+
         wb = _open()
 
-        users = wb["Registered Users"]
-        pending = wb["Pending Registrations"]
+        try:
+            users_ws = wb["Registered Users"]
+            pending_ws = wb["Pending Registrations"]
 
-        if _find_by_value(users, 4, phone):
-            wb.close()
-            raise ValueError("PHONE_ALREADY_REGISTERED")
+            if _find_row(users_ws, "Phone", phone):
+                raise ValueError("PHONE_ALREADY_REGISTERED")
 
-        if _find_by_value(pending, 3, phone):
-            wb.close()
-            raise ValueError("REGISTRATION_ALREADY_PENDING")
+            if _find_row(pending_ws, "Phone", phone):
+                raise ValueError("REGISTRATION_ALREADY_PENDING")
 
-        registration_id = _new_id()
+            now = current_time()
 
-        pending.append([
-            registration_id,
-            full_name,
-            phone,
-            password_hash,
-            token_hash,
-            token_expires_at,
-            None,
-            None,
-            None,
-            None,
-            0,
-            now_utc(),
-            None,
-            0,
-        ])
+            _append_row(
+                pending_ws,
+                {
+                    "Full Name": full_name,
+                    "Phone": phone,
+                    "Password Hash": password_hash,
+                    "Token Hash": token_hash,
+                    "Token Expires At": _excel_datetime(
+                        token_expires_at
+                    ),
+                    "Telegram Chat ID": None,
+                    "OTP Hash": None,
+                    "OTP Salt": None,
+                    "OTP Expires At": None,
+                    "OTP Attempts": 0,
+                    "Created At": now,
+                    "OTP Last Sent At": None,
+                    "OTP Send Count": 0,
+                },
+            )
 
-        _save(wb)
+            _save_and_close(wb)
 
-        return registration_id
+        except Exception:
+            try:
+                wb.close()
+            except Exception:
+                pass
+            raise
 
-
-# =========================================================
-# GET PENDING REGISTRATION BY PHONE
-# =========================================================
 
 def get_pending_by_phone(phone):
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Pending Registrations"]
-            row = _find_by_value(ws, 3, phone)
 
-            if not row:
+            row_number = _find_row(
+                ws,
+                "Phone",
+                phone,
+            )
+
+            if not row_number:
                 return None
 
-            return _pending_dict(ws, row)
+            return _pending_dict(
+                _row_dict(ws, row_number)
+            )
 
         finally:
             wb.close()
 
-
-# =========================================================
-# GET PENDING REGISTRATION BY TOKEN HASH
-# =========================================================
 
 def get_pending_by_token(token_hash):
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Pending Registrations"]
-            row = _find_by_value(ws, 5, token_hash)
 
-            if not row:
+            row_number = _find_row(
+                ws,
+                "Token Hash",
+                token_hash,
+            )
+
+            if not row_number:
                 return None
 
-            pending = _pending_dict(ws, row)
-
-            expiry = _as_utc(pending["token_expires_at"])
-
-            if not expiry or expiry <= now_utc():
-                return None
-
-            return pending
+            return _pending_dict(
+                _row_dict(ws, row_number)
+            )
 
         finally:
             wb.close()
 
 
-# Compatibility helper for older code.
+# Backwards-compatible function name.
 def get_pending_registration(phone=None, token_hash=None):
-    if token_hash is not None:
+
+    if token_hash:
         return get_pending_by_token(token_hash)
 
-    if phone is not None:
+    if phone:
         return get_pending_by_phone(phone)
 
     return None
 
 
-# =========================================================
-# UPDATE TELEGRAM DETAILS AND OTP
-# =========================================================
+# ============================================================
+# TELEGRAM REGISTRATION OTP
+# ============================================================
 
 def update_pending_telegram(
-    token_hash=None,
-    chat_id=None,
-    otp_hash=None,
-    otp_salt=None,
-    otp_expires_at=None,
-    phone=None,
+    token_hash,
+    chat_id,
+    otp_hash,
+    otp_salt,
+    otp_expires_at,
 ):
-    """
-    Update a pending registration using its token hash.
+    """Save Telegram chat binding and registration OTP.
 
-    The phone argument remains supported for compatibility
-    with older callers.
+    Enforces resend cooldown and send-count limits inside
+    the workbook lock.
     """
 
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Pending Registrations"]
 
-            if token_hash is not None:
-                row = _find_by_value(ws, 5, token_hash)
-            elif phone is not None:
-                row = _find_by_value(ws, 3, phone)
-            else:
+            row_number = _find_row(
+                ws,
+                "Token Hash",
+                token_hash,
+            )
+
+            if not row_number:
                 return False
 
-            if not row:
+            row = _row_dict(ws, row_number)
+
+            token_expiry = _as_utc(
+                row.get("Token Expires At")
+            )
+
+            if not token_expiry or token_expiry <= datetime.now(
+                timezone.utc
+            ):
                 return False
 
-            pending = _pending_dict(ws, row)
+            now = datetime.now(timezone.utc)
+
+            last_sent = _as_utc(
+                row.get("OTP Last Sent At")
+            )
+
+            send_count = int(
+                row.get("OTP Send Count") or 0
+            )
+
+            if last_sent and now - last_sent < timedelta(seconds=60):
+                return False
+
+            if send_count >= 5:
+                return False
+
+            existing_chat_id = row.get("Telegram Chat ID")
+
+            if (
+                existing_chat_id is not None
+                and str(existing_chat_id) != str(chat_id)
+            ):
+                return False
+
+            _write_row(
+                ws,
+                row_number,
+                {
+                    "Telegram Chat ID": str(chat_id),
+                    "OTP Hash": otp_hash,
+                    "OTP Salt": otp_salt,
+                    "OTP Expires At": _excel_datetime(
+                        otp_expires_at
+                    ),
+                    "OTP Attempts": 0,
+                    "OTP Last Sent At": now,
+                    "OTP Send Count": send_count + 1,
+                },
+            )
+
+            _save_and_close(wb)
+
+            return True
+
+        except Exception:
+            try:
+                wb.close()
+            except Exception:
+                pass
+            raise
+
+
+def increment_registration_attempts(phone):
+    with LOCK:
+
+        wb = _open()
+
+        try:
+            ws = wb["Pending Registrations"]
+
+            row_number = _find_row(
+                ws,
+                "Phone",
+                phone,
+            )
+
+            if not row_number:
+                return False
+
+            attempts_column = _headers(ws).get(
+                "OTP Attempts"
+            )
+
+            current = int(
+                ws.cell(
+                    row=row_number,
+                    column=attempts_column,
+                ).value or 0
+            )
+
+            ws.cell(
+                row=row_number,
+                column=attempts_column,
+                value=current + 1,
+            )
+
+            _save_and_close(wb)
+
+            return True
+
+        except Exception:
+            try:
+                wb.close()
+            except Exception:
+                pass
+            raise
+
+
+# ============================================================
+# COMPLETE REGISTRATION
+# ============================================================
+
+def complete_registration(phone):
+    """Move a verified pending registration into Registered Users."""
+
+    with LOCK:
+
+        wb = _open()
+
+        try:
+            pending_ws = wb["Pending Registrations"]
+            users_ws = wb["Registered Users"]
+
+            pending_row = _find_row(
+                pending_ws,
+                "Phone",
+                phone,
+            )
+
+            if not pending_row:
+                return None
+
+            pending = _pending_dict(
+                _row_dict(pending_ws, pending_row)
+            )
+
+            if _find_row(users_ws, "Phone", phone):
+                raise ValueError("PHONE_ALREADY_REGISTERED")
 
             token_expiry = _as_utc(
                 pending["token_expires_at"]
             )
 
-            if not token_expiry or token_expiry <= now_utc():
-                return False
-
-            existing_chat = pending["telegram_chat_id"]
-
-            if (
-                existing_chat
-                and str(existing_chat) != str(chat_id)
-            ):
-                return False
-
-            ws.cell(row, 7).value = str(chat_id)
-            ws.cell(row, 8).value = otp_hash
-            ws.cell(row, 9).value = otp_salt
-            ws.cell(row, 10).value = otp_expires_at
-            ws.cell(row, 11).value = 0
-            ws.cell(row, 13).value = now_utc()
-
-            current_count = int(
-                ws.cell(row, 14).value or 0
+            otp_expiry = _as_utc(
+                pending["otp_expires_at"]
             )
-            ws.cell(row, 14).value = current_count + 1
 
-            _save(wb)
-            return True
+            now = datetime.now(timezone.utc)
 
-        finally:
-            try:
-                wb.close()
-            except Exception:
-                pass
-
-
-# =========================================================
-# INCREMENT REGISTRATION OTP ATTEMPTS
-# =========================================================
-
-def increment_registration_attempts(phone):
-    with LOCK:
-        wb = _open()
-
-        try:
-            ws = wb["Pending Registrations"]
-            row = _find_by_value(ws, 3, phone)
-
-            if not row:
-                return False
-
-            current = int(ws.cell(row, 11).value or 0)
-
-            if current >= 5:
-                return False
-
-            ws.cell(row, 11).value = current + 1
-
-            _save(wb)
-            return True
-
-        finally:
-            try:
-                wb.close()
-            except Exception:
-                pass
-
-
-# =========================================================
-# COMPLETE REGISTRATION
-# =========================================================
-
-def complete_registration(phone):
-    with LOCK:
-        wb = _open()
-
-        try:
-            pending = wb["Pending Registrations"]
-            users = wb["Registered Users"]
-
-            row = _find_by_value(pending, 3, phone)
-
-            if not row:
+            if not token_expiry or token_expiry <= now:
                 return None
 
-            if _find_by_value(users, 4, phone):
-                raise ValueError("PHONE_ALREADY_REGISTERED")
+            if not otp_expiry or otp_expiry <= now:
+                return None
 
-            user_id = _next_user_id(users)
+            if not pending["telegram_chat_id"]:
+                return None
 
-            user_row = [
-                user_id,
-                pending.cell(row, 2).value,
-                None,
-                phone,
-                pending.cell(row, 4).value,
-                False,
-                False,
-                True,
-                True,
-                now_utc(),
-                None,
-            ]
+            if not pending["otp_hash"] or not pending["otp_salt"]:
+                return None
 
-            users.append(user_row)
-            pending.delete_rows(row, 1)
+            if pending["otp_attempts"] >= 5:
+                return None
 
-            _save(wb)
+            user_id = _next_user_id(users_ws)
 
-            return {
+            _append_row(
+                users_ws,
+                {
+                    "User ID": user_id,
+                    "Full Name": pending["full_name"],
+                    "Email": None,
+                    "Phone": phone,
+                    "Password Hash": pending["password_hash"],
+                    "Email Verified": False,
+                    "Phone Verified": False,
+                    "Telegram Verified": True,
+                    "Is Active": True,
+                    "Created At": current_time(),
+                    "Last Login": None,
+                    "Telegram Chat ID": str(
+                        pending["telegram_chat_id"]
+                    ),
+                },
+            )
+
+            pending_ws.delete_rows(
+                pending_row,
+                1,
+            )
+
+            user = {
                 "id": user_id,
-                "full_name": user_row[1],
+                "full_name": pending["full_name"],
                 "email": None,
                 "phone": phone,
+                "password_hash": pending["password_hash"],
                 "email_verified": False,
                 "phone_verified": False,
                 "telegram_verified": True,
                 "is_active": True,
+                "telegram_chat_id": str(
+                    pending["telegram_chat_id"]
+                ),
             }
 
-        finally:
+            _save_and_close(wb)
+
+            return user
+
+        except Exception:
             try:
                 wb.close()
             except Exception:
                 pass
+            raise
 
 
-# =========================================================
-# GET USER BY PHONE
-# =========================================================
+# ============================================================
+# USER LOOKUPS
+# ============================================================
 
 def get_user_by_phone(phone):
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Registered Users"]
-            row = _find_by_value(ws, 4, phone)
 
-            if not row:
+            row_number = _find_row(
+                ws,
+                "Phone",
+                phone,
+            )
+
+            if not row_number:
                 return None
 
-            return _user_dict(ws, row)
+            return _user_dict(
+                _row_dict(ws, row_number)
+            )
 
         finally:
             wb.close()
 
-
-# =========================================================
-# GET USER BY ID
-# =========================================================
 
 def get_user_by_id(user_id):
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Registered Users"]
-            row = _find_by_value(ws, 1, user_id)
 
-            if not row:
+            row_number = _find_row(
+                ws,
+                "User ID",
+                user_id,
+            )
+
+            if not row_number:
                 return None
 
-            return _user_dict(ws, row)
+            return _user_dict(
+                _row_dict(ws, row_number)
+            )
 
         finally:
             wb.close()
 
 
-# =========================================================
-# GET TELEGRAM-VERIFIED USER BY PHONE
-# =========================================================
-
 def get_telegram_user_by_phone(phone):
+    """Return account information required for Telegram password reset."""
+
     user = get_user_by_phone(phone)
 
     if not user:
         return None
 
-    if not user["telegram_verified"]:
+    if not user.get("telegram_verified"):
         return None
 
-    # The Telegram chat ID is stored in the Registered Users
-    # sheet in column 12 in the current workbook layout.
-    # Older workbooks may not contain this column.
-    with LOCK:
-        wb = _open()
-
-        try:
-            ws = wb["Registered Users"]
-            row = _find_by_value(ws, 4, phone)
-
-            if not row:
-                return None
-
-            chat_id = (
-                ws.cell(row, 12).value
-                if ws.max_column >= 12
-                else None
-            )
-
-            user["telegram_chat_id"] = chat_id
-            return user
-
-        finally:
-            wb.close()
+    return user
 
 
-# =========================================================
-# UPDATE USER PASSWORD
-# =========================================================
+# ============================================================
+# UPDATE PASSWORD
+# ============================================================
 
 def update_password(user_id, password_hash):
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Registered Users"]
-            row = _find_by_value(ws, 1, user_id)
 
-            if not row:
+            row_number = _find_row(
+                ws,
+                "User ID",
+                user_id,
+            )
+
+            if not row_number:
                 return False
 
-            ws.cell(row, 5).value = password_hash
+            _write_row(
+                ws,
+                row_number,
+                {
+                    "Password Hash": password_hash,
+                },
+            )
 
-            _save(wb)
+            _save_and_close(wb)
+
             return True
 
-        finally:
+        except Exception:
             try:
                 wb.close()
             except Exception:
                 pass
+            raise
 
 
-# =========================================================
-# RECORD LOGIN
-# =========================================================
+# ============================================================
+# LOGIN HISTORY
+# ============================================================
 
 def record_login(user_id, phone, status):
+    """Record login attempt and update Last Login on success."""
+
     with LOCK:
+
         wb = _open()
 
         try:
-            login = wb["Login History"]
-            users = wb["Registered Users"]
+            history_ws = wb["Login History"]
 
-            login.append([
-                _new_id(),
-                user_id,
-                phone,
-                now_utc(),
-                status,
-            ])
+            _append_row(
+                history_ws,
+                {
+                    "Timestamp": current_time(),
+                    "User ID": user_id,
+                    "Phone": phone,
+                    "Status": status,
+                },
+            )
 
-            if status == "SUCCESS" and user_id is not None:
-                row = _find_by_value(users, 1, user_id)
+            if user_id is not None and status == "SUCCESS":
 
-                if row:
-                    users.cell(row, 11).value = now_utc()
+                users_ws = wb["Registered Users"]
 
-            _save(wb)
+                user_row = _find_row(
+                    users_ws,
+                    "User ID",
+                    user_id,
+                )
 
-        finally:
+                if user_row:
+                    _write_row(
+                        users_ws,
+                        user_row,
+                        {
+                            "Last Login": current_time(),
+                        },
+                    )
+
+            _save_and_close(wb)
+
+            return True
+
+        except Exception:
             try:
                 wb.close()
             except Exception:
                 pass
+            raise
 
 
-# =========================================================
-# UPDATE USER ACTIVE STATUS
-# =========================================================
+# ============================================================
+# ACCOUNT STATUS
+# ============================================================
 
-def set_user_active(user_id, active):
+def set_user_active(user_id, is_active):
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Registered Users"]
-            row = _find_by_value(ws, 1, user_id)
 
-            if not row:
+            row_number = _find_row(
+                ws,
+                "User ID",
+                user_id,
+            )
+
+            if not row_number:
                 return False
 
-            ws.cell(row, 9).value = bool(active)
+            _write_row(
+                ws,
+                row_number,
+                {
+                    "Is Active": bool(is_active),
+                },
+            )
 
-            _save(wb)
+            _save_and_close(wb)
+
             return True
 
-        finally:
+        except Exception:
             try:
                 wb.close()
             except Exception:
                 pass
+            raise
 
 
-# =========================================================
+# ============================================================
 # PASSWORD RESET LOOKUP
-# =========================================================
+# ============================================================
 
 def get_password_reset(user_id):
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Password Reset"]
-            row = _find_by_value(ws, 2, user_id)
 
-            if not row:
+            row_number = _find_row(
+                ws,
+                "User ID",
+                user_id,
+            )
+
+            if not row_number:
                 return None
 
-            return {
-                "id": ws.cell(row, 1).value,
-                "user_id": ws.cell(row, 2).value,
-                "otp_hash": ws.cell(row, 3).value,
-                "otp_salt": ws.cell(row, 4).value,
-                "expires_at": ws.cell(row, 5).value,
-                "attempts": ws.cell(row, 6).value or 0,
-                "send_count": ws.cell(row, 7).value or 0,
-                "last_sent_at": ws.cell(row, 8).value,
-                "created_at": ws.cell(row, 9).value,
-            }
+            return _reset_dict(
+                _row_dict(ws, row_number)
+            )
 
         finally:
             wb.close()
 
 
-# =========================================================
+# ============================================================
 # SAVE PASSWORD RESET OTP
-# =========================================================
+# ============================================================
 
 def save_password_reset(
     user_id,
@@ -809,128 +1154,188 @@ def save_password_reset(
     otp_salt,
     expires_at,
 ):
+    """Create or replace a reset OTP while preserving send count."""
+
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Password Reset"]
-            row = _find_by_value(ws, 2, user_id)
-            now = now_utc()
 
-            if row:
-                old_expiry = _as_utc(
-                    ws.cell(row, 5).value
+            row_number = _find_row(
+                ws,
+                "User ID",
+                user_id,
+            )
+
+            now = datetime.now(timezone.utc)
+
+            if row_number:
+
+                existing = _reset_dict(
+                    _row_dict(ws, row_number)
                 )
-                old_count = int(
-                    ws.cell(row, 7).value or 0
+
+                last_sent = _as_utc(
+                    existing.get("last_sent_at")
                 )
 
-                if not old_expiry or old_expiry <= now:
-                    send_count = 1
-                else:
-                    send_count = old_count + 1
+                if (
+                    last_sent
+                    and now - last_sent < timedelta(seconds=60)
+                ):
+                    raise ValueError("RESET_COOLDOWN")
 
-                values = [
-                    otp_hash,
-                    otp_salt,
-                    expires_at,
-                    0,
-                    send_count,
-                    now,
-                    now,
-                ]
+                expiry = _as_utc(
+                    existing.get("expires_at")
+                )
 
-                for index, value in enumerate(values, start=3):
-                    ws.cell(row, index).value = value
+                send_count = int(
+                    existing.get("send_count") or 0
+                )
+
+                if (
+                    expiry
+                    and expiry > now
+                    and send_count >= 5
+                ):
+                    raise ValueError("RESET_SEND_LIMIT")
+
+                _write_row(
+                    ws,
+                    row_number,
+                    {
+                        "OTP Hash": otp_hash,
+                        "OTP Salt": otp_salt,
+                        "Expires At": _excel_datetime(
+                            expires_at
+                        ),
+                        "Attempts": 0,
+                        "Last Sent At": now,
+                        "Send Count": send_count + 1,
+                    },
+                )
 
             else:
-                ws.append([
-                    _new_id(),
-                    user_id,
-                    otp_hash,
-                    otp_salt,
-                    expires_at,
-                    0,
-                    1,
-                    now,
-                    now,
-                ])
 
-            _save(wb)
+                _append_row(
+                    ws,
+                    {
+                        "User ID": user_id,
+                        "OTP Hash": otp_hash,
+                        "OTP Salt": otp_salt,
+                        "Expires At": _excel_datetime(
+                            expires_at
+                        ),
+                        "Attempts": 0,
+                        "Last Sent At": now,
+                        "Send Count": 1,
+                    },
+                )
 
-        finally:
+            _save_and_close(wb)
+
+            return True
+
+        except Exception:
             try:
                 wb.close()
             except Exception:
                 pass
+            raise
 
 
-# =========================================================
-# INCREMENT PASSWORD RESET ATTEMPTS
-# =========================================================
+# ============================================================
+# RESET ATTEMPTS
+# ============================================================
 
 def increment_reset_attempts(user_id):
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Password Reset"]
-            row = _find_by_value(ws, 2, user_id)
 
-            if not row:
+            row_number = _find_row(
+                ws,
+                "User ID",
+                user_id,
+            )
+
+            if not row_number:
                 return False
 
-            attempts = int(ws.cell(row, 6).value or 0)
+            attempts_column = _headers(ws).get(
+                "Attempts"
+            )
 
-            if attempts >= 5:
-                return False
+            current = int(
+                ws.cell(
+                    row=row_number,
+                    column=attempts_column,
+                ).value or 0
+            )
 
-            ws.cell(row, 6).value = attempts + 1
+            ws.cell(
+                row=row_number,
+                column=attempts_column,
+                value=current + 1,
+            )
 
-            _save(wb)
+            _save_and_close(wb)
+
             return True
 
-        finally:
+        except Exception:
             try:
                 wb.close()
             except Exception:
                 pass
+            raise
 
 
-# =========================================================
+# ============================================================
 # DELETE PASSWORD RESET
-# =========================================================
+# ============================================================
 
 def delete_password_reset(user_id):
     with LOCK:
+
         wb = _open()
 
         try:
             ws = wb["Password Reset"]
-            row = _find_by_value(ws, 2, user_id)
 
-            if not row:
+            row_number = _find_row(
+                ws,
+                "User ID",
+                user_id,
+            )
+
+            if not row_number:
                 return False
 
-            ws.delete_rows(row, 1)
+            ws.delete_rows(
+                row_number,
+                1,
+            )
 
-            _save(wb)
+            _save_and_close(wb)
+
             return True
 
-        finally:
+        except Exception:
             try:
                 wb.close()
             except Exception:
                 pass
+            raise
 
 
-# =========================================================
-# STARTUP
-# =========================================================
+# ============================================================
+# INITIALIZE ON IMPORT
+# ============================================================
 
 initialize()
-
-logger.info(
-    "Authentication Excel storage initialized: %s",
-    EXCEL_FILE,
-)
