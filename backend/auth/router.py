@@ -1,16 +1,32 @@
 
+"""MarketMind AI - Excel-backed authentication API."""
+
 import hashlib
 import logging
 import os
 import secrets
-
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from threading import RLock
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field
-from psycopg.errors import UniqueViolation
+from pydantic import BaseModel, Field, field_validator
 
-from ..services.database import get_user_db_connection
+from ..services.user_excel_store import (
+    create_pending_registration,
+    get_pending_by_phone,
+    complete_registration,
+    increment_registration_attempts,
+    get_user_by_phone,
+    get_user_by_id,
+    update_password,
+    record_login,
+    get_telegram_user_by_phone,
+    get_password_reset,
+    save_password_reset,
+    increment_reset_attempts,
+    delete_password_reset,
+)
+
 from ..services.telegram_service import send_telegram_message
 
 from .schemas import (
@@ -26,8 +42,8 @@ from .security import (
     verify_password,
     make_otp,
     otp_digest,
-    utc_now,
 )
+
 
 logger = logging.getLogger("marketmind.auth")
 
@@ -36,18 +52,27 @@ router = APIRouter(
     tags=["Authentication"],
 )
 
+# Serializes critical authentication operations within this
+# Python process. Run a single backend worker when using Excel.
+AUTH_LOCK = RLock()
+
 
 # =====================================================
 # REQUEST MODELS
 # =====================================================
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str
+    current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
 
 
 class ForgotPasswordRequest(BaseModel):
     phone: str = Field(min_length=8, max_length=20)
+
+    @field_validator("phone")
+    @classmethod
+    def normalize_phone(cls, value):
+        return _clean_phone(value)
 
 
 class ResetPasswordRequest(BaseModel):
@@ -55,17 +80,53 @@ class ResetPasswordRequest(BaseModel):
     otp: str = Field(pattern=r"^\d{6}$")
     new_password: str = Field(min_length=8, max_length=128)
 
+    @field_validator("phone")
+    @classmethod
+    def normalize_phone(cls, value):
+        return _clean_phone(value)
+
 
 # =====================================================
 # HELPERS
 # =====================================================
 
 def _clean_phone(phone: str) -> str:
-    return phone.strip().replace(" ", "").replace("-", "")
+    return (
+        phone.strip()
+        .replace(" ", "")
+        .replace("-", "")
+    )
 
 
 def _token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        token.encode("utf-8")
+    ).hexdigest()
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _as_utc(value):
+    if value is None:
+        return None
+
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(
+                value.replace("Z", "+00:00")
+            )
+        except ValueError:
+            return None
+
+    if not isinstance(value, datetime):
+        return None
+
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+
+    return value.astimezone(timezone.utc)
 
 
 def _bot_link(token: str) -> str:
@@ -75,106 +136,77 @@ def _bot_link(token: str) -> str:
 
     if not username:
         raise HTTPException(
-            503,
-            "Telegram bot username is not configured."
+            status_code=503,
+            detail="Telegram bot username is not configured.",
         )
 
     return f"https://t.me/{username}?start={token}"
 
 
-def _ensure_password_reset_table(conn):
-    """
-    Create the reset OTP table in USER_DATABASE_URL if it
-    does not already exist.
-    """
+def _public_user(user):
+    return {
+        "id": user["id"],
+        "full_name": user["full_name"],
+        "email": user.get("email"),
+        "phone": user["phone"],
+        "email_verified": user.get("email_verified", False),
+        "phone_verified": user.get("phone_verified", False),
+        "telegram_verified": user.get("telegram_verified", False),
+    }
 
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS mm_password_reset_otps (
-            id BIGSERIAL PRIMARY KEY,
-            user_id BIGINT NOT NULL UNIQUE,
-            otp_hash TEXT NOT NULL,
-            otp_salt TEXT NOT NULL,
-            expires_at TIMESTAMPTZ NOT NULL,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            send_count INTEGER NOT NULL DEFAULT 1,
-            last_sent_at TIMESTAMPTZ,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-        """
-    )
 
-    conn.execute(
-        """
-        CREATE INDEX IF NOT EXISTS
-        idx_mm_password_reset_otps_user_id
-        ON mm_password_reset_otps(user_id)
-        """
-    )
+def _generic_reset_response():
+    return {
+        "success": True,
+        "message": (
+            "If this account has a linked Telegram account, "
+            "a password reset OTP will be sent there."
+        ),
+    }
 
 
 # =====================================================
 # AUTHENTICATED USER
 # =====================================================
 
-def current_user(authorization: str = Header(default="")):
-
+def current_user(
+    authorization: str = Header(default="")
+):
     if not authorization.startswith("Bearer "):
         raise HTTPException(
-            401,
-            "Authentication required."
+            status_code=401,
+            detail="Authentication required.",
         )
 
+    token = authorization[7:].strip()
+
     try:
-        user_id = decode_access_token(
-            authorization[7:].strip()
-        )
+        user_id = decode_access_token(token)
 
     except Exception:
         raise HTTPException(
-            401,
-            "Session expired. Please log in again."
+            status_code=401,
+            detail="Session expired. Please log in again.",
         ) from None
 
     try:
-        with get_user_db_connection() as conn:
-
-            user = conn.execute(
-                """
-                SELECT
-                    id,
-                    full_name,
-                    email,
-                    phone,
-                    email_verified,
-                    phone_verified,
-                    telegram_verified,
-                    is_active,
-                    created_at
-                FROM mm_users
-                WHERE id = %s
-                  AND is_active = TRUE
-                """,
-                (user_id,),
-            ).fetchone()
+        user = get_user_by_id(user_id)
 
     except Exception:
-        logger.exception(
-            "Current user lookup failed"
-        )
+        logger.exception("Excel user lookup failed")
 
         raise HTTPException(
-            503,
-            "Unable to verify user session."
+            status_code=503,
+            detail="Unable to verify user session.",
         ) from None
 
-    if not user:
+    if not user or not user.get("is_active"):
         raise HTTPException(
-            401,
-            "User account is unavailable."
+            status_code=401,
+            detail="User account is unavailable.",
         )
 
-    return user
+    return _public_user(user)
 
 
 # =====================================================
@@ -186,100 +218,64 @@ def register(data: RegisterRequest):
 
     full_name = data.full_name.strip()
     phone = _clean_phone(data.phone)
-    password_hash = hash_password(data.password)
 
+    if not full_name or not phone:
+        raise HTTPException(
+            status_code=400,
+            detail="Name and phone number are required.",
+        )
+
+    # Validate Telegram configuration before creating
+    # a pending registration.
     raw_token = secrets.token_urlsafe(32)
-    hashed_token = _token_hash(raw_token)
+
+    telegram_link = _bot_link(raw_token)
 
     try:
-        with get_user_db_connection() as conn:
+        password_hash = hash_password(data.password)
 
-            conn.execute(
-                """
-                DELETE FROM mm_pending_registrations
-                WHERE token_expires_at <= NOW()
-                """
+        with AUTH_LOCK:
+            create_pending_registration(
+                full_name=full_name,
+                phone=phone,
+                password_hash=password_hash,
+                token_hash=_token_hash(raw_token),
+                token_expires_at=_now() + timedelta(minutes=15),
             )
 
-            existing = conn.execute(
-                """
-                SELECT id
-                FROM mm_users
-                WHERE phone = %s
-                LIMIT 1
-                """,
-                (phone,),
-            ).fetchone()
+    except ValueError as exc:
 
-            if existing:
-                raise HTTPException(
-                    409,
-                    "This phone number is already registered."
-                )
+        if str(exc) == "PHONE_ALREADY_REGISTERED":
+            raise HTTPException(
+                status_code=409,
+                detail="This phone number is already registered.",
+            ) from None
 
-            pending = conn.execute(
-                """
-                SELECT id
-                FROM mm_pending_registrations
-                WHERE phone = %s
-                LIMIT 1
-                """,
-                (phone,),
-            ).fetchone()
+        if str(exc) == "REGISTRATION_ALREADY_PENDING":
+            raise HTTPException(
+                status_code=409,
+                detail="A registration is already pending for this phone.",
+            ) from None
 
-            if pending:
-                raise HTTPException(
-                    409,
-                    "A registration is already pending for this phone."
-                )
+        logger.exception("Registration validation failed")
 
-            conn.execute(
-                """
-                INSERT INTO mm_pending_registrations (
-                    full_name,
-                    phone,
-                    password_hash,
-                    token_hash,
-                    token_expires_at,
-                    created_at
-                )
-                VALUES (
-                    %s, %s, %s, %s,
-                    NOW() + INTERVAL '15 minutes',
-                    NOW()
-                )
-                """,
-                (
-                    full_name,
-                    phone,
-                    password_hash,
-                    hashed_token,
-                ),
-            )
-
-    except HTTPException:
-        raise
-
-    except UniqueViolation:
         raise HTTPException(
-            409,
-            "This phone number already has a registration."
+            status_code=400,
+            detail="Unable to create registration.",
         ) from None
 
     except Exception:
-        logger.exception(
-            "Registration creation failed"
-        )
+        logger.exception("Excel registration creation failed")
 
         raise HTTPException(
-            503,
-            "Unable to start registration. Please try again."
+            status_code=503,
+            detail="Unable to start registration. Please try again.",
         ) from None
 
     return {
         "message": "Open Telegram and start the bot to receive your OTP.",
         "verification_method": "telegram",
-        "telegram_link": _bot_link(raw_token),
+        "telegram_link": telegram_link,
         "phone": phone,
     }
 
@@ -292,167 +288,117 @@ def register(data: RegisterRequest):
 def verify_registration(data: VerifyRegistrationRequest):
 
     phone = _clean_phone(data.phone)
-    verification_error = None
-    user = None
 
     try:
-        with get_user_db_connection() as conn:
+        with AUTH_LOCK:
 
-            row = conn.execute(
-                """
-                SELECT
-                    id,
-                    full_name,
-                    phone,
-                    password_hash,
-                    telegram_chat_id,
-                    otp_hash,
-                    otp_salt,
-                    otp_expires_at,
-                    otp_attempts
-                FROM mm_pending_registrations
-                WHERE phone = %s
-                FOR UPDATE
-                """,
-                (phone,),
-            ).fetchone()
+            row = get_pending_by_phone(phone)
 
             if not row:
-                verification_error = (
-                    400,
-                    "No pending registration found. Please register again."
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "No pending registration found. "
+                        "Please register again."
+                    ),
                 )
 
-            elif not row["telegram_chat_id"]:
-                verification_error = (
-                    400,
-                    "Please open the Telegram link and press Start first."
+            if not row.get("telegram_chat_id"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Please open the Telegram link "
+                        "and press Start first."
+                    ),
                 )
 
-            elif not row["otp_hash"] or not row["otp_salt"]:
-                verification_error = (
-                    400,
-                    "OTP has not been generated. Start the Telegram bot."
+            if not row.get("otp_hash") or not row.get("otp_salt"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "OTP has not been generated. "
+                        "Start the Telegram bot."
+                    ),
                 )
 
-            elif row["otp_attempts"] >= 5:
-                verification_error = (
-                    429,
-                    "Too many incorrect attempts. Please register again."
+            attempts = int(row.get("otp_attempts") or 0)
+
+            if attempts >= 5:
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        "Too many incorrect attempts. "
+                        "Please register again."
+                    ),
                 )
 
-            else:
+            expiry = _as_utc(row.get("otp_expires_at"))
 
-                valid = (
-                    row["otp_expires_at"] is not None
-                    and row["otp_expires_at"] > utc_now()
-                    and secrets.compare_digest(
-                        otp_digest(data.otp, row["otp_salt"]),
-                        row["otp_hash"],
-                    )
+            if not expiry or expiry <= _now():
+                raise HTTPException(
+                    status_code=400,
+                    detail="Telegram OTP expired. Please register again.",
                 )
 
-                if not valid:
+            expected_digest = otp_digest(
+                data.otp,
+                row["otp_salt"],
+            )
 
-                    conn.execute(
-                        """
-                        UPDATE mm_pending_registrations
-                        SET otp_attempts = otp_attempts + 1
-                        WHERE id = %s
-                        """,
-                        (row["id"],),
-                    )
+            valid = secrets.compare_digest(
+                expected_digest,
+                row["otp_hash"],
+            )
 
-                    verification_error = (
-                        400,
-                        "Invalid or expired Telegram OTP."
-                    )
+            if not valid:
+                increment_registration_attempts(phone)
 
-                else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid Telegram OTP.",
+                )
 
-                    user = conn.execute(
-                        """
-                        INSERT INTO mm_users (
-                            full_name,
-                            email,
-                            phone,
-                            password_hash,
-                            email_verified,
-                            phone_verified,
-                            telegram_verified,
-                            is_active,
-                            created_at
-                        )
-                        VALUES (
-                            %s, NULL, %s, %s,
-                            FALSE, FALSE, TRUE, TRUE, NOW()
-                        )
-                        RETURNING
-                            id,
-                            full_name,
-                            email,
-                            phone,
-                            email_verified,
-                            phone_verified,
-                            telegram_verified
-                        """,
-                        (
-                            row["full_name"],
-                            row["phone"],
-                            row["password_hash"],
-                        ),
-                    ).fetchone()
+            user = complete_registration(phone)
 
-                    conn.execute(
-                        """
-                        INSERT INTO mm_user_telegram (
-                            user_id,
-                            chat_id,
-                            linked_at,
-                            created_at
-                        )
-                        VALUES (%s, %s, NOW(), NOW())
-                        """,
-                        (
-                            user["id"],
-                            row["telegram_chat_id"],
-                        ),
-                    )
+            if not user:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Registration could not be completed. "
+                        "Please register again."
+                    ),
+                )
 
-                    conn.execute(
-                        """
-                        DELETE FROM mm_pending_registrations
-                        WHERE id = %s
-                        """,
-                        (row["id"],),
-                    )
+    except HTTPException:
+        raise
 
-    except UniqueViolation:
+    except ValueError as exc:
+
+        if str(exc) == "PHONE_ALREADY_REGISTERED":
+            raise HTTPException(
+                status_code=409,
+                detail="This phone number is already registered.",
+            ) from None
+
+        logger.exception("Registration completion failed")
+
         raise HTTPException(
-            409,
-            "This phone number or Telegram account is already registered."
+            status_code=503,
+            detail="Could not complete registration.",
         ) from None
 
     except Exception:
-        logger.exception(
-            "Telegram registration verification failed"
-        )
+        logger.exception("Excel registration verification failed")
 
         raise HTTPException(
-            503,
-            "Could not complete registration."
+            status_code=503,
+            detail="Could not complete registration.",
         ) from None
-
-    if verification_error:
-        raise HTTPException(
-            verification_error[0],
-            verification_error[1],
-        )
 
     return {
         "access_token": create_access_token(user["id"]),
         "token_type": "bearer",
-        "user": user,
+        "user": _public_user(user),
     }
 
 
@@ -466,77 +412,91 @@ def login(data: LoginRequest):
     phone = _clean_phone(data.identifier)
 
     try:
-        with get_user_db_connection() as conn:
-
-            user = conn.execute(
-                """
-                SELECT
-                    id,
-                    full_name,
-                    email,
-                    phone,
-                    password_hash,
-                    email_verified,
-                    phone_verified,
-                    telegram_verified,
-                    is_active
-                FROM mm_users
-                WHERE phone = %s
-                LIMIT 1
-                """,
-                (phone,),
-            ).fetchone()
+        user = get_user_by_phone(phone)
 
     except Exception:
-        logger.exception(
-            "Login database lookup failed"
-        )
+        logger.exception("Excel login lookup failed")
 
         raise HTTPException(
-            503,
-            "Login service temporarily unavailable."
+            status_code=503,
+            detail="Login service temporarily unavailable.",
         ) from None
+
+    password_valid = False
+
+    if user:
+        try:
+            password_valid = verify_password(
+                data.password,
+                user.get("password_hash", ""),
+            )
+        except Exception:
+            logger.exception(
+                "Password verification failed for user_id=%s",
+                user.get("id"),
+            )
 
     if (
         not user
-        or not user["is_active"]
-        or not verify_password(
-            data.password,
-            user["password_hash"]
-        )
+        or not user.get("is_active")
+        or not password_valid
     ):
+        try:
+            record_login(
+                user["id"] if user else None,
+                phone,
+                "FAILED",
+            )
+        except Exception:
+            logger.exception(
+                "Failed to record unsuccessful login"
+            )
+
         raise HTTPException(
-            401,
-            "Invalid phone number or password."
+            status_code=401,
+            detail="Invalid phone number or password.",
         )
 
-    if not (
-        user["telegram_verified"]
-        or user["email_verified"]
-        or user["phone_verified"]
-    ):
+    if not user.get("telegram_verified"):
+        try:
+            record_login(
+                user["id"],
+                phone,
+                "BLOCKED - NOT VERIFIED",
+            )
+        except Exception:
+            logger.exception(
+                "Failed to record blocked login"
+            )
+
         raise HTTPException(
-            403,
-            "Please complete Telegram verification before logging in."
+            status_code=403,
+            detail=(
+                "Please complete Telegram verification "
+                "before logging in."
+            ),
         )
 
-    public_user = {
-        key: user[key]
-        for key in (
-            "id",
-            "full_name",
-            "email",
-            "phone",
-            "email_verified",
-            "phone_verified",
-            "telegram_verified",
-        )
-    }
+    try:
+        with AUTH_LOCK:
+            record_login(
+                user["id"],
+                phone,
+                "SUCCESS",
+            )
+
+    except Exception:
+        logger.exception("Failed to record successful login")
+
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to complete login. Please try again.",
+        ) from None
 
     return {
         "access_token": create_access_token(user["id"]),
         "token_type": "bearer",
-        "user": public_user,
+        "user": _public_user(user),
     }
 
 
@@ -560,79 +520,62 @@ def change_password(
 ):
 
     try:
-        with get_user_db_connection() as conn:
+        with AUTH_LOCK:
 
-            _ensure_password_reset_table(conn)
+            account = get_user_by_id(user["id"])
 
-            account = conn.execute(
-                """
-                SELECT password_hash
-                FROM mm_users
-                WHERE id = %s
-                  AND is_active = TRUE
-                FOR UPDATE
-                """,
-                (user["id"],),
-            ).fetchone()
-
-            if not account:
+            if not account or not account.get("is_active"):
                 raise HTTPException(
-                    401,
-                    "User account is unavailable."
+                    status_code=401,
+                    detail="User account is unavailable.",
                 )
 
-            if not verify_password(
-                data.current_password,
-                account["password_hash"],
-            ):
+            try:
+                password_valid = verify_password(
+                    data.current_password,
+                    account["password_hash"],
+                )
+            except Exception:
+                password_valid = False
+
+            if not password_valid:
                 raise HTTPException(
-                    400,
-                    "Current password is incorrect."
+                    status_code=400,
+                    detail="Current password is incorrect.",
                 )
 
             if data.current_password == data.new_password:
                 raise HTTPException(
-                    400,
-                    "New password must be different from the current password."
+                    status_code=400,
+                    detail=(
+                        "New password must be different "
+                        "from the current password."
+                    ),
                 )
 
-            conn.execute(
-                """
-                UPDATE mm_users
-                SET password_hash = %s
-                WHERE id = %s
-                  AND is_active = TRUE
-                """,
-                (
-                    hash_password(data.new_password),
-                    user["id"],
-                ),
+            new_hash = hash_password(data.new_password)
+
+            update_password(
+                user["id"],
+                new_hash,
             )
 
-            conn.execute(
-                """
-                DELETE FROM mm_password_reset_otps
-                WHERE user_id = %s
-                """,
-                (user["id"],),
-            )
+            delete_password_reset(user["id"])
 
     except HTTPException:
         raise
 
     except Exception:
-        logger.exception(
-            "Password change failed"
-        )
+        logger.exception("Excel password change failed")
 
         raise HTTPException(
-            503,
-            "Unable to change password. Please try again."
+            status_code=503,
+            detail="Unable to change password. Please try again.",
         ) from None
 
     return {
         "success": True,
-        "message": "Password changed successfully."
+        "message": "Password changed successfully.",
     }
 
 
@@ -644,159 +587,60 @@ def change_password(
 def forgot_password_request(data: ForgotPasswordRequest):
 
     phone = _clean_phone(data.phone)
-
-    generic_response = {
-        "success": True,
-        "message": (
-            "If this account has a linked Telegram account, "
-            "a password reset OTP will be sent there."
-        ),
-    }
-
-    otp = None
-    chat_id = None
-    user_id = None
+    generic_response = _generic_reset_response()
 
     try:
+        account = get_telegram_user_by_phone(phone)
 
-        # ---------------------------------------------
-        # FIND THE EXISTING LINKED TELEGRAM ACCOUNT
-        # ---------------------------------------------
+        # Do not reveal whether a phone number is registered.
+        if not account or not account.get("telegram_chat_id"):
+            return generic_response
 
-        with get_user_db_connection() as conn:
+        user_id = account["id"]
+        chat_id = int(account["telegram_chat_id"])
 
-            _ensure_password_reset_table(conn)
+        with AUTH_LOCK:
 
-            account = conn.execute(
-                """
-                SELECT
-                    u.id,
-                    t.chat_id
-                FROM mm_users u
-                INNER JOIN mm_user_telegram t
-                    ON t.user_id = u.id
-                WHERE u.phone = %s
-                  AND u.is_active = TRUE
-                  AND u.telegram_verified = TRUE
-                LIMIT 1
-                """,
-                (phone,),
-            ).fetchone()
-
-            if not account or not account["chat_id"]:
-                logger.warning(
-                    "Password reset requested but no linked Telegram account was found."
-                )
-                return generic_response
-
-            user_id = account["id"]
-            chat_id = int(account["chat_id"])
-
-            # -----------------------------------------
-            # CHECK RESEND LIMITS
-            # -----------------------------------------
-
-            existing = conn.execute(
-                """
-                SELECT
-                    id,
-                    last_sent_at,
-                    send_count,
-                    expires_at
-                FROM mm_password_reset_otps
-                WHERE user_id = %s
-                FOR UPDATE
-                """,
-                (user_id,),
-            ).fetchone()
-
-            now = utc_now()
+            existing = get_password_reset(user_id)
+            now = _now()
 
             if existing:
 
-                last_sent = existing["last_sent_at"]
+                last_sent = _as_utc(
+                    existing.get("last_sent_at")
+                )
+
+                expiry = _as_utc(
+                    existing.get("expires_at")
+                )
 
                 if (
-                    last_sent is not None
+                    last_sent
                     and now - last_sent < timedelta(seconds=60)
                 ):
-                    logger.info(
-                        "Password reset OTP resend blocked by 60-second cooldown."
-                    )
                     return generic_response
 
-                # A fresh OTP cycle is allowed after expiry.
                 if (
-                    existing["expires_at"] > now
-                    and existing["send_count"] >= 5
+                    expiry
+                    and expiry > now
+                    and int(existing.get("send_count") or 0) >= 5
                 ):
-                    logger.warning(
-                        "Password reset OTP resend limit reached."
-                    )
                     return generic_response
-
-            # -----------------------------------------
-            # GENERATE OTP
-            # -----------------------------------------
 
             otp = make_otp()
             salt = secrets.token_hex(16)
             digest = otp_digest(otp, salt)
 
-            # -----------------------------------------
-            # SAVE OTP IN USER DATABASE
-            # -----------------------------------------
-
-            conn.execute(
-                """
-                INSERT INTO mm_password_reset_otps (
-                    user_id,
-                    otp_hash,
-                    otp_salt,
-                    expires_at,
-                    attempts,
-                    send_count,
-                    last_sent_at,
-                    created_at
-                )
-                VALUES (
-                    %s,
-                    %s,
-                    %s,
-                    NOW() + INTERVAL '10 minutes',
-                    0,
-                    1,
-                    NOW(),
-                    NOW()
-                )
-                ON CONFLICT (user_id)
-                DO UPDATE SET
-                    otp_hash = EXCLUDED.otp_hash,
-                    otp_salt = EXCLUDED.otp_salt,
-                    expires_at = EXCLUDED.expires_at,
-                    attempts = 0,
-                    send_count = CASE
-                        WHEN mm_password_reset_otps.expires_at <= NOW()
-                        THEN 1
-                        ELSE mm_password_reset_otps.send_count + 1
-                    END,
-                    last_sent_at = NOW(),
-                    created_at = NOW()
-                """,
-                (
-                    user_id,
-                    digest,
-                    salt,
-                ),
+            save_password_reset(
+                user_id=user_id,
+                otp_hash=digest,
+                otp_salt=salt,
+                expires_at=now + timedelta(minutes=10),
             )
 
-        # ---------------------------------------------
-        # DATABASE TRANSACTION HAS COMMITTED
-        # NOW SEND DIRECTLY TO THE SAVED TELEGRAM CHAT
-        # ---------------------------------------------
-
+        # Send outside the lock so a slow Telegram request
+        # does not block unrelated authentication requests.
         try:
-
             send_telegram_message(
                 chat_id,
                 "MarketMind AI - Password Reset\n\n"
@@ -806,59 +650,44 @@ def forgot_password_request(data: ForgotPasswordRequest):
                 "Do not share this code with anyone.",
             )
 
-            logger.info(
-                "Password reset OTP successfully sent through Telegram for user_id=%s",
-                user_id,
-            )
-
         except Exception:
-
             logger.exception(
-                "TELEGRAM DELIVERY FAILED for password reset user_id=%s",
+                "Telegram password reset delivery failed "
+                "for user_id=%s",
                 user_id,
             )
 
-            # Remove the undelivered OTP so the user can request
-            # another one without being locked out by cooldown.
-            try:
-
-                with get_user_db_connection() as conn:
-
-                    conn.execute(
-                        """
-                        DELETE FROM mm_password_reset_otps
-                        WHERE user_id = %s
-                          AND otp_hash = %s
-                        """,
-                        (
-                            user_id,
-                            digest,
-                        ),
-                    )
-
-            except Exception:
-
-                logger.exception(
-                    "Could not remove undelivered password reset OTP."
-                )
+            # Do not delete the reset record here.
+            # Deleting it could remove an earlier valid OTP.
 
             raise HTTPException(
-                503,
-                "Telegram could not deliver your OTP. Please try again."
+                status_code=503,
+                detail=(
+                    "Telegram could not deliver your OTP. "
+                    "Please try again after the resend cooldown."
+                ),
             ) from None
+
+        logger.info(
+            "Password reset OTP sent through Telegram "
+            "for user_id=%s",
+            user_id,
+        )
 
     except HTTPException:
         raise
 
     except Exception:
-
         logger.exception(
-            "Forgot password request failed."
+            "Excel forgot-password request failed"
         )
 
         raise HTTPException(
-            503,
-            "Unable to request a password reset. Please check the server logs."
+            status_code=503,
+            detail=(
+                "Unable to request a password reset. "
+                "Please try again."
+            ),
         ) from None
 
     return generic_response
@@ -873,147 +702,101 @@ def forgot_password_reset(data: ResetPasswordRequest):
 
     phone = _clean_phone(data.phone)
 
-    verification_error = None
-    user_id = None
-
     try:
+        with AUTH_LOCK:
 
-        with get_user_db_connection() as conn:
+            user = get_telegram_user_by_phone(phone)
 
-            _ensure_password_reset_table(conn)
+            if not user:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Invalid or expired reset OTP. "
+                        "Request a new OTP."
+                    ),
+                )
 
-            row = conn.execute(
-                """
-                SELECT
-                    r.id AS reset_id,
-                    r.otp_hash,
-                    r.otp_salt,
-                    r.expires_at,
-                    r.attempts,
-                    u.id AS user_id
-                FROM mm_password_reset_otps r
-                INNER JOIN mm_users u
-                    ON u.id = r.user_id
-                WHERE u.phone = %s
-                  AND u.is_active = TRUE
-                  AND u.telegram_verified = TRUE
-                FOR UPDATE OF r, u
-                """,
-                (phone,),
-            ).fetchone()
+            user_id = user["id"]
+
+            row = get_password_reset(user_id)
 
             if not row:
-
-                verification_error = (
-                    400,
-                    "Invalid or expired reset OTP. Request a new OTP."
-                )
-
-            elif row["attempts"] >= 5:
-
-                verification_error = (
-                    429,
-                    "Too many incorrect attempts. Request a new OTP."
-                )
-
-            elif row["expires_at"] <= utc_now():
-
-                conn.execute(
-                    """
-                    DELETE FROM mm_password_reset_otps
-                    WHERE id = %s
-                    """,
-                    (row["reset_id"],),
-                )
-
-                verification_error = (
-                    400,
-                    "Reset OTP expired. Please request a new OTP."
-                )
-
-            else:
-
-                valid = secrets.compare_digest(
-                    otp_digest(
-                        data.otp,
-                        row["otp_salt"],
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Invalid or expired reset OTP. "
+                        "Request a new OTP."
                     ),
-                    row["otp_hash"],
                 )
 
-                if not valid:
+            attempts = int(row.get("attempts") or 0)
 
-                    conn.execute(
-                        """
-                        UPDATE mm_password_reset_otps
-                        SET attempts = attempts + 1
-                        WHERE id = %s
-                        """,
-                        (row["reset_id"],),
-                    )
+            if attempts >= 5:
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        "Too many incorrect attempts. "
+                        "Request a new OTP."
+                    ),
+                )
 
-                    verification_error = (
-                        400,
-                        "Invalid reset OTP."
-                    )
+            expiry = _as_utc(row.get("expires_at"))
 
-                else:
+            if not expiry or expiry <= _now():
+                delete_password_reset(user_id)
 
-                    user_id = row["user_id"]
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Reset OTP expired. "
+                        "Please request a new OTP."
+                    ),
+                )
 
-                    conn.execute(
-                        """
-                        UPDATE mm_users
-                        SET password_hash = %s
-                        WHERE id = %s
-                          AND is_active = TRUE
-                        """,
-                        (
-                            hash_password(data.new_password),
-                            user_id,
-                        ),
-                    )
+            valid = secrets.compare_digest(
+                otp_digest(
+                    data.otp,
+                    row["otp_salt"],
+                ),
+                row["otp_hash"],
+            )
 
-                    conn.execute(
-                        """
-                        DELETE FROM mm_password_reset_otps
-                        WHERE id = %s
-                        """,
-                        (row["reset_id"],),
-                    )
+            if not valid:
+                increment_reset_attempts(user_id)
+
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid reset OTP.",
+                )
+
+            new_hash = hash_password(data.new_password)
+
+            update_password(
+                user_id,
+                new_hash,
+            )
+
+            delete_password_reset(user_id)
 
     except HTTPException:
         raise
 
     except Exception:
-
-        logger.exception(
-            "Password reset failed."
-        )
+        logger.exception("Excel password reset failed")
 
         raise HTTPException(
-            503,
-            "Unable to reset password. Please try again."
+            status_code=503,
+            detail="Unable to reset password. Please try again.",
         ) from None
 
-    # Raise only AFTER the transaction commits.
-    # Otherwise the attempt counter or expired-row deletion
-    # would be rolled back.
-    if verification_error:
-
-        raise HTTPException(
-            verification_error[0],
-            verification_error[1],
-        )
-
     logger.info(
-        "Password reset completed successfully for user_id=%s",
+        "Password reset completed for user_id=%s",
         user_id,
     )
 
     return {
         "success": True,
-        "message": "Password reset successfully. Please log in."
+        "message": "Password reset successfully. Please log in.",
     }
 
 
