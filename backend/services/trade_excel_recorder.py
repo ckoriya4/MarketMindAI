@@ -1,5 +1,11 @@
 
-"""Automatic daily Excel recorder for CALL BUY / PUT BUY setup signals."""
+"""Automatic Telegram signal notifier for CALL BUY / PUT BUY.
+
+Excel recording has been completely removed.
+Actual signal data comes from the existing Kite-backed trade_setups service.
+
+SQLite is used only for recorder configuration and signal state.
+"""
 
 import json
 import math
@@ -12,8 +18,6 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font, PatternFill
 from pydantic import BaseModel, Field
 
 
@@ -25,22 +29,18 @@ IST = ZoneInfo("Asia/Kolkata")
 
 BASE = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE / "data"
-EXCEL_DIR = BASE / "excel_reports"
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
-EXCEL_DIR.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = DATA_DIR / "trade_excel_recorder.sqlite3"
 
 POLL_SECONDS = 10
 MIN_SCORE = 60.0
 SCORE_STEP = 5.0
-LTP_MOVE = 20.0
 
 router = APIRouter()
 
 _db_lock = threading.RLock()
-_excel_lock = threading.RLock()
 _warning_lock = threading.Lock()
 
 _last_warning = None
@@ -69,7 +69,7 @@ def log_warning(message):
 
         _last_warning = message
 
-    print("[TradeExcelRecorder] Recording warning:", message)
+    print("[TelegramSignalRecorder] Warning:", message)
 
 
 def clear_warning():
@@ -92,10 +92,7 @@ def clean_text(value):
 
 
 def get_leg_symbol(leg):
-    """
-    Extract the actual trading symbol from the Kite execution leg.
-    No synthetic symbol is generated.
-    """
+    """Extract the actual trading symbol supplied by Kite."""
 
     for key in (
         "symbol",
@@ -114,6 +111,7 @@ def get_leg_symbol(leg):
 
 # ============================================================
 # SQLITE DATABASE
+# Configuration and signal state only. No Excel storage.
 # ============================================================
 
 def connect_db():
@@ -125,6 +123,7 @@ def connect_db():
 def initialize_db():
     with _db_lock:
         with connect_db() as db:
+
             db.execute("""
                 CREATE TABLE IF NOT EXISTS recorder_config (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -146,7 +145,7 @@ def initialize_db():
 
 
 # ============================================================
-# SAVE COMPLETE CONFIG
+# SAVE CONFIGURATION
 # ============================================================
 
 def save_config(expiry=None, risk_budget=None):
@@ -199,7 +198,7 @@ def save_config(expiry=None, risk_budget=None):
     }
 
     print(
-        "[TradeExcelRecorder] Config saved | "
+        "[TelegramSignalRecorder] Config saved | "
         f"Expiry: {expiry} | "
         f"Risk Budget: {risk_budget}"
     )
@@ -220,6 +219,7 @@ def save_expiry_only(expiry):
 
     with _db_lock:
         with connect_db() as db:
+
             db.execute("""
                 INSERT INTO recorder_config
                     (id, expiry, risk_budget, updated_at)
@@ -233,8 +233,7 @@ def save_expiry_only(expiry):
             db.commit()
 
     print(
-        "[TradeExcelRecorder] Expiry updated without "
-        "changing Risk Budget:",
+        "[TelegramSignalRecorder] Expiry updated:",
         expiry
     )
 
@@ -247,6 +246,7 @@ def read_config():
 
     with _db_lock:
         with connect_db() as db:
+
             row = db.execute("""
                 SELECT expiry, risk_budget
                 FROM recorder_config
@@ -273,6 +273,7 @@ def read_state(key):
 
     with _db_lock:
         with connect_db() as db:
+
             row = db.execute("""
                 SELECT state_json
                 FROM recorder_state
@@ -292,6 +293,7 @@ def save_state(key, state):
 
     with _db_lock:
         with connect_db() as db:
+
             db.execute("""
                 INSERT INTO recorder_state
                     (state_key, state_json, updated_at)
@@ -309,211 +311,6 @@ def save_state(key, state):
             db.commit()
 
 
-# ============================================================
-# EXCEL WORKBOOK - EXACTLY TWO SHEETS
-# ============================================================
-
-SIGNAL_HEADERS = [
-    "Date",
-    "Time (IST)",
-    "Unique ID",
-    "Action",
-    "Score %",
-    "Base Score %",
-    "Risk Budget",
-    "Expiry",
-    "Strike",
-    "Option Type",
-    "Trading Symbol",
-    "Instrument Token",
-    "Initial LTP",
-    "OI",
-    "OI Change",
-    "OI Change %",
-    "Quote Time",
-]
-
-LTP_HEADERS = [
-    "Date",
-    "Time (IST)",
-    "Unique ID",
-    "Action",
-    "Expiry",
-    "Strike",
-    "Option Type",
-    "Event",
-    "Initial LTP",
-    "Current LTP",
-    "Change %",
-]
-
-
-def workbook_path(now):
-
-    return EXCEL_DIR / (
-        f"MarketMindAI_Signals_{now.strftime('%Y-%m-%d')}.xlsx"
-    )
-
-
-def style_header(ws):
-
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = ws.dimensions
-
-    for cell in ws[1]:
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = PatternFill("solid", fgColor="1F4E78")
-
-
-def get_workbook(now):
-
-    path = workbook_path(now)
-
-    if path.exists():
-        wb = load_workbook(path)
-    else:
-        wb = Workbook()
-
-    required_sheets = [
-        "Signal Entries",
-        "LTP Tracking",
-    ]
-
-    for sheet_name in list(wb.sheetnames):
-        if sheet_name not in required_sheets:
-            del wb[sheet_name]
-
-    if "Signal Entries" not in wb.sheetnames:
-
-        if len(wb.sheetnames) == 1 and wb.active.max_row == 1:
-            wb.active.title = "Signal Entries"
-        else:
-            wb.create_sheet("Signal Entries")
-
-    if "LTP Tracking" not in wb.sheetnames:
-        wb.create_sheet("LTP Tracking")
-
-    signal_ws = wb["Signal Entries"]
-    ltp_ws = wb["LTP Tracking"]
-
-    if signal_ws.max_row == 1 and signal_ws["A1"].value is None:
-        signal_ws.append(SIGNAL_HEADERS)
-
-    elif signal_ws["A1"].value != SIGNAL_HEADERS[0]:
-        signal_ws.insert_rows(1)
-
-        for index, header in enumerate(SIGNAL_HEADERS, start=1):
-            signal_ws.cell(row=1, column=index, value=header)
-
-    if ltp_ws.max_row == 1 and ltp_ws["A1"].value is None:
-        ltp_ws.append(LTP_HEADERS)
-
-    elif ltp_ws["A1"].value != LTP_HEADERS[0]:
-        ltp_ws.insert_rows(1)
-
-        for index, header in enumerate(LTP_HEADERS, start=1):
-            ltp_ws.cell(row=1, column=index, value=header)
-
-    style_header(signal_ws)
-    style_header(ltp_ws)
-
-    return wb, path
-
-
-def create_daily_workbook():
-
-    now = datetime.now(IST)
-
-    with _excel_lock:
-        wb, path = get_workbook(now)
-
-        try:
-            wb.save(path)
-        finally:
-            wb.close()
-
-    print(f"[TradeExcelRecorder] Excel workbook ready: {path}")
-
-    return path
-
-
-def append_excel(signal, event=None):
-
-    now = datetime.now(IST)
-
-    with _excel_lock:
-        wb, path = get_workbook(now)
-
-        try:
-
-            if event is None:
-
-                ws = wb["Signal Entries"]
-
-                ws.append([
-                    now.strftime("%Y-%m-%d"),
-                    now.strftime("%H:%M:%S"),
-                    signal["unique_id"],
-                    signal["action"],
-                    signal["score"],
-                    signal.get("base_score"),
-                    signal.get("risk_budget"),
-                    signal.get("expiry"),
-                    signal.get("strike"),
-                    signal.get("option_type"),
-                    signal.get("trading_symbol"),
-                    signal.get("instrument_token"),
-                    signal.get("initial_ltp"),
-                    signal.get("oi"),
-                    signal.get("oi_change"),
-                    signal.get("oi_change_pct"),
-                    signal.get("quote_time"),
-                ])
-
-            else:
-
-                ws = wb["LTP Tracking"]
-
-                ws.append([
-                    now.strftime("%Y-%m-%d"),
-                    now.strftime("%H:%M:%S"),
-                    signal["unique_id"],
-                    signal["action"],
-                    signal.get("expiry"),
-                    signal.get("strike"),
-                    signal.get("option_type"),
-                    event["event"],
-                    signal["initial_ltp"],
-                    event["current_ltp"],
-                    event["change_pct"],
-                ])
-
-            wb.save(path)
-
-        finally:
-            wb.close()
-
-
-def append_initial_ltp(signal):
-
-    append_excel(
-        signal,
-        {
-            "event": "INITIAL",
-            "current_ltp": signal["initial_ltp"],
-            "change_pct": 0.0,
-        }
-    )
-
-
-# ============================================================
-# SIGNAL PROCESSING
-# ============================================================
-
-def make_signal_id():
-    return str(uuid.uuid4())
-
-
 def reset_signal_state(state_key):
 
     state = {
@@ -525,14 +322,48 @@ def reset_signal_state(state_key):
         "strike": None,
         "option_type": None,
         "trading_symbol": None,
-        "seen_up": False,
-        "seen_down": False,
     }
 
     save_state(state_key, state)
 
 
+# ============================================================
+# SIGNAL ID
+# ============================================================
+
+def make_signal_id():
+    return str(uuid.uuid4())
+
+
+# ============================================================
+# DIRECT TELEGRAM NOTIFICATION
+# ============================================================
+
+def queue_telegram_notification(signal):
+
+    from .notification_service import enqueue_signal_notification
+
+    result = enqueue_signal_notification(signal)
+
+    print(
+        "[TelegramSignalRecorder] Notification enqueue completed | "
+        f"Signal ID: {signal['signal_id']} | "
+        f"Action: {signal['action']} | "
+        f"Symbol: {signal['trading_symbol']} | "
+        f"Result: {result}"
+    )
+
+    return result
+
+
+# ============================================================
+# SIGNAL PROCESSING
+# ============================================================
+
 def process_card(action, card, config, expiry, quote_time):
+
+    if action not in ("CALL BUY", "PUT BUY"):
+        return
 
     dashboard_score = card.get("score")
     base_score = card.get("base_score")
@@ -542,17 +373,16 @@ def process_card(action, card, config, expiry, quote_time):
     score = base_score
 
     print(
-        f"[TradeExcelRecorder] Checking {action} | "
+        f"[TelegramSignalRecorder] Checking {action} | "
         f"Dashboard Score: {dashboard_score} | "
         f"Base Score: {base_score} | "
-        f"Risk Budget: {risk_budget} | "
-        f"Selected Score (BASE): {score}"
+        f"Risk Budget: {risk_budget}"
     )
 
     if not number(score):
 
         print(
-            f"[TradeExcelRecorder] Skipped {action}: "
+            f"[TelegramSignalRecorder] Skipped {action}: "
             f"Invalid Base Score: {base_score!r}"
         )
 
@@ -571,17 +401,11 @@ def process_card(action, card, config, expiry, quote_time):
     if score < MIN_SCORE:
 
         print(
-            f"[TradeExcelRecorder] {action} BASE score is "
-            f"{score:.2f}%, below {MIN_SCORE}%."
+            f"[TelegramSignalRecorder] {action} Base Score "
+            f"{score:.2f}% is below {MIN_SCORE:.2f}%."
         )
 
         if state.get("active"):
-
-            print(
-                f"[TradeExcelRecorder] Resetting active "
-                f"{action} signal because Base Score is below 60%."
-            )
-
             reset_signal_state(state_key)
 
         return
@@ -592,9 +416,8 @@ def process_card(action, card, config, expiry, quote_time):
     if not legs:
 
         print(
-            f"[TradeExcelRecorder] Skipped {action}: "
-            "Execution legs are missing; score trigger will be "
-            "checked again on the next fresh polling cycle."
+            f"[TelegramSignalRecorder] Skipped {action}: "
+            "Execution legs are missing."
         )
 
         return
@@ -606,8 +429,8 @@ def process_card(action, card, config, expiry, quote_time):
     if not number(ltp) or ltp <= 0:
 
         print(
-            f"[TradeExcelRecorder] Skipped {action}: "
-            f"Invalid execution LTP: {ltp}"
+            f"[TelegramSignalRecorder] Skipped {action}: "
+            f"Invalid execution LTP: {ltp!r}"
         )
 
         return
@@ -619,9 +442,8 @@ def process_card(action, card, config, expiry, quote_time):
     if not trading_symbol:
 
         print(
-            f"[TradeExcelRecorder] WARNING: {action} execution leg "
-            "does not contain a trading symbol. "
-            f"Available leg fields: {list(leg.keys())}"
+            f"[TelegramSignalRecorder] Skipped {action}: "
+            "Actual Kite trading symbol is missing."
         )
 
         return
@@ -632,10 +454,15 @@ def process_card(action, card, config, expiry, quote_time):
         or leg.get("token")
     )
 
+    option_type = (
+        leg.get("type")
+        or leg.get("option_type")
+    )
+
     current_contract = {
         "expiry": expiry,
         "strike": leg.get("strike"),
-        "option_type": leg.get("type") or leg.get("option_type"),
+        "option_type": option_type,
         "trading_symbol": trading_symbol,
     }
 
@@ -660,192 +487,115 @@ def process_card(action, card, config, expiry, quote_time):
         and score_difference >= SCORE_STEP
     )
 
-    new_entry = (
+    new_signal = (
         not active
         or not number(previous_score)
         or score_changed
         or not same_contract
     )
 
-    difference_text = (
-        f"{score_difference:.2f}%"
-        if score_difference is not None
-        else "N/A"
-    )
-
     print(
-        f"[TradeExcelRecorder] Entry decision | {action} | "
-        f"Previous Recorded Base Score: {previous_score} | "
-        f"Current Base Score: {score:.2f} | "
-        f"Difference: {difference_text} | "
-        f"Required: >= {SCORE_STEP:.2f}% | "
-        f"Active: {active} | Same Contract: {same_contract} | "
-        f"New Entry: {new_entry}"
+        f"[TelegramSignalRecorder] Signal decision | "
+        f"Action: {action} | "
+        f"Previous Score: {previous_score} | "
+        f"Current Score: {score:.2f}% | "
+        f"Active: {active} | "
+        f"Same Contract: {same_contract} | "
+        f"New Signal: {new_signal}"
     )
 
-    if not new_entry:
+    if not new_signal:
 
         print(
-            f"[TradeExcelRecorder] No new {action} entry: "
-            f"score difference is below {SCORE_STEP:.2f} "
-            "and the contract has not changed."
-        )
-
-    # --------------------------------------------------------
-    # CREATE NEW SIGNAL
-    # --------------------------------------------------------
-
-    if new_entry:
-
-        unique_id = make_signal_id()
-
-        signal = {
-            "unique_id": unique_id,
-            "signal_id": unique_id,
-            "action": action,
-            "score": round(score, 2),
-            "base_score": round(float(base_score), 2),
-            "risk_budget": risk_budget,
-            "expiry": expiry,
-            "strike": leg.get("strike"),
-            "option_type": current_contract["option_type"],
-            "trading_symbol": trading_symbol,
-            "symbol": trading_symbol,
-            "instrument_token": instrument_token,
-            "initial_ltp": ltp,
-            "oi": leg.get("oi"),
-            "oi_change": leg.get("oi_change"),
-            "oi_change_pct": leg.get("oi_change_pct"),
-            "quote_time": quote_time,
-        }
-
-        # Sheet 1: Signal entry.
-        append_excel(signal)
-
-        # Sheet 2: Initial LTP baseline.
-        append_initial_ltp(signal)
-
-        # Queue notification only after both Excel writes succeed.
-        try:
-
-            from .notification_service import enqueue_signal_notification
-
-            enqueue_signal_notification(signal)
-
-            print(
-                "[TradeExcelRecorder] Telegram notification queued | "
-                f"Signal ID: {unique_id} | "
-                f"Symbol: {trading_symbol}"
-            )
-
-        except Exception as exc:
-
-            print(
-                "[TradeExcelRecorder] Notification enqueue warning:",
-                str(exc)
-            )
-
-        state = {
-            "active": True,
-            "last_score": round(score, 2),
-            "unique_id": unique_id,
-            "initial_ltp": ltp,
-            "expiry": expiry,
-            "strike": leg.get("strike"),
-            "option_type": current_contract["option_type"],
-            "trading_symbol": trading_symbol,
-            "seen_up": False,
-            "seen_down": False,
-        }
-
-        save_state(state_key, state)
-
-        print(
-            f"[TradeExcelRecorder] New signal: "
-            f"{action} | Base Score: {score:.2f}% | "
-            f"ID: {unique_id} | Symbol: {trading_symbol} | "
-            f"LTP: {ltp}"
+            f"[TelegramSignalRecorder] No new {action} notification. "
+            f"Score change is below {SCORE_STEP:.2f}% "
+            "and contract is unchanged."
         )
 
         return
 
     # --------------------------------------------------------
-    # MONITOR EXISTING SIGNAL
+    # BUILD SIGNAL FROM ACTUAL SETUP / KITE DATA
     # --------------------------------------------------------
 
-    initial_ltp = state.get("initial_ltp")
-
-    if not number(initial_ltp) or initial_ltp <= 0:
-
-        print(
-            f"[TradeExcelRecorder] Skipped LTP tracking for "
-            f"{action}: Invalid initial LTP."
-        )
-
-        return
-
-    change_pct = (
-        (ltp - float(initial_ltp)) / float(initial_ltp)
-    ) * 100
+    unique_id = make_signal_id()
 
     signal = {
-        "unique_id": state["unique_id"],
+        "unique_id": unique_id,
+        "signal_id": unique_id,
         "action": action,
+        "score": round(score, 2),
+        "base_score": round(float(base_score), 2),
+        "risk_budget": risk_budget,
         "expiry": expiry,
         "strike": leg.get("strike"),
-        "option_type": current_contract["option_type"],
+        "option_type": option_type,
         "trading_symbol": trading_symbol,
-        "initial_ltp": float(initial_ltp),
+        "symbol": trading_symbol,
+        "instrument_token": instrument_token,
+        "initial_ltp": ltp,
+        "ltp": ltp,
+        "oi": leg.get("oi"),
+        "oi_change": leg.get("oi_change"),
+        "oi_change_pct": leg.get("oi_change_pct"),
+        "quote_time": quote_time,
+        "market": "NIFTY",
+        "source": "kite",
     }
 
-    if change_pct >= LTP_MOVE and not state.get("seen_up"):
+    # --------------------------------------------------------
+    # QUEUE TELEGRAM DIRECTLY
+    # No Excel operation is performed.
+    # --------------------------------------------------------
 
-        append_excel(
-            signal,
-            {
-                "event": "+20%",
-                "current_ltp": ltp,
-                "change_pct": round(change_pct, 2),
-            }
-        )
+    try:
 
-        state["seen_up"] = True
+        queue_telegram_notification(signal)
+
+    except Exception as exc:
 
         print(
-            f"[TradeExcelRecorder] +20% reached: "
-            f"{action} | ID: {state['unique_id']} | "
-            f"Symbol: {trading_symbol} | "
-            f"Change: {change_pct:.2f}%"
+            "[TelegramSignalRecorder] Telegram enqueue failed. "
+            "Signal state will not be updated, so the next polling "
+            "cycle can retry. Error:",
+            str(exc)
         )
 
-    elif change_pct <= -LTP_MOVE and not state.get("seen_down"):
+        return
 
-        append_excel(
-            signal,
-            {
-                "event": "-20%",
-                "current_ltp": ltp,
-                "change_pct": round(change_pct, 2),
-            }
-        )
-
-        state["seen_down"] = True
-
-        print(
-            f"[TradeExcelRecorder] -20% reached: "
-            f"{action} | ID: {state['unique_id']} | "
-            f"Symbol: {trading_symbol} | "
-            f"Change: {change_pct:.2f}%"
-        )
+    # Save state only after notification enqueue succeeds.
+    state = {
+        "active": True,
+        "last_score": round(score, 2),
+        "unique_id": unique_id,
+        "initial_ltp": ltp,
+        "expiry": expiry,
+        "strike": leg.get("strike"),
+        "option_type": option_type,
+        "trading_symbol": trading_symbol,
+    }
 
     save_state(state_key, state)
 
+    print(
+        "[TelegramSignalRecorder] New Telegram signal queued | "
+        f"{action} | "
+        f"Base Score: {score:.2f}% | "
+        f"Signal ID: {unique_id} | "
+        f"Symbol: {trading_symbol} | "
+        f"LTP: {ltp}"
+    )
+
 
 # ============================================================
-# BACKGROUND RECORDER
+# BACKGROUND TELEGRAM SIGNAL RECORDER
 # ============================================================
 
 class TradeExcelRecorder:
+    """
+    Class name retained for compatibility with existing imports.
+    This class no longer creates or writes Excel files.
+    """
 
     def __init__(self):
 
@@ -856,15 +606,6 @@ class TradeExcelRecorder:
 
         initialize_db()
 
-        try:
-            create_daily_workbook()
-
-        except Exception as exc:
-
-            print(
-                f"[TradeExcelRecorder] Excel creation failed: {exc}"
-            )
-
         if self._thread and self._thread.is_alive():
             return
 
@@ -872,13 +613,16 @@ class TradeExcelRecorder:
 
         self._thread = threading.Thread(
             target=self._run,
-            name="TradeExcelRecorder",
+            name="TelegramSignalRecorder",
             daemon=True,
         )
 
         self._thread.start()
 
-        print("[TradeExcelRecorder] Started.")
+        print(
+            "[TelegramSignalRecorder] Started. "
+            "Excel recording is disabled."
+        )
 
     def stop(self):
 
@@ -890,13 +634,13 @@ class TradeExcelRecorder:
         if self._thread and self._thread.is_alive():
 
             print(
-                "[TradeExcelRecorder] Stop requested; "
-                "recording cycle is still finishing."
+                "[TelegramSignalRecorder] Stop requested; "
+                "current cycle is still finishing."
             )
 
         else:
 
-            print("[TradeExcelRecorder] Stopped.")
+            print("[TelegramSignalRecorder] Stopped.")
 
     def _run(self):
 
@@ -947,9 +691,9 @@ class TradeExcelRecorder:
             selected_expiry = valid_expiries[0]
 
             print(
-                "[TradeExcelRecorder] Invalid/missing expiry:",
+                "[TelegramSignalRecorder] Invalid/missing expiry:",
                 repr(requested_expiry),
-                "-> Using valid expiry:",
+                "-> Using valid Kite expiry:",
                 selected_expiry,
             )
 
@@ -964,7 +708,7 @@ class TradeExcelRecorder:
         config = read_config()
 
         print(
-            "[TradeExcelRecorder] Config loaded from SQLite | "
+            "[TelegramSignalRecorder] Config loaded | "
             f"Expiry: {config.get('expiry')} | "
             f"Risk Budget: {config.get('risk_budget')}"
         )
@@ -976,7 +720,7 @@ class TradeExcelRecorder:
         if not selected_expiry:
 
             print(
-                "[TradeExcelRecorder] Recording skipped: "
+                "[TelegramSignalRecorder] Skipped: "
                 "No valid expiry."
             )
 
@@ -990,7 +734,7 @@ class TradeExcelRecorder:
         if not isinstance(result, dict):
 
             print(
-                "[TradeExcelRecorder] Recording skipped: "
+                "[TelegramSignalRecorder] Skipped: "
                 "Trade setups returned a non-dictionary result."
             )
 
@@ -999,8 +743,8 @@ class TradeExcelRecorder:
         if result.get("status") != "fresh":
 
             print(
-                "[TradeExcelRecorder] Recording skipped: "
-                f"Setup status is {result.get('status')!r}, "
+                "[TelegramSignalRecorder] Skipped: "
+                f"Setup status is {result.get('status')!r}; "
                 "expected 'fresh'."
             )
 
@@ -1011,7 +755,7 @@ class TradeExcelRecorder:
         if not number(quote_time):
 
             print(
-                "[TradeExcelRecorder] Recording skipped: "
+                "[TelegramSignalRecorder] Skipped: "
                 f"Invalid quote_time: {quote_time!r}"
             )
 
@@ -1027,14 +771,14 @@ class TradeExcelRecorder:
         if not isinstance(cards, list):
 
             print(
-                "[TradeExcelRecorder] Recording skipped: "
+                "[TelegramSignalRecorder] Skipped: "
                 "Result cards are not a list."
             )
 
             return
 
         print(
-            f"[TradeExcelRecorder] Fresh setup received | "
+            "[TelegramSignalRecorder] Fresh Kite setup received | "
             f"Expiry: {actual_expiry} | "
             f"Cards: {len(cards)}"
         )
@@ -1054,8 +798,8 @@ class TradeExcelRecorder:
             if card is None:
 
                 print(
-                    f"[TradeExcelRecorder] {action} card "
-                    "not found in setup response."
+                    f"[TelegramSignalRecorder] {action} card "
+                    "not found."
                 )
 
                 continue
@@ -1071,6 +815,7 @@ class TradeExcelRecorder:
 
 # ============================================================
 # SINGLETON
+# Existing import name retained for compatibility.
 # ============================================================
 
 trade_excel_recorder = TradeExcelRecorder()
@@ -1099,7 +844,7 @@ def update_recorder_config(payload: RecorderConfig):
     )
 
     print(
-        "[TradeExcelRecorder] Config updated | "
+        "[TelegramSignalRecorder] Config updated | "
         f"Expiry: {result['expiry']} | "
         f"Risk Budget: {result['risk_budget']}"
     )
