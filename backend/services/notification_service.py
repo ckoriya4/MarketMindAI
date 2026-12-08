@@ -5,17 +5,12 @@ Supported notifications:
     CALL BUY
     PUT BUY
 
-Other actions are intentionally rejected.
+Notifications are sent only:
+    - For the first valid CALL BUY / PUT BUY signal per market.
+    - When the action changes from CALL BUY to PUT BUY.
+    - When the action changes from PUT BUY to CALL BUY.
 
-Features:
-    - PostgreSQL transactional outbox
-    - Google Sheets Telegram recipients
-    - PostgreSQL identity mirror for delivery foreign keys
-    - Duplicate signal prevention
-    - Per-user delivery deduplication
-    - Automatic retry
-    - Professional Telegram signal message
-    - Actual data only; no fabricated targets or stop losses
+Repeated same-action signals are suppressed using PostgreSQL state.
 """
 
 import json
@@ -39,8 +34,6 @@ ALLOWED_ACTIONS = {
     "PUT BUY",
 }
 
-# Deliberately invalid as a real password hash.
-# Google Sheets remains the authentication credential source.
 MIRROR_PASSWORD_SENTINEL = "!GOOGLE_SHEETS_AUTH_ONLY_NO_LOGIN!"
 
 
@@ -49,8 +42,6 @@ MIRROR_PASSWORD_SENTINEL = "!GOOGLE_SHEETS_AUTH_ONLY_NO_LOGIN!"
 # ---------------------------------------------------------------------
 
 def _get_value(data, *keys, default=None):
-    """Return the first available non-empty dictionary value."""
-
     if not isinstance(data, dict):
         return default
 
@@ -64,18 +55,13 @@ def _get_value(data, *keys, default=None):
 
 
 def _display(value, default="Not available"):
-    """Convert a value into safe display text."""
-
     if value is None:
         return default
 
     result = str(value).strip()
 
     if not result or result.lower() in (
-        "none",
-        "null",
-        "nan",
-        "n/a",
+        "none", "null", "nan", "n/a", "not available"
     ):
         return default
 
@@ -83,18 +69,15 @@ def _display(value, default="Not available"):
 
 
 def _format_number(value, decimals=2):
-    """Format a real numeric value without inventing missing values."""
-
-    if value is None:
-        return "Not available"
-
-    if isinstance(value, bool):
+    if value is None or isinstance(value, bool):
         return "Not available"
 
     try:
         number = float(value)
 
-        if number != number or number in (float("inf"), float("-inf")):
+        if number != number or number in (
+            float("inf"), float("-inf")
+        ):
             return "Not available"
 
         return f"{number:,.{decimals}f}"
@@ -103,9 +86,16 @@ def _format_number(value, decimals=2):
         return _display(value)
 
 
-def _normalize_action(value):
-    """Normalize action names into a consistent format."""
+def _format_percent(value):
+    formatted = _format_number(value)
 
+    if formatted == "Not available":
+        return formatted
+
+    return f"{formatted}%"
+
+
+def _normalize_action(value):
     if value is None:
         return None
 
@@ -117,8 +107,6 @@ def _normalize_action(value):
 
 
 def _signal_action(signal):
-    """Read action from supported signal payload fields."""
-
     return _normalize_action(
         _get_value(
             signal,
@@ -131,8 +119,6 @@ def _signal_action(signal):
 
 
 def _normalize_signal(signal, signal_id=None):
-    """Normalize the notification payload."""
-
     if isinstance(signal, str):
         try:
             signal = json.loads(signal)
@@ -145,10 +131,7 @@ def _normalize_signal(signal, signal_id=None):
     signal = dict(signal)
 
     unique_id = signal_id or _get_value(
-        signal,
-        "unique_id",
-        "signal_id",
-        "id",
+        signal, "unique_id", "signal_id", "id"
     )
 
     symbol = _get_value(
@@ -177,11 +160,22 @@ def _normalize_signal(signal, signal_id=None):
 
 
 def _signal_is_allowed(signal):
-    """Only CALL BUY and PUT BUY may enter the notification outbox."""
+    return _signal_action(signal) in ALLOWED_ACTIONS
 
-    action = _signal_action(signal)
 
-    return action in ALLOWED_ACTIONS
+def _get_market(signal):
+    """Return the market key used to track action changes."""
+
+    market = _get_value(
+        signal,
+        "market",
+        "index",
+        "underlying",
+        "underlying_symbol",
+        default="NIFTY",
+    )
+
+    return str(market).strip().upper()
 
 
 # ---------------------------------------------------------------------
@@ -190,7 +184,6 @@ def _signal_is_allowed(signal):
 
 def _get_execution(signal):
     execution = signal.get("execution")
-
     return execution if isinstance(execution, dict) else {}
 
 
@@ -258,8 +251,6 @@ def _get_option_ltp(signal):
 def _get_entry(signal):
     leg = _get_first_leg(signal)
 
-    # An execution-plan BUY leg's price is the actual quoted ask.
-    # It is not represented as an LTP.
     return _get_value(
         signal,
         "entry_price",
@@ -271,34 +262,53 @@ def _get_entry(signal):
 
 
 def _get_confirmation_factors(signal):
-    """Return only checks explicitly marked as passed."""
-
-    checks = signal.get("checks")
-
-    if not isinstance(checks, list):
-        return []
+    """Display only explicitly confirmed factors."""
 
     confirmed = []
+    checks = signal.get("checks")
 
-    for check in checks:
-        if not isinstance(check, dict):
-            continue
+    if isinstance(checks, list):
+        for check in checks:
+            if not isinstance(check, dict):
+                continue
 
-        if check.get("passed") is True:
-            name = _display(
-                check.get("name"),
-                default="",
-            )
+            if check.get("passed") is True:
+                name = _display(check.get("name"), default="")
 
-            if name:
-                confirmed.append(name)
+                if name and name not in confirmed:
+                    confirmed.append(name)
+
+    # Include WMA only when the payload explicitly supplies it.
+    wma = _get_value(
+        signal,
+        "wma_signal",
+        "wma_status",
+        "wma_confirmation",
+        "wma",
+    )
+
+    if isinstance(wma, dict):
+        wma = _get_value(
+            wma,
+            "signal",
+            "status",
+            "direction",
+            "trend",
+        )
+
+    if wma is not None:
+        wma_text = _display(wma, default="")
+
+        if wma_text:
+            wma_label = f"WMA: {wma_text}"
+
+            if wma_label not in confirmed:
+                confirmed.append(wma_label)
 
     return confirmed
 
 
 def _get_signal_time(signal):
-    """Return the supplied signal timestamp, if available."""
-
     value = _get_value(
         signal,
         "signal_time",
@@ -317,12 +327,12 @@ def _get_signal_time(signal):
                 float(value),
                 tz=IST,
             )
-            return timestamp.strftime("%d-%m-%Y %I:%M:%S %p IST")
-
-        text_value = str(value).strip()
+            return timestamp.strftime(
+                "%d-%m-%Y %I:%M:%S %p IST"
+            )
 
         parsed = datetime.fromisoformat(
-            text_value.replace("Z", "+00:00")
+            str(value).strip().replace("Z", "+00:00")
         )
 
         if parsed.tzinfo is None:
@@ -330,7 +340,9 @@ def _get_signal_time(signal):
         else:
             parsed = parsed.astimezone(IST)
 
-        return parsed.strftime("%d-%m-%Y %I:%M:%S %p IST")
+        return parsed.strftime(
+            "%d-%m-%Y %I:%M:%S %p IST"
+        )
 
     except (ValueError, TypeError, OverflowError, OSError):
         return _display(value)
@@ -341,8 +353,6 @@ def _get_signal_time(signal):
 # ---------------------------------------------------------------------
 
 def _signal_message(signal, signal_id=None):
-    """Build a professional CALL BUY / PUT BUY Telegram message."""
-
     signal = _normalize_signal(signal, signal_id)
 
     action = _signal_action(signal)
@@ -354,14 +364,7 @@ def _signal_message(signal, signal_id=None):
 
     execution = _get_execution(signal)
 
-    market = _get_value(
-        signal,
-        "market",
-        "index",
-        "underlying",
-        "underlying_symbol",
-        default="NIFTY",
-    )
+    market = _get_market(signal)
 
     symbol = _get_value(
         signal,
@@ -370,6 +373,13 @@ def _signal_message(signal, signal_id=None):
         "option_symbol",
         "symbol",
     )
+
+    if not symbol:
+        symbol = _get_value(
+            _get_first_leg(signal),
+            "symbol",
+            default="Not available",
+        )
 
     expiry = _get_value(
         signal,
@@ -400,16 +410,8 @@ def _signal_message(signal, signal_id=None):
         "stop_loss_price",
     )
 
-    score = _get_value(
-        signal,
-        "score",
-        "final_score",
-    )
-
-    base_score = _get_value(
-        signal,
-        "base_score",
-    )
+    score = _get_value(signal, "score", "final_score")
+    base_score = _get_value(signal, "base_score")
 
     risk_fit = _get_value(
         signal,
@@ -433,11 +435,8 @@ def _signal_message(signal, signal_id=None):
     else:
         time_label = "Signal Time"
 
-    signal_id = _display(
-        signal.get("unique_id"),
-    )
+    signal_id = _display(signal.get("unique_id"))
 
-    # Confirmation factors: only passed checks are displayed.
     confirmations = _get_confirmation_factors(signal)
 
     if confirmations:
@@ -447,15 +446,6 @@ def _signal_message(signal, signal_id=None):
         )
     else:
         confirmation_text = "  No confirmed factors supplied"
-
-    # Use actual option contract symbol where available.
-    if not symbol:
-        leg = _get_first_leg(signal)
-        symbol = _get_value(
-            leg,
-            "symbol",
-            default="Not available",
-        )
 
     fields = [
         "━━━━━━━━━━━━━━━━━━━━",
@@ -473,27 +463,99 @@ def _signal_message(signal, signal_id=None):
         "💰 PRICE DETAILS",
         f"• Option LTP: {_format_number(option_ltp)}",
         f"• Entry Price: {_format_number(entry)}",
-        f"• Target: {_format_number(target)}",
-        f"• Stop Loss: {_format_number(stop_loss)}",
+    ]
+
+    # Hide Target when no actual target value exists.
+    if _display(target) != "Not available":
+        fields.append(
+            f"• Target: {_format_number(target)}"
+        )
+
+    # Hide Stop Loss when no actual stop-loss value exists.
+    if _display(stop_loss) != "Not available":
+        fields.append(
+            f"• Stop Loss: {_format_number(stop_loss)}"
+        )
+
+    fields.extend([
         "",
         "📊 SETUP SCORE",
-        f"• Final Score: {_format_number(score)}%",
-        f"• Base Score: {_format_number(base_score)}%",
-        f"• Risk Fit: {_format_number(risk_fit)}%",
+        f"• Final Score: {_format_percent(score)}",
+        f"• Base Score: {_format_percent(base_score)}",
+        f"• Risk Fit: {_format_percent(risk_fit)}",
         f"• Lot Size: {_display(lot_size)}",
         "",
         "✅ CONFIRMATION FACTORS",
         confirmation_text,
         "",
-        "🕒 " + time_label + ": " + signal_time,
+        f"🕒 {time_label}: {signal_time}",
         f"🆔 Signal ID: {signal_id}",
         "",
         "⚠️ Educational signal only.",
         "Review market conditions and risk before trading.",
         "━━━━━━━━━━━━━━━━━━━━",
-    ]
+    ])
 
     return "\n".join(fields)
+
+
+# ---------------------------------------------------------------------
+# SIGNAL ACTION CHANGE TRACKER
+# ---------------------------------------------------------------------
+
+def _ensure_signal_state_table(conn):
+    """Create persistent per-market action state table if required."""
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mm_notification_signal_state (
+            market TEXT PRIMARY KEY,
+            last_action TEXT NOT NULL,
+            last_signal_id TEXT,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """
+    )
+
+
+def _action_changed(conn, market, action, signal_id):
+    """Return True only for the first action or a CALL/PUT transition.
+
+    Repeated CALL BUY -> CALL BUY and PUT BUY -> PUT BUY
+    are suppressed.
+
+    PostgreSQL UPSERT makes the state transition atomic.
+    """
+
+    result = conn.execute(
+        """
+        INSERT INTO mm_notification_signal_state (
+            market,
+            last_action,
+            last_signal_id,
+            updated_at
+        )
+        VALUES (%s, %s, %s, NOW())
+
+        ON CONFLICT (market)
+        DO UPDATE SET
+            last_action = EXCLUDED.last_action,
+            last_signal_id = EXCLUDED.last_signal_id,
+            updated_at = NOW()
+
+        WHERE mm_notification_signal_state.last_action
+              IS DISTINCT FROM EXCLUDED.last_action
+
+        RETURNING last_action
+        """,
+        (
+            market,
+            action,
+            str(signal_id),
+        ),
+    ).fetchone()
+
+    return result is not None
 
 
 # ---------------------------------------------------------------------
@@ -501,10 +563,7 @@ def _signal_message(signal, signal_id=None):
 # ---------------------------------------------------------------------
 
 def enqueue_signal_notification(signal: dict):
-    """Queue only valid CALL BUY / PUT BUY signals.
-
-    The database unique constraint on signal_id prevents duplicate events.
-    """
+    """Queue only first or changed CALL BUY / PUT BUY signals."""
 
     if not isinstance(signal, dict):
         raise ValueError(
@@ -529,13 +588,52 @@ def enqueue_signal_notification(signal: dict):
             "Cannot enqueue notification: signal unique_id is missing."
         )
 
-    # Validate that the message can be built before inserting it.
+    # Validate message before writing to database.
     _signal_message(signal, signal_id)
 
+    market = _get_market(signal)
+
     with get_db_connection() as conn:
-        result = conn.execute(
+
+        _ensure_signal_state_table(conn)
+
+        # Prevent an already queued signal ID from changing state.
+        existing = conn.execute(
             """
-            INSERT INTO mm_signal_outbox(
+            SELECT signal_id
+            FROM mm_signal_outbox
+            WHERE signal_id = %s
+            """,
+            (str(signal_id),),
+        ).fetchone()
+
+        if existing:
+            log.info(
+                "Duplicate signal ID ignored. SignalID=%s",
+                signal_id,
+            )
+            return False
+
+        # First signal or actual CALL/PUT transition only.
+        changed = _action_changed(
+            conn,
+            market,
+            action,
+            signal_id,
+        )
+
+        if not changed:
+            log.info(
+                "Same action suppressed. Market=%s Action=%s SignalID=%s",
+                market,
+                action,
+                signal_id,
+            )
+            return False
+
+        conn.execute(
+            """
+            INSERT INTO mm_signal_outbox (
                 signal_id,
                 payload,
                 status,
@@ -548,28 +646,21 @@ def enqueue_signal_notification(signal: dict):
                 NOW()
             )
             ON CONFLICT (signal_id) DO NOTHING
-            RETURNING signal_id
             """,
             (
                 str(signal_id),
                 json.dumps(signal, default=str),
             ),
-        ).fetchone()
-
-    if result:
-        log.info(
-            "Signal notification queued. SignalID=%s Action=%s",
-            signal_id,
-            action,
         )
-        return True
 
     log.info(
-        "Duplicate signal ignored. SignalID=%s",
+        "Action transition queued. Market=%s Action=%s SignalID=%s",
+        market,
+        action,
         signal_id,
     )
 
-    return False
+    return True
 
 
 # ---------------------------------------------------------------------
@@ -577,13 +668,6 @@ def enqueue_signal_notification(signal: dict):
 # ---------------------------------------------------------------------
 
 def _sync_google_sheet_users_to_pg(users):
-    """Maintain the PostgreSQL identity mirror for delivery foreign keys.
-
-    Google Sheets remains the authentication source.
-
-    Existing PostgreSQL user IDs are preserved by matching phone numbers.
-    """
-
     mapped = []
 
     if not users:
@@ -603,7 +687,7 @@ def _sync_google_sheet_users_to_pg(users):
 
             row = conn.execute(
                 """
-                INSERT INTO mm_users(
+                INSERT INTO mm_users (
                     full_name,
                     email,
                     phone,
@@ -643,7 +727,6 @@ def _sync_google_sheet_users_to_pg(users):
 
             item = dict(user)
             item["_pg_user_id"] = int(row["id"])
-
             mapped.append(item)
 
     return mapped
@@ -654,9 +737,8 @@ def _sync_google_sheet_users_to_pg(users):
 # ---------------------------------------------------------------------
 
 def _deliver_one():
-    """Deliver one outbox event to eligible Telegram recipients."""
+    """Deliver one queued signal to Telegram recipients."""
 
-    # Claim one event.
     with get_db_connection() as conn:
 
         event = conn.execute(
@@ -675,8 +757,8 @@ def _deliver_one():
                 AND created_at < NOW() - INTERVAL '5 minutes'
             )
             ORDER BY created_at
-            FOR UPDATE SKIP LOCKED
             LIMIT 1
+            FOR UPDATE SKIP LOCKED
             """
         ).fetchone()
 
@@ -696,12 +778,8 @@ def _deliver_one():
             (signal_id,),
         )
 
-    signal = _normalize_signal(
-        payload,
-        signal_id,
-    )
+    signal = _normalize_signal(payload, signal_id)
 
-    # Safety check: old pending outbox records must not send SELL/HOLD.
     if not _signal_is_allowed(signal):
 
         log.warning(
@@ -724,24 +802,18 @@ def _deliver_one():
 
         return True
 
-    body = _signal_message(
-        signal,
-        signal_id,
-    )
+    body = _signal_message(signal, signal_id)
 
-    # Get Telegram users from Google Sheets.
     users = get_all_telegram_users()
-
     recipients = _sync_google_sheet_users_to_pg(users)
 
-    # Create one delivery row per recipient.
     with get_db_connection() as conn:
 
         for user in recipients:
 
             conn.execute(
                 """
-                INSERT INTO mm_notification_deliveries(
+                INSERT INTO mm_notification_deliveries (
                     signal_id,
                     user_id,
                     channel,
@@ -768,7 +840,6 @@ def _deliver_one():
                 ),
             )
 
-    # Fetch pending deliveries.
     with get_db_connection() as conn:
 
         deliveries = conn.execute(
@@ -787,7 +858,6 @@ def _deliver_one():
             (signal_id,),
         ).fetchall()
 
-    # Deliver Telegram messages.
     for item in deliveries:
 
         try:
@@ -797,7 +867,6 @@ def _deliver_one():
             )
 
             with get_db_connection() as conn:
-
                 conn.execute(
                     """
                     UPDATE mm_notification_deliveries
@@ -824,7 +893,6 @@ def _deliver_one():
             )
 
             with get_db_connection() as conn:
-
                 conn.execute(
                     """
                     UPDATE mm_notification_deliveries
@@ -840,7 +908,6 @@ def _deliver_one():
                     ),
                 )
 
-    # Check whether any delivery still needs retry.
     with get_db_connection() as conn:
 
         remaining = conn.execute(
@@ -890,7 +957,6 @@ def _deliver_one():
 # ---------------------------------------------------------------------
 
 class NotificationWorker:
-    """Background worker for PostgreSQL Telegram notification outbox."""
 
     def __init__(self):
         self._stop = threading.Event()
@@ -911,9 +977,7 @@ class NotificationWorker:
 
         self._thread.start()
 
-        log.info(
-            "Telegram notification worker started."
-        )
+        log.info("Telegram notification worker started.")
 
     def stop(self):
 
@@ -922,9 +986,7 @@ class NotificationWorker:
         if self._thread:
             self._thread.join(timeout=10)
 
-        log.info(
-            "Telegram notification worker stopped."
-        )
+        log.info("Telegram notification worker stopped.")
 
     def _run(self):
 
@@ -934,20 +996,12 @@ class NotificationWorker:
                 worked = _deliver_one()
 
             except Exception:
-
                 log.exception(
                     "Telegram notification worker cycle failed"
                 )
-
                 worked = False
 
-            self._stop.wait(
-                3 if worked else 8
-            )
+            self._stop.wait(3 if worked else 8)
 
-
-# ---------------------------------------------------------------------
-# SINGLE WORKER INSTANCE
-# ---------------------------------------------------------------------
 
 notification_worker = NotificationWorker()
