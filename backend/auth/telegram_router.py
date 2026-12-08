@@ -7,6 +7,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Header, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 from ..services.user_excel_store import (
     get_pending_by_token,
@@ -25,12 +26,12 @@ router = APIRouter(
 
 
 def _send_message(chat_id: int, message: str) -> None:
-    """Send a Telegram message without exposing internal errors."""
+    """Send a Telegram message."""
     send_telegram_message(chat_id, message)
 
 
 def _utc_datetime(value):
-    """Normalize Excel datetime values to timezone-aware UTC."""
+    """Convert stored datetime values to timezone-aware UTC."""
     if value is None:
         return None
 
@@ -62,7 +63,8 @@ async def telegram_webhook(
     # --------------------------------------------------
 
     expected_secret = os.getenv(
-        "TELEGRAM_WEBHOOK_SECRET", ""
+        "TELEGRAM_WEBHOOK_SECRET",
+        "",
     ).strip()
 
     if (
@@ -99,11 +101,23 @@ async def telegram_webhook(
 
     text = (message.get("text") or "").strip()
 
-    # Ignore non-message updates and other commands.
-    if not text.startswith("/start"):
+    if not text:
         return {"ok": True}
 
-    # Only allow private Telegram chats.
+    # --------------------------------------------------
+    # 3. ACCEPT ONLY /start COMMAND
+    # --------------------------------------------------
+
+    parts = text.split(maxsplit=1)
+    command = parts[0].split("@", maxsplit=1)[0].lower()
+
+    if command != "/start":
+        return {"ok": True}
+
+    # --------------------------------------------------
+    # 4. ONLY PRIVATE TELEGRAM CHATS
+    # --------------------------------------------------
+
     if chat.get("type") != "private":
         return {"ok": True}
 
@@ -118,18 +132,19 @@ async def telegram_webhook(
         return {"ok": True}
 
     # --------------------------------------------------
-    # 3. HANDLE /START WITHOUT REGISTRATION TOKEN
+    # 5. HANDLE /start WITHOUT REGISTRATION TOKEN
     # --------------------------------------------------
 
-    parts = text.split(maxsplit=1)
-
     if len(parts) != 2:
-        _send_message(
+        await run_in_threadpool(
+            _send_message,
             chat_id,
-            "Welcome to MarketMind AI.\n\n"
-            "To verify your account, please start registration "
-            "from the MarketMind AI website and open your "
-            "personal Telegram registration link.",
+            (
+                "Welcome to MarketMind AI.\n\n"
+                "To verify your account, please start registration "
+                "from the MarketMind AI website and open your "
+                "personal Telegram registration link."
+            ),
         )
 
         return {"ok": True}
@@ -137,16 +152,19 @@ async def telegram_webhook(
     raw_token = parts[1].strip()
 
     if not raw_token or len(raw_token) > 64:
-        _send_message(
+        await run_in_threadpool(
+            _send_message,
             chat_id,
-            "Invalid registration link.\n\n"
-            "Please register again from the MarketMind AI website.",
+            (
+                "Invalid registration link.\n\n"
+                "Please register again from the MarketMind AI website."
+            ),
         )
 
         return {"ok": True}
 
     # --------------------------------------------------
-    # 4. HASH REGISTRATION TOKEN
+    # 6. HASH REGISTRATION TOKEN
     # --------------------------------------------------
 
     token_hash = hashlib.sha256(
@@ -154,23 +172,29 @@ async def telegram_webhook(
     ).hexdigest()
 
     # --------------------------------------------------
-    # 5. FIND PENDING REGISTRATION IN EXCEL
+    # 7. FIND PENDING REGISTRATION IN GOOGLE SHEETS
     # --------------------------------------------------
 
     try:
-        pending = get_pending_by_token(token_hash)
+        pending = await run_in_threadpool(
+            get_pending_by_token,
+            token_hash,
+        )
 
         if not pending:
-            _send_message(
+            await run_in_threadpool(
+                _send_message,
                 chat_id,
-                "This registration link is invalid or expired.\n\n"
-                "Please register again on the MarketMind AI website.",
+                (
+                    "This registration link is invalid or expired.\n\n"
+                    "Please register again on the MarketMind AI website."
+                ),
             )
 
             return {"ok": True}
 
         # --------------------------------------------------
-        # 6. PREVENT TELEGRAM ACCOUNT REASSIGNMENT
+        # 8. PREVENT TELEGRAM ACCOUNT REASSIGNMENT
         # --------------------------------------------------
 
         existing_chat = pending.get("telegram_chat_id")
@@ -179,20 +203,46 @@ async def telegram_webhook(
             existing_chat
             and str(existing_chat) != str(chat_id)
         ):
-            _send_message(
+            await run_in_threadpool(
+                _send_message,
                 chat_id,
-                "This registration link has already been connected "
-                "to another Telegram account.\n\n"
-                "Please use your original Telegram account.",
+                (
+                    "This registration link has already been connected "
+                    "to another Telegram account.\n\n"
+                    "Please use your original Telegram account."
+                ),
             )
 
             return {"ok": True}
 
         # --------------------------------------------------
-        # 7. CHECK OTP RESEND COOLDOWN
+        # 9. CHECK REGISTRATION TOKEN EXPIRY
         # --------------------------------------------------
 
+        token_expires_at = _utc_datetime(
+            pending.get("token_expires_at")
+        )
+
         now = datetime.now(timezone.utc)
+
+        if (
+            token_expires_at
+            and now >= token_expires_at
+        ):
+            await run_in_threadpool(
+                _send_message,
+                chat_id,
+                (
+                    "This registration link has expired.\n\n"
+                    "Please register again on the website."
+                ),
+            )
+
+            return {"ok": True}
+
+        # --------------------------------------------------
+        # 10. CHECK OTP RESEND COOLDOWN
+        # --------------------------------------------------
 
         last_sent = _utc_datetime(
             pending.get("otp_last_sent_at")
@@ -202,35 +252,44 @@ async def telegram_webhook(
             elapsed = now - last_sent
 
             if elapsed < timedelta(seconds=60):
-                _send_message(
+                await run_in_threadpool(
+                    _send_message,
                     chat_id,
-                    "Your OTP was recently sent.\n\n"
-                    "Please check your previous Telegram message "
-                    "and wait 60 seconds before requesting another OTP.",
+                    (
+                        "Your OTP was recently sent.\n\n"
+                        "Please check your previous Telegram message "
+                        "and wait 60 seconds before requesting another OTP."
+                    ),
                 )
 
                 return {"ok": True}
 
         # --------------------------------------------------
-        # 8. CHECK MAXIMUM OTP SEND COUNT
+        # 11. CHECK MAXIMUM OTP SEND COUNT
         # --------------------------------------------------
 
-        send_count = int(
-            pending.get("otp_send_count") or 0
-        )
+        try:
+            send_count = int(
+                pending.get("otp_send_count") or 0
+            )
+        except (TypeError, ValueError):
+            send_count = 0
 
         if send_count >= 5:
-            _send_message(
+            await run_in_threadpool(
+                _send_message,
                 chat_id,
-                "The maximum OTP resend limit has been reached.\n\n"
-                "Please start a new registration on the "
-                "MarketMind AI website.",
+                (
+                    "The maximum OTP resend limit has been reached.\n\n"
+                    "Please start a new registration on the "
+                    "MarketMind AI website."
+                ),
             )
 
             return {"ok": True}
 
         # --------------------------------------------------
-        # 9. GENERATE OTP
+        # 12. GENERATE OTP
         # --------------------------------------------------
 
         otp = make_otp()
@@ -244,10 +303,11 @@ async def telegram_webhook(
         otp_expires_at = now + timedelta(minutes=10)
 
         # --------------------------------------------------
-        # 10. SAVE TELEGRAM DETAILS IN EXCEL
+        # 13. SAVE TELEGRAM DETAILS IN GOOGLE SHEETS
         # --------------------------------------------------
 
-        saved = update_pending_telegram(
+        saved = await run_in_threadpool(
+            update_pending_telegram,
             token_hash=token_hash,
             chat_id=chat_id,
             otp_hash=otp_hash,
@@ -256,26 +316,32 @@ async def telegram_webhook(
         )
 
         if not saved:
-            _send_message(
+            await run_in_threadpool(
+                _send_message,
                 chat_id,
-                "We could not connect your Telegram account "
-                "to this registration.\n\n"
-                "Please register again on the website.",
+                (
+                    "We could not connect your Telegram account "
+                    "to this registration.\n\n"
+                    "Please register again on the website."
+                ),
             )
 
             return {"ok": True}
 
         # --------------------------------------------------
-        # 11. SEND OTP THROUGH TELEGRAM
+        # 14. SEND OTP THROUGH TELEGRAM
         # --------------------------------------------------
 
-        _send_message(
+        await run_in_threadpool(
+            _send_message,
             chat_id,
-            "MarketMind AI - Registration OTP\n\n"
-            f"Your verification code is: {otp}\n\n"
-            "This code expires in 10 minutes.\n"
-            "You have a limited number of verification attempts.\n\n"
-            "Do not share this code with anyone.",
+            (
+                "MarketMind AI - Registration OTP\n\n"
+                f"Your verification code is: {otp}\n\n"
+                "This code expires in 10 minutes.\n"
+                "You have a limited number of verification attempts.\n\n"
+                "Do not share this code with anyone."
+            ),
         )
 
         logger.info(
@@ -288,10 +354,13 @@ async def telegram_webhook(
         )
 
         try:
-            _send_message(
+            await run_in_threadpool(
+                _send_message,
                 chat_id,
-                "We could not process your OTP request right now.\n\n"
-                "Please try again after a minute.",
+                (
+                    "We could not process your OTP request right now.\n\n"
+                    "Please try again after a minute."
+                ),
             )
 
         except Exception:
