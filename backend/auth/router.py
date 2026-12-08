@@ -4,6 +4,7 @@
 import hashlib
 import logging
 import os
+import re
 import secrets
 
 from datetime import datetime, timedelta, timezone
@@ -53,9 +54,6 @@ router = APIRouter(
     tags=["Authentication"],
 )
 
-# Protects critical operations within one Python process.
-# Use one backend worker/instance while relying on this lock
-# for Google Sheets authentication operations.
 AUTH_LOCK = RLock()
 
 
@@ -64,21 +62,12 @@ AUTH_LOCK = RLock()
 # =====================================================
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str = Field(
-        min_length=1,
-        max_length=128,
-    )
-    new_password: str = Field(
-        min_length=8,
-        max_length=128,
-    )
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class ForgotPasswordRequest(BaseModel):
-    phone: str = Field(
-        min_length=8,
-        max_length=20,
-    )
+    phone: str = Field(min_length=8, max_length=20)
 
     @field_validator("phone")
     @classmethod
@@ -87,17 +76,9 @@ class ForgotPasswordRequest(BaseModel):
 
 
 class ResetPasswordRequest(BaseModel):
-    phone: str = Field(
-        min_length=8,
-        max_length=20,
-    )
-    otp: str = Field(
-        pattern=r"^\d{6}$",
-    )
-    new_password: str = Field(
-        min_length=8,
-        max_length=128,
-    )
+    phone: str = Field(min_length=8, max_length=20)
+    otp: str = Field(pattern=r"^\d{6}$")
+    new_password: str = Field(min_length=8, max_length=128)
 
     @field_validator("phone")
     @classmethod
@@ -110,12 +91,13 @@ class ResetPasswordRequest(BaseModel):
 # =====================================================
 
 def _clean_phone(phone: str) -> str:
-    return (
-        str(phone)
-        .strip()
-        .replace(" ", "")
-        .replace("-", "")
-    )
+    """
+    Keep only digits.
+
+    +91 90234-95522 -> 919023495522
+    919023495522    -> 919023495522
+    """
+    return re.sub(r"\D", "", str(phone or ""))
 
 
 def _token_hash(token: str) -> str:
@@ -125,6 +107,7 @@ def _token_hash(token: str) -> str:
 
 
 def _now():
+    # Keep timezone-aware UTC for expiry comparisons.
     return datetime.now(timezone.utc)
 
 
@@ -203,7 +186,6 @@ def current_user(
 
     try:
         user_id = decode_access_token(token)
-
     except Exception:
         raise HTTPException(
             status_code=401,
@@ -212,12 +194,8 @@ def current_user(
 
     try:
         user = get_user_by_id(user_id)
-
     except Exception:
-        logger.exception(
-            "Google Sheets user lookup failed."
-        )
-
+        logger.exception("Google Sheets user lookup failed.")
         raise HTTPException(
             status_code=503,
             detail="Unable to verify user session.",
@@ -248,10 +226,13 @@ def register(data: RegisterRequest):
             detail="Name and phone number are required.",
         )
 
-    # Generate a secure one-time registration token.
-    raw_token = secrets.token_urlsafe(32)
+    if len(phone) < 8 or len(phone) > 15:
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a valid phone number.",
+        )
 
-    # Validate bot configuration before creating registration.
+    raw_token = secrets.token_urlsafe(32)
     telegram_link = _bot_link(raw_token)
 
     try:
@@ -263,13 +244,10 @@ def register(data: RegisterRequest):
                 phone=phone,
                 password_hash=password_hash,
                 token_hash=_token_hash(raw_token),
-                token_expires_at=(
-                    _now() + timedelta(minutes=15)
-                ),
+                token_expires_at=_now() + timedelta(minutes=15),
             )
 
     except ValueError as exc:
-
         if str(exc) == "PHONE_ALREADY_REGISTERED":
             raise HTTPException(
                 status_code=409,
@@ -285,20 +263,14 @@ def register(data: RegisterRequest):
                 ),
             ) from None
 
-        logger.exception(
-            "Registration validation failed."
-        )
-
+        logger.exception("Registration validation failed.")
         raise HTTPException(
             status_code=400,
             detail="Unable to create registration.",
         ) from None
 
     except Exception:
-        logger.exception(
-            "Google Sheets registration creation failed."
-        )
-
+        logger.exception("Google Sheets registration creation failed.")
         raise HTTPException(
             status_code=503,
             detail=(
@@ -359,9 +331,7 @@ def verify_registration(data: VerifyRegistrationRequest):
                     ),
                 )
 
-            attempts = int(
-                row.get("otp_attempts") or 0
-            )
+            attempts = int(row.get("otp_attempts") or 0)
 
             if attempts >= 5:
                 raise HTTPException(
@@ -372,9 +342,7 @@ def verify_registration(data: VerifyRegistrationRequest):
                     ),
                 )
 
-            expiry = _as_utc(
-                row.get("otp_expires_at")
-            )
+            expiry = _as_utc(row.get("otp_expires_at"))
 
             if not expiry or expiry <= _now():
                 raise HTTPException(
@@ -397,7 +365,6 @@ def verify_registration(data: VerifyRegistrationRequest):
 
             if not valid:
                 increment_registration_attempts(phone)
-
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid Telegram OTP.",
@@ -418,17 +385,13 @@ def verify_registration(data: VerifyRegistrationRequest):
         raise
 
     except ValueError as exc:
-
         if str(exc) == "PHONE_ALREADY_REGISTERED":
             raise HTTPException(
                 status_code=409,
                 detail="This phone number is already registered.",
             ) from None
 
-        logger.exception(
-            "Registration completion failed."
-        )
-
+        logger.exception("Registration completion failed.")
         raise HTTPException(
             status_code=503,
             detail="Could not complete registration.",
@@ -438,7 +401,6 @@ def verify_registration(data: VerifyRegistrationRequest):
         logger.exception(
             "Google Sheets registration verification failed."
         )
-
         raise HTTPException(
             status_code=503,
             detail="Could not complete registration.",
@@ -460,14 +422,17 @@ def login(data: LoginRequest):
 
     phone = _clean_phone(data.identifier)
 
+    if len(phone) < 8 or len(phone) > 15:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid phone number or password.",
+        )
+
     try:
         user = get_user_by_phone(phone)
 
     except Exception:
-        logger.exception(
-            "Google Sheets login lookup failed."
-        )
-
+        logger.exception("Google Sheets login lookup failed.")
         raise HTTPException(
             status_code=503,
             detail="Login service temporarily unavailable.",
@@ -481,7 +446,6 @@ def login(data: LoginRequest):
                 data.password,
                 user.get("password_hash", ""),
             )
-
         except Exception:
             logger.exception(
                 "Password verification failed for user_id=%s",
@@ -499,11 +463,8 @@ def login(data: LoginRequest):
                 phone,
                 "FAILED",
             )
-
         except Exception:
-            logger.exception(
-                "Failed to record unsuccessful login."
-            )
+            logger.exception("Failed to record unsuccessful login.")
 
         raise HTTPException(
             status_code=401,
@@ -517,11 +478,8 @@ def login(data: LoginRequest):
                 phone,
                 "BLOCKED - NOT VERIFIED",
             )
-
         except Exception:
-            logger.exception(
-                "Failed to record blocked login."
-            )
+            logger.exception("Failed to record blocked login.")
 
         raise HTTPException(
             status_code=403,
@@ -540,10 +498,7 @@ def login(data: LoginRequest):
             )
 
     except Exception:
-        logger.exception(
-            "Failed to record successful login."
-        )
-
+        logger.exception("Failed to record successful login.")
         raise HTTPException(
             status_code=503,
             detail=(
@@ -565,9 +520,7 @@ def login(data: LoginRequest):
 
 @router.get("/me")
 def me(user=Depends(current_user)):
-    return {
-        "user": user,
-    }
+    return {"user": user}
 
 
 # =====================================================
@@ -596,7 +549,6 @@ def change_password(
                     data.current_password,
                     account["password_hash"],
                 )
-
             except Exception:
                 password_valid = False
 
@@ -615,33 +567,19 @@ def change_password(
                     ),
                 )
 
-            new_hash = hash_password(
-                data.new_password
-            )
+            new_hash = hash_password(data.new_password)
 
-            update_password(
-                user["id"],
-                new_hash,
-            )
-
-            delete_password_reset(
-                user["id"]
-            )
+            update_password(user["id"], new_hash)
+            delete_password_reset(user["id"])
 
     except HTTPException:
         raise
 
     except Exception:
-        logger.exception(
-            "Google Sheets password change failed."
-        )
-
+        logger.exception("Google Sheets password change failed.")
         raise HTTPException(
             status_code=503,
-            detail=(
-                "Unable to change password. "
-                "Please try again."
-            ),
+            detail="Unable to change password. Please try again.",
         ) from None
 
     return {
@@ -655,9 +593,7 @@ def change_password(
 # =====================================================
 
 @router.post("/forgot-password/request")
-def forgot_password_request(
-    data: ForgotPasswordRequest,
-):
+def forgot_password_request(data: ForgotPasswordRequest):
 
     phone = _clean_phone(data.phone)
     generic_response = _generic_reset_response()
@@ -665,19 +601,13 @@ def forgot_password_request(
     try:
         account = get_telegram_user_by_phone(phone)
 
-        # Do not reveal whether a phone number is registered.
-        if (
-            not account
-            or not account.get("telegram_chat_id")
-        ):
+        if not account or not account.get("telegram_chat_id"):
             return generic_response
 
         user_id = account["id"]
 
         try:
-            chat_id = int(
-                account["telegram_chat_id"]
-            )
+            chat_id = int(account["telegram_chat_id"])
         except (TypeError, ValueError):
             return generic_response
 
@@ -687,14 +617,8 @@ def forgot_password_request(
             now = _now()
 
             if existing:
-
-                last_sent = _as_utc(
-                    existing.get("last_sent_at")
-                )
-
-                expiry = _as_utc(
-                    existing.get("expires_at")
-                )
+                last_sent = _as_utc(existing.get("last_sent_at"))
+                expiry = _as_utc(existing.get("expires_at"))
 
                 if (
                     last_sent
@@ -705,19 +629,13 @@ def forgot_password_request(
                 if (
                     expiry
                     and expiry > now
-                    and int(
-                        existing.get("send_count") or 0
-                    ) >= 5
+                    and int(existing.get("send_count") or 0) >= 5
                 ):
                     return generic_response
 
             otp = make_otp()
             salt = secrets.token_hex(16)
-
-            digest = otp_digest(
-                otp,
-                salt,
-            )
+            digest = otp_digest(otp, salt)
 
             save_password_reset(
                 user_id=user_id,
@@ -726,7 +644,6 @@ def forgot_password_request(
                 expires_at=now + timedelta(minutes=10),
             )
 
-        # Send outside the lock.
         try:
             send_telegram_message(
                 chat_id,
@@ -745,7 +662,6 @@ def forgot_password_request(
                 "for user_id=%s",
                 user_id,
             )
-
             raise HTTPException(
                 status_code=503,
                 detail=(
@@ -755,8 +671,7 @@ def forgot_password_request(
             ) from None
 
         logger.info(
-            "Password reset OTP sent through Telegram "
-            "for user_id=%s",
+            "Password reset OTP sent through Telegram for user_id=%s",
             user_id,
         )
 
@@ -764,16 +679,10 @@ def forgot_password_request(
         raise
 
     except Exception:
-        logger.exception(
-            "Google Sheets forgot-password request failed."
-        )
-
+        logger.exception("Google Sheets forgot-password request failed.")
         raise HTTPException(
             status_code=503,
-            detail=(
-                "Unable to request a password reset. "
-                "Please try again."
-            ),
+            detail="Unable to request a password reset. Please try again.",
         ) from None
 
     return generic_response
@@ -784,9 +693,7 @@ def forgot_password_request(
 # =====================================================
 
 @router.post("/forgot-password/reset")
-def forgot_password_reset(
-    data: ResetPasswordRequest,
-):
+def forgot_password_reset(data: ResetPasswordRequest):
 
     phone = _clean_phone(data.phone)
 
@@ -805,7 +712,6 @@ def forgot_password_reset(
                 )
 
             user_id = user["id"]
-
             row = get_password_reset(user_id)
 
             if not row:
@@ -817,9 +723,7 @@ def forgot_password_reset(
                     ),
                 )
 
-            attempts = int(
-                row.get("attempts") or 0
-            )
+            attempts = int(row.get("attempts") or 0)
 
             if attempts >= 5:
                 raise HTTPException(
@@ -830,13 +734,10 @@ def forgot_password_reset(
                     ),
                 )
 
-            expiry = _as_utc(
-                row.get("expires_at")
-            )
+            expiry = _as_utc(row.get("expires_at"))
 
             if not expiry or expiry <= _now():
                 delete_password_reset(user_id)
-
                 raise HTTPException(
                     status_code=400,
                     detail=(
@@ -846,46 +747,30 @@ def forgot_password_reset(
                 )
 
             valid = secrets.compare_digest(
-                otp_digest(
-                    data.otp,
-                    row["otp_salt"],
-                ),
+                otp_digest(data.otp, row["otp_salt"]),
                 row["otp_hash"],
             )
 
             if not valid:
                 increment_reset_attempts(user_id)
-
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid reset OTP.",
                 )
 
-            new_hash = hash_password(
-                data.new_password
-            )
+            new_hash = hash_password(data.new_password)
 
-            update_password(
-                user_id,
-                new_hash,
-            )
-
+            update_password(user_id, new_hash)
             delete_password_reset(user_id)
 
     except HTTPException:
         raise
 
     except Exception:
-        logger.exception(
-            "Google Sheets password reset failed."
-        )
-
+        logger.exception("Google Sheets password reset failed.")
         raise HTTPException(
             status_code=503,
-            detail=(
-                "Unable to reset password. "
-                "Please try again."
-            ),
+            detail="Unable to reset password. Please try again.",
         ) from None
 
     logger.info(
@@ -895,9 +780,7 @@ def forgot_password_reset(
 
     return {
         "success": True,
-        "message": (
-            "Password reset successfully. Please log in."
-        ),
+        "message": "Password reset successfully. Please log in.",
     }
 
 
@@ -907,6 +790,4 @@ def forgot_password_reset(
 
 @router.post("/logout")
 def logout(user=Depends(current_user)):
-    return {
-        "message": "Logged out.",
-    }
+    return {"message": "Logged out."}
