@@ -1,5 +1,15 @@
 
-"""Four descriptive option setup scores. Missing factors are never fabricated."""
+"""Four descriptive option setup scores. Missing factors are never fabricated.
+
+Dashboard display:
+    CALL BUY
+    PUT BUY
+
+All four action calculations are preserved internally:
+    CALL BUY, PUT BUY, CALL SELL, PUT SELL
+
+Only CALL BUY and PUT BUY are returned in the public "cards" field.
+"""
 
 import math
 import time
@@ -20,6 +30,9 @@ lock = Lock()
 cache = {}
 
 ACTIONS = ("CALL BUY", "PUT BUY", "CALL SELL", "PUT SELL")
+
+# Only these actions are displayed by the Dashboard.
+DISPLAY_ACTIONS = ("CALL BUY", "PUT BUY")
 
 WEIGHTS = {
     "Trend / EMA50": 10.91,
@@ -64,10 +77,15 @@ def score_card(action, checks, market_ready, execution, budget=None):
     known = round(
         sum(c["weight"] for c in checks if c["passed"] is not None), 2
     )
+
     earned = round(
         sum(c["weight"] for c in checks if c["passed"] is True), 2
     )
-    excluded = [c["name"] for c in checks if c["passed"] is None]
+
+    excluded = [
+        c["name"] for c in checks
+        if c["passed"] is None
+    ]
 
     base_raw = earned / known * 100 if known > 0 else None
     base = round(base_raw, 2) if base_raw is not None else None
@@ -91,17 +109,22 @@ def score_card(action, checks, market_ready, execution, budget=None):
 
     if not market_ready:
         reasons.append("Stale/incomplete essential market inputs")
+
     if known <= 0:
         reasons.append("No available checks")
+
     if not execution.get("valid"):
         reasons.append("Executable quote / protective hedge unavailable")
+
     if not valid_loss:
         reasons.append("Estimated maximum loss unavailable")
+
     if not has_budget:
         reasons.append("Set your maximum loss budget")
     elif valid_loss and loss > budget:
         reasons.append(
-            "Estimated maximum loss exceeds your limit; minimum one-lot trade is blocked"
+            "Estimated maximum loss exceeds your limit; "
+            "minimum one-lot trade is blocked"
         )
 
     if fit is not None and fit < 0.70:
@@ -141,7 +164,8 @@ def score_card(action, checks, market_ready, execution, budget=None):
         "status": status,
         "color": (
             "green" if ready
-            else "yellow" if not hard_block and score is not None and score >= 65
+            else "yellow"
+            if not hard_block and score is not None and score >= 65
             else "red"
         ),
         "blockers": reasons,
@@ -152,16 +176,21 @@ def score_card(action, checks, market_ready, execution, budget=None):
 
 def oi_context(data, now):
     """Rebuild the continuous direct-sum OI series used by the OI graph."""
+
     if data.get("weights") != [1, 1, 1]:
         raise ValueError(
             "Direct-sum OI data required; install direct-sum recorder update"
         )
+
     if not data.get("points"):
         raise ValueError("OI history empty")
 
     minutes = {}
     segment = None
-    offset_a = offset_b = last_a = last_b = base_a = base_b = 0
+
+    offset_a = offset_b = 0
+    last_a = last_b = 0
+    base_a = base_b = 0
 
     for point in sorted(data["points"], key=lambda p: p["time"]):
         if point["segment"] != segment:
@@ -174,6 +203,7 @@ def oi_context(data, now):
         last_b = offset_b + point["call_change"] - base_b
 
         minute = int(point["time"] // 60 * 60)
+
         minutes[minute] = {
             "time": minute,
             "segment": segment,
@@ -197,7 +227,10 @@ def oi_context(data, now):
         ):
             sign = 0
 
-        current = (point["a"] > point["b"]) - (point["a"] < point["b"])
+        current = (
+            (point["a"] > point["b"])
+            - (point["a"] < point["b"])
+        )
 
         if current and sign and current != sign:
             cross = current
@@ -208,7 +241,10 @@ def oi_context(data, now):
 
         previous = point
 
-    dominance = (last_a > last_b) - (last_a < last_b)
+    dominance = (
+        (last_a > last_b)
+        - (last_a < last_b)
+    )
 
     if previous is None or previous["segment"] != segment:
         cross = 0
@@ -234,10 +270,14 @@ def oi_context(data, now):
 def execution_plan(action, atm, step, contracts, quotes):
     option_type = "CE" if action.startswith("CALL") else "PE"
     is_sell = action.endswith("SELL")
+
     strike_direction = 1 if option_type == "CE" else -1
 
     strikes = (
-        [atm + strike_direction * step, atm + strike_direction * 2 * step]
+        [
+            atm + strike_direction * step,
+            atm + strike_direction * 2 * step,
+        ]
         if is_sell
         else [atm]
     )
@@ -260,6 +300,7 @@ def execution_plan(action, atm, step, contracts, quotes):
             }
 
         side = "SELL" if is_sell and index == 0 else "BUY"
+
         quote_key = "NFO:" + contract["tradingsymbol"]
         quote = quotes.get(quote_key, {})
         depth = quote.get("depth", {})
@@ -267,12 +308,17 @@ def execution_plan(action, atm, step, contracts, quotes):
         bid = (depth.get("buy") or [{}])[0].get("price")
         ask = (depth.get("sell") or [{}])[0].get("price")
 
-        # Actual Kite last traded price. Do not substitute bid/ask price.
+        # Actual Kite last traded price. Never substitute bid/ask.
         ltp = quote.get("last_price")
+
         if not numeric(ltp) or ltp <= 0:
             ltp = None
 
-        book_ok = numeric(bid) and numeric(ask) and 0 < bid <= ask
+        book_ok = (
+            numeric(bid)
+            and numeric(ask)
+            and 0 < bid <= ask
+        )
 
         if not book_ok:
             valid = False
@@ -280,19 +326,36 @@ def execution_plan(action, atm, step, contracts, quotes):
             spreads.append(None)
         else:
             price = bid if side == "SELL" else ask
-            net_credit += price if side == "SELL" else -price
+
+            net_credit += (
+                price if side == "SELL" else -price
+            )
+
             midpoint = (ask + bid) / 2
-            spreads.append((ask - bid) / midpoint * 100 if midpoint > 0 else None)
+
+            spreads.append(
+                (ask - bid) / midpoint * 100
+                if midpoint > 0
+                else None
+            )
 
         current_lot = contract.get("lot_size")
+
         if (
             not numeric(current_lot)
             or current_lot <= 0
-            or (lot_size is not None and lot_size != current_lot)
+            or (
+                lot_size is not None
+                and lot_size != current_lot
+            )
         ):
             valid = False
 
-        lot_size = current_lot if lot_size is None else lot_size
+        lot_size = (
+            current_lot
+            if lot_size is None
+            else lot_size
+        )
 
         legs.append({
             "side": side,
@@ -300,8 +363,6 @@ def execution_plan(action, atm, step, contracts, quotes):
             "strike": strike,
             "symbol": contract["tradingsymbol"],
             "price": price,
-
-            # Added fields: actual Kite quote data.
             "ltp": ltp,
             "instrument_token": contract.get("instrument_token"),
         })
@@ -317,8 +378,9 @@ def execution_plan(action, atm, step, contracts, quotes):
         else None
     )
 
-    all_spreads_available = bool(spreads) and all(
-        value is not None for value in spreads
+    all_spreads_available = (
+        bool(spreads)
+        and all(value is not None for value in spreads)
     )
 
     return {
@@ -327,16 +389,25 @@ def execution_plan(action, atm, step, contracts, quotes):
         "lot_size": lot_size,
         "max_loss": max_loss,
         "max_loss_basis": (
-            "One lot, full premium at risk for buys; defined-width hedge loss "
-            "for sells. Excludes charges/slippage."
+            "One lot, full premium at risk for buys; defined-width hedge "
+            "loss for sells. Excludes charges/slippage."
         ),
-        "premium_credit": round(net_credit, 2) if is_sell and valid else None,
-        "spread_pct": max(spreads) if all_spreads_available else None,
+        "premium_credit": (
+            round(net_credit, 2)
+            if is_sell and valid
+            else None
+        ),
+        "spread_pct": (
+            max(spreads)
+            if all_spreads_available
+            else None
+        ),
     }
 
 
 def add_option_chain_oi(execution, rows):
     """Attach matching strike's CE/PE OI values to each execution leg."""
+
     for leg in execution.get("legs", []):
         matching_row = next(
             (
@@ -353,7 +424,10 @@ def add_option_chain_oi(execution, rows):
             leg["oi_change_pct"] = None
             continue
 
-        prefix = "call" if leg["type"] == "CE" else "put"
+        prefix = (
+            "call" if leg["type"] == "CE"
+            else "put"
+        )
 
         leg["oi"] = matching_row.get(f"{prefix}_oi")
         leg["oi_change"] = matching_row.get(f"{prefix}_oi_chg")
@@ -376,7 +450,11 @@ def setups(
             now = datetime.now(shared.IST)
             epoch = now.timestamp()
 
-            chain = get_dynamic_option_chain("NIFTY", expiry, 3)
+            chain = get_dynamic_option_chain(
+                "NIFTY",
+                expiry,
+                3,
+            )
 
             chart = get_chart_data(
                 symbol="NIFTY_FUT",
@@ -403,7 +481,8 @@ def setups(
             if len(candles) < 55:
                 raise HTTPException(
                     503,
-                    "Insufficient completed 15-minute candles for EMA50 and setup indicators.",
+                    "Insufficient completed 15-minute candles for EMA50 "
+                    "and setup indicators.",
                 )
 
             computed = enrich(
@@ -419,7 +498,10 @@ def setups(
             last = candles[-1]
             prior = candles[-6:-1]
 
-            chart_age = epoch - (last["time"] + CANDLE_SECONDS)
+            chart_age = epoch - (
+                last["time"] + CANDLE_SECONDS
+            )
+
             spot_quote_time = chain.get("spot_quote_at")
 
             market_ready = (
@@ -427,8 +509,10 @@ def setups(
                 and numeric(spot_quote_time)
                 and -5 <= epoch - spot_quote_time <= 90
                 and 0 <= chart_age <= CANDLE_SECONDS
-                and datetime.fromtimestamp(last["time"], shared.IST).date()
-                == now.date()
+                and datetime.fromtimestamp(
+                    last["time"],
+                    shared.IST,
+                ).date() == now.date()
             )
 
             oi = None
@@ -451,22 +535,32 @@ def setups(
                     or not numeric(oi_quote_time)
                     or not -5 <= epoch - oi_quote_time <= 30
                 ):
-                    raise ValueError("Direct-sum OI snapshots are stale")
+                    raise ValueError(
+                        "Direct-sum OI snapshots are stale"
+                    )
 
                 oi = oi_context(oi_data, epoch)
 
             except Exception:
                 oi_error = (
-                    "Continuous direct-sum OI history unavailable, stale, "
-                    "or incompatible"
+                    "Continuous direct-sum OI history unavailable, "
+                    "stale, or incompatible"
                 )
 
             atm = chain["atm_strike"]
             rows = chain["strikes"]
-            ladder = sorted({float(row["strike"]) for row in rows})
+
+            ladder = sorted({
+                float(row["strike"])
+                for row in rows
+            })
+
             gaps = [
                 right - left
-                for left, right in zip(ladder, ladder[1:])
+                for left, right in zip(
+                    ladder,
+                    ladder[1:],
+                )
                 if right > left
             ]
 
@@ -479,15 +573,23 @@ def setups(
             step = min(gaps)
 
             kite = shared.kite_client()
+
             selected_expiry = datetime.strptime(
-                chain["selected_expiry"], "%d-%b-%Y"
+                chain["selected_expiry"],
+                "%d-%b-%Y",
             ).date()
 
             with shared.lock:
-                listed = shared.instruments(kite, now.date())
+                listed = shared.instruments(
+                    kite,
+                    now.date(),
+                )
 
             contracts = {
-                (float(row["strike"]), row["instrument_type"]): row
+                (
+                    float(row["strike"]),
+                    row["instrument_type"],
+                ): row
                 for row in listed
                 if (
                     row.get("name") == "NIFTY"
@@ -511,16 +613,27 @@ def setups(
                 if key in contracts
             ]
 
-            raw_quotes = kite.quote(quote_symbols) if quote_symbols else {}
+            raw_quotes = (
+                kite.quote(quote_symbols)
+                if quote_symbols
+                else {}
+            )
 
             if len(raw_quotes) != len(wanted):
                 market_ready = False
 
             for quote in raw_quotes.values():
                 try:
-                    quote_time = shared.provider_time(quote.get("timestamp"))
-                    if not numeric(quote_time) or not -5 <= epoch - quote_time <= 90:
+                    quote_time = shared.provider_time(
+                        quote.get("timestamp")
+                    )
+
+                    if (
+                        not numeric(quote_time)
+                        or not -5 <= epoch - quote_time <= 90
+                    ):
                         market_ready = False
+
                 except Exception:
                     market_ready = False
 
@@ -539,14 +652,18 @@ def setups(
                     for candle in daily["candles"]
                     if (
                         datetime.fromtimestamp(
-                            candle["time"], shared.IST
+                            candle["time"],
+                            shared.IST,
                         ).date() < now.date()
                         and numeric(candle.get("close"))
                         and candle["close"] > 0
                     )
                 ]
 
-                if daily.get("source") == "kite" and len(daily_closes) >= 21:
+                if (
+                    daily.get("source") == "kite"
+                    and len(daily_closes) >= 21
+                ):
                     returns = [
                         math.log(right / left)
                         for left, right in zip(
@@ -554,9 +671,14 @@ def setups(
                             daily_closes[-20:],
                         )
                     ]
+
                     mean_return = sum(returns) / len(returns)
+
                     historical_volatility = math.sqrt(
-                        sum((value - mean_return) ** 2 for value in returns)
+                        sum(
+                            (value - mean_return) ** 2
+                            for value in returns
+                        )
                         / (len(returns) - 1)
                         * 252
                     )
@@ -565,6 +687,7 @@ def setups(
                 pass
 
             price = last["close"]
+
             ema50 = indicators.get("ema50")
             ma8 = indicators.get("ma8")
             wma8 = indicators.get("wma8")
@@ -576,7 +699,8 @@ def setups(
             pvt_signal_line = indicators.get("pvt_signal_line")
             pcr = chain.get("pcr")
 
-            cards = []
+            # Preserve calculations for all four actions.
+            all_cards = []
 
             for action in ACTIONS:
                 bullish = action in ("CALL BUY", "PUT SELL")
@@ -590,16 +714,21 @@ def setups(
                     raw_quotes,
                 )
 
-                # Add actual option-chain OI to each matching strike.
-                # This does not change the scoring calculations.
-                add_option_chain_oi(execution, rows)
+                # Actual option-chain OI attached to matching execution legs.
+                add_option_chain_oi(
+                    execution,
+                    rows,
+                )
 
                 suitable, model_detail = suitability(
                     action,
                     execution,
                     contracts,
                     raw_quotes,
-                    chain.get("spot", chain.get("spot_price", 0)),
+                    chain.get(
+                        "spot",
+                        chain.get("spot_price", 0),
+                    ),
                     selected_expiry,
                     now,
                     historical_volatility,
@@ -611,9 +740,13 @@ def setups(
 
                 if len(prior) == 5:
                     breakout_pass = (
-                        price > max(candle["high"] for candle in prior)
+                        price > max(
+                            candle["high"] for candle in prior
+                        )
                         if bullish
-                        else price < min(candle["low"] for candle in prior)
+                        else price < min(
+                            candle["low"] for candle in prior
+                        )
                     )
                 else:
                     breakout_pass = None
@@ -629,7 +762,9 @@ def setups(
                 ) if numeric(wma8) and numeric(ma8) else None
 
                 rsi_pass = (
-                    52 < rsi < 68 if bullish else 32 < rsi < 48
+                    52 < rsi < 68
+                    if bullish
+                    else 32 < rsi < 48
                 ) if numeric(rsi) else None
 
                 macd_pass = (
@@ -656,53 +791,115 @@ def setups(
                     )
 
                 pcr_pass = (
-                    pcr > 1.15 if bullish else pcr < 0.85
+                    pcr > 1.15
+                    if bullish
+                    else pcr < 0.85
                 ) if numeric(pcr) else None
 
                 mfi_pass = (
-                    50 < mfi < 70 if bullish else 30 < mfi < 50
+                    50 < mfi < 70
+                    if bullish
+                    else 30 < mfi < 50
                 ) if numeric(mfi) else None
 
                 pvt_pass = (
                     pvt > pvt_signal_line
                     if bullish
                     else pvt < pvt_signal_line
-                ) if numeric(pvt) and numeric(pvt_signal_line) else None
+                ) if (
+                    numeric(pvt)
+                    and numeric(pvt_signal_line)
+                ) else None
 
                 checks = [
-                    rule("Trend / EMA50", ema50_pass,
-                         "Completed 15-minute NIFTY futures close vs EMA50"),
-                    rule("Price structure breakout", breakout_pass,
-                         "Close beyond the previous five completed 15-minute bars"),
-                    rule("Session VWAP", vwap_pass,
-                         "NIFTY futures session VWAP from actual traded volume"),
-                    rule("WMA8 + MA8 fast alignment", fast_alignment,
-                         "Bullish: WMA8 > MA8 and price > WMA8; bearish: WMA8 < MA8 and price < WMA8"),
-                    rule("RSI14", rsi_pass,
-                         "Bullish range 52–68; bearish range 32–48"),
-                    rule("MACD histogram", macd_pass,
-                         "Bullish above zero; bearish below zero (MACD 12/26/9)"),
-                    rule("Direct-sum OI crossover", oi_cross_pass,
-                         oi_error or "Confirmed same-basket direct-sum crossover within five minutes"),
-                    rule("Direct-sum OI dominance", oi_dominance_pass,
-                         oi_error or "Put OI change > Call OI change × 1.3 for bullish; reverse for bearish"),
-                    rule("PCR", pcr_pass,
-                         "Selected expiry and ±3 strike range; bullish >1.15, bearish <0.85"),
-                    rule("IV / Greeks / expiry suitability (model)", suitable,
-                         model_detail),
-                    rule("Executable bid/ask", execution.get("valid"),
-                         "BUY at ask / SELL at bid; SELL setups require a protective hedge"),
-                    rule("Bid/ask spread <=1%",
-                         execution.get("spread_pct") <= 1
-                         if numeric(execution.get("spread_pct")) else None,
-                         "Maximum quoted leg spread must be 1% or less"),
-                    rule("MFI14", mfi_pass,
-                         "Actual-volume MFI14; bullish range 50–70, bearish range 30–50"),
-                    rule("PVT vs EMA9 signal", pvt_pass,
-                         "PVT above EMA9 for bullish direction; below EMA9 for bearish direction"),
+                    rule(
+                        "Trend / EMA50",
+                        ema50_pass,
+                        "Completed 15-minute NIFTY futures close vs EMA50",
+                    ),
+                    rule(
+                        "Price structure breakout",
+                        breakout_pass,
+                        "Close beyond the previous five completed 15-minute bars",
+                    ),
+                    rule(
+                        "Session VWAP",
+                        vwap_pass,
+                        "NIFTY futures session VWAP from actual traded volume",
+                    ),
+                    rule(
+                        "WMA8 + MA8 fast alignment",
+                        fast_alignment,
+                        "Bullish: WMA8 > MA8 and price > WMA8; "
+                        "bearish: WMA8 < MA8 and price < WMA8",
+                    ),
+                    rule(
+                        "RSI14",
+                        rsi_pass,
+                        "Bullish range 52–68; bearish range 32–48",
+                    ),
+                    rule(
+                        "MACD histogram",
+                        macd_pass,
+                        "Bullish above zero; bearish below zero (MACD 12/26/9)",
+                    ),
+                    rule(
+                        "Direct-sum OI crossover",
+                        oi_cross_pass,
+                        oi_error or (
+                            "Confirmed same-basket direct-sum crossover "
+                            "within five minutes"
+                        ),
+                    ),
+                    rule(
+                        "Direct-sum OI dominance",
+                        oi_dominance_pass,
+                        oi_error or (
+                            "Put OI change > Call OI change × 1.3 for bullish; "
+                            "reverse for bearish"
+                        ),
+                    ),
+                    rule(
+                        "PCR",
+                        pcr_pass,
+                        "Selected expiry and ±3 strike range; "
+                        "bullish >1.15, bearish <0.85",
+                    ),
+                    rule(
+                        "IV / Greeks / expiry suitability (model)",
+                        suitable,
+                        model_detail,
+                    ),
+                    rule(
+                        "Executable bid/ask",
+                        execution.get("valid"),
+                        "BUY at ask / SELL at bid; SELL setups require "
+                        "a protective hedge",
+                    ),
+                    rule(
+                        "Bid/ask spread <=1%",
+                        (
+                            execution.get("spread_pct") <= 1
+                            if numeric(execution.get("spread_pct"))
+                            else None
+                        ),
+                        "Maximum quoted leg spread must be 1% or less",
+                    ),
+                    rule(
+                        "MFI14",
+                        mfi_pass,
+                        "Actual-volume MFI14; bullish range 50–70, "
+                        "bearish range 30–50",
+                    ),
+                    rule(
+                        "PVT vs EMA9 signal",
+                        pvt_pass,
+                        "PVT above EMA9 for bullish direction; "
+                        "below EMA9 for bearish direction",
+                    ),
                 ]
 
-                cards.append(
+                all_cards.append(
                     score_card(
                         action,
                         checks,
@@ -712,6 +909,14 @@ def setups(
                     )
                 )
 
+            # Dashboard receives only CALL BUY and PUT BUY.
+            # CALL SELL and PUT SELL calculations remain preserved above.
+            display_cards = [
+                card
+                for card in all_cards
+                if card.get("action") in DISPLAY_ACTIONS
+            ]
+
             result = {
                 "source": "kite",
                 "status": "fresh" if market_ready else "stale",
@@ -719,10 +924,13 @@ def setups(
                 "quote_time": chain.get("spot_quote_at"),
                 "fetched_at": int(epoch),
                 "indicator_instrument": chart.get(
-                    "instrument", "NIFTY futures"
+                    "instrument",
+                    "NIFTY futures",
                 ),
-                "cards": cards,
+                "cards": display_cards,
                 "note": (
+                    "Dashboard displays CALL BUY and PUT BUY only. "
+                    "All four action calculations are preserved internally. "
                     "Weights are normalized to 100 while preserving the "
                     "relative proportions of the requested 110 raw points. "
                     "Base score = matched available points / available points "
@@ -735,11 +943,16 @@ def setups(
                 ),
             }
 
-            cache[cache_key] = (time.monotonic(), result)
+            cache[cache_key] = (
+                time.monotonic(),
+                result,
+            )
+
             return result
 
         except HTTPException:
             raise
+
         except Exception:
             raise HTTPException(
                 503,
