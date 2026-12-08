@@ -1,56 +1,115 @@
 
-"""Automatic Telegram signal notifier for CALL BUY / PUT BUY.
+"""MarketMind AI WMA direction monitor.
 
-Excel recording has been completely removed.
-Actual signal data comes from the existing Kite-backed trade_setups service.
+The legacy TradeExcelRecorder name is retained for import compatibility.
+No Excel files are created or modified.
 
-SQLite is used only for recorder configuration and signal state.
+Signal source:
+    Actual Kite NIFTY_FUT candles
+    Completed 15-minute candles only
+
+Rules:
+    WMA8 - MA8 >= 5  -> CALL BUY
+    WMA8 - MA8 <= -5 -> PUT BUY
+    Otherwise         -> HOLD
+
+The PostgreSQL state in notification_service.py controls baseline
+and direction-change notifications.
 """
 
-import json
+import logging
 import math
-import sqlite3
 import threading
+import time
 import uuid
 
-from datetime import datetime
-from pathlib import Path
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter
+
+from .chart_service import get_chart_data
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
+log = logging.getLogger("marketmind.wma_recorder")
 
 IST = ZoneInfo("Asia/Kolkata")
 
-BASE = Path(__file__).resolve().parent.parent
-DATA_DIR = BASE / "data"
-
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-
-DB_PATH = DATA_DIR / "trade_excel_recorder.sqlite3"
+SYMBOL = "NIFTY_FUT"
+TIMEFRAME = "15m"
+CANDLE_SECONDS = 15 * 60
 
 POLL_SECONDS = 10
-MIN_SCORE = 60.0
-SCORE_STEP = 5.0
-
-router = APIRouter()
-
-_db_lock = threading.RLock()
-_warning_lock = threading.Lock()
-
-_last_warning = None
 
 
-# ============================================================
-# COMMON HELPERS
-# ============================================================
+# ---------------------------------------------------------------------
+# CONFIG COMPATIBILITY
+# ---------------------------------------------------------------------
 
-def number(value):
+class RecorderConfig:
+    """Compatibility configuration; expiry/risk budget are not used."""
+
+    def __init__(self, enabled=True, poll_seconds=POLL_SECONDS):
+        self.enabled = bool(enabled)
+        self.poll_seconds = max(5, int(poll_seconds))
+
+
+_config_lock = threading.RLock()
+_config = RecorderConfig()
+
+
+def initialize_db():
+    """Compatibility function retained for existing startup imports.
+
+    This WMA monitor does not need a SQLite database.
+    Direction state is stored in PostgreSQL by notification_service.
+    """
+    return True
+
+
+def read_config():
+    with _config_lock:
+        return {
+            "enabled": _config.enabled,
+            "poll_seconds": _config.poll_seconds,
+            "instrument": SYMBOL,
+            "timeframe": TIMEFRAME,
+            "mode": "WMA_DIRECTION_ONLY",
+            "excel_enabled": False,
+        }
+
+
+def save_config(data):
+    global _config
+
+    if not isinstance(data, dict):
+        raise ValueError("Configuration must be a dictionary.")
+
+    with _config_lock:
+        enabled = data.get("enabled", _config.enabled)
+        poll_seconds = data.get(
+            "poll_seconds",
+            _config.poll_seconds,
+        )
+
+        _config = RecorderConfig(
+            enabled=enabled,
+            poll_seconds=poll_seconds,
+        )
+
+        return read_config()
+
+
+def save_expiry_only(expiry):
+    """Legacy compatibility; expiry is not used by WMA monitoring."""
+    return read_config()
+
+
+# ---------------------------------------------------------------------
+# WMA CALCULATION
+# ---------------------------------------------------------------------
+
+def _numeric(value):
     return (
         isinstance(value, (int, float))
         and not isinstance(value, bool)
@@ -58,554 +117,147 @@ def number(value):
     )
 
 
-def log_warning(message):
-    global _last_warning
+def _completed_candles(candles):
+    now_epoch = datetime.now(IST).timestamp()
+    completed = []
 
-    message = str(message)
+    if not isinstance(candles, list):
+        return completed
 
-    with _warning_lock:
-        if message == _last_warning:
-            return
+    for candle in candles:
+        if not isinstance(candle, dict):
+            continue
 
-        _last_warning = message
+        candle_time = candle.get("time")
+        close = candle.get("close")
 
-    print("[TelegramSignalRecorder] Warning:", message)
+        if not _numeric(candle_time) or not _numeric(close):
+            continue
 
+        if float(candle_time) + CANDLE_SECONDS <= now_epoch:
+            completed.append(candle)
 
-def clear_warning():
-    global _last_warning
-
-    with _warning_lock:
-        _last_warning = None
-
-
-def clean_text(value):
-    if value is None:
-        return None
-
-    value = str(value).strip()
-
-    if not value or value.lower() in ("none", "null", "nan"):
-        return None
-
-    return value
+    completed.sort(key=lambda item: float(item["time"]))
+    return completed
 
 
-def get_leg_symbol(leg):
-    """Extract the actual trading symbol supplied by Kite."""
+def _calculate_ma8_wma8(candles):
+    """Calculate SMA8 and linearly weighted WMA8 from completed closes."""
 
-    for key in (
-        "symbol",
-        "trading_symbol",
-        "tradingsymbol",
-        "tradingSymbol",
-        "instrument_symbol",
-    ):
-        value = clean_text(leg.get(key))
+    if len(candles) < 8:
+        return None, None
 
-        if value:
-            return value
+    closes = [float(candle["close"]) for candle in candles[-8:]]
 
-    return None
+    if not all(math.isfinite(value) for value in closes):
+        return None, None
 
+    ma8 = sum(closes) / 8.0
 
-# ============================================================
-# SQLITE DATABASE
-# Configuration and signal state only. No Excel storage.
-# ============================================================
+    # Oldest close has weight 1; newest close has weight 8.
+    weights = range(1, 9)
+    weighted_sum = sum(
+        close * weight
+        for close, weight in zip(closes, weights)
+    )
+    wma8 = weighted_sum / sum(weights)
 
-def connect_db():
-    connection = sqlite3.connect(DB_PATH, timeout=30)
-    connection.row_factory = sqlite3.Row
-    return connection
+    return ma8, wma8
 
 
-def initialize_db():
-    with _db_lock:
-        with connect_db() as db:
+def _classify_gap(gap):
+    if not _numeric(gap):
+        return "WAITING"
 
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS recorder_config (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    expiry TEXT,
-                    risk_budget REAL,
-                    updated_at TEXT
-                )
-            """)
+    if abs(float(gap)) < 0.000001:
+        return "EQUAL"
 
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS recorder_state (
-                    state_key TEXT PRIMARY KEY,
-                    state_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-            """)
+    if gap >= 5:
+        return "CALL BUY"
 
-            db.commit()
+    if gap <= -5:
+        return "PUT BUY"
+
+    return "HOLD"
 
 
-# ============================================================
-# SAVE CONFIGURATION
-# ============================================================
+# ---------------------------------------------------------------------
+# KITE DATA
+# ---------------------------------------------------------------------
 
-def save_config(expiry=None, risk_budget=None):
-
-    if risk_budget is not None:
-        if not number(risk_budget) or risk_budget <= 0:
-            raise HTTPException(
-                status_code=422,
-                detail="Risk budget must be greater than zero."
-            )
-
-    if expiry is not None:
-        expiry = str(expiry).strip() or None
-
-    now = datetime.now(IST).isoformat()
-
-    with _db_lock:
-        with connect_db() as db:
-
-            existing = db.execute("""
-                SELECT expiry, risk_budget
-                FROM recorder_config
-                WHERE id = 1
-            """).fetchone()
-
-            if existing:
-                if expiry is None:
-                    expiry = existing["expiry"]
-
-                if risk_budget is None:
-                    risk_budget = existing["risk_budget"]
-
-            db.execute("""
-                INSERT INTO recorder_config
-                    (id, expiry, risk_budget, updated_at)
-                VALUES (1, ?, ?, ?)
-
-                ON CONFLICT(id) DO UPDATE SET
-                    expiry = excluded.expiry,
-                    risk_budget = excluded.risk_budget,
-                    updated_at = excluded.updated_at
-            """, (expiry, risk_budget, now))
-
-            db.commit()
+def get_wma_snapshot():
+    """Read actual Kite futures candles and calculate the current WMA state."""
 
     result = {
-        "saved": True,
-        "expiry": expiry,
-        "risk_budget": risk_budget,
-    }
-
-    print(
-        "[TelegramSignalRecorder] Config saved | "
-        f"Expiry: {expiry} | "
-        f"Risk Budget: {risk_budget}"
-    )
-
-    return result
-
-
-# ============================================================
-# UPDATE EXPIRY ONLY
-# ============================================================
-
-def save_expiry_only(expiry):
-
-    if expiry is not None:
-        expiry = str(expiry).strip() or None
-
-    now = datetime.now(IST).isoformat()
-
-    with _db_lock:
-        with connect_db() as db:
-
-            db.execute("""
-                INSERT INTO recorder_config
-                    (id, expiry, risk_budget, updated_at)
-                VALUES (1, ?, NULL, ?)
-
-                ON CONFLICT(id) DO UPDATE SET
-                    expiry = excluded.expiry,
-                    updated_at = excluded.updated_at
-            """, (expiry, now))
-
-            db.commit()
-
-    print(
-        "[TelegramSignalRecorder] Expiry updated:",
-        expiry
-    )
-
-
-# ============================================================
-# READ CONFIG
-# ============================================================
-
-def read_config():
-
-    with _db_lock:
-        with connect_db() as db:
-
-            row = db.execute("""
-                SELECT expiry, risk_budget
-                FROM recorder_config
-                WHERE id = 1
-            """).fetchone()
-
-    if not row:
-        return {
-            "expiry": None,
-            "risk_budget": None,
-        }
-
-    return {
-        "expiry": row["expiry"],
-        "risk_budget": row["risk_budget"],
-    }
-
-
-# ============================================================
-# SIGNAL STATE
-# ============================================================
-
-def read_state(key):
-
-    with _db_lock:
-        with connect_db() as db:
-
-            row = db.execute("""
-                SELECT state_json
-                FROM recorder_state
-                WHERE state_key = ?
-            """, (key,)).fetchone()
-
-    if not row:
-        return {}
-
-    try:
-        return json.loads(row["state_json"])
-    except Exception:
-        return {}
-
-
-def save_state(key, state):
-
-    with _db_lock:
-        with connect_db() as db:
-
-            db.execute("""
-                INSERT INTO recorder_state
-                    (state_key, state_json, updated_at)
-                VALUES (?, ?, ?)
-
-                ON CONFLICT(state_key) DO UPDATE SET
-                    state_json = excluded.state_json,
-                    updated_at = excluded.updated_at
-            """, (
-                key,
-                json.dumps(state, ensure_ascii=False),
-                datetime.now(IST).isoformat(),
-            ))
-
-            db.commit()
-
-
-def reset_signal_state(state_key):
-
-    state = {
-        "active": False,
-        "last_score": None,
-        "unique_id": None,
-        "initial_ltp": None,
-        "expiry": None,
-        "strike": None,
-        "option_type": None,
-        "trading_symbol": None,
-    }
-
-    save_state(state_key, state)
-
-
-# ============================================================
-# SIGNAL ID
-# ============================================================
-
-def make_signal_id():
-    return str(uuid.uuid4())
-
-
-# ============================================================
-# DIRECT TELEGRAM NOTIFICATION
-# ============================================================
-
-def queue_telegram_notification(signal):
-
-    from .notification_service import enqueue_signal_notification
-
-    result = enqueue_signal_notification(signal)
-
-    print(
-        "[TelegramSignalRecorder] Notification enqueue completed | "
-        f"Signal ID: {signal['signal_id']} | "
-        f"Action: {signal['action']} | "
-        f"Symbol: {signal['trading_symbol']} | "
-        f"Result: {result}"
-    )
-
-    return result
-
-
-# ============================================================
-# SIGNAL PROCESSING
-# ============================================================
-
-def process_card(action, card, config, expiry, quote_time):
-
-    if action not in ("CALL BUY", "PUT BUY"):
-        return
-
-    dashboard_score = card.get("score")
-    base_score = card.get("base_score")
-
-    risk_budget = config.get("risk_budget")
-
-    score = base_score
-
-    print(
-        f"[TelegramSignalRecorder] Checking {action} | "
-        f"Dashboard Score: {dashboard_score} | "
-        f"Base Score: {base_score} | "
-        f"Risk Budget: {risk_budget}"
-    )
-
-    if not number(score):
-
-        print(
-            f"[TelegramSignalRecorder] Skipped {action}: "
-            f"Invalid Base Score: {base_score!r}"
-        )
-
-        return
-
-    score = float(score)
-
-    state_key = (
-        datetime.now(IST).strftime("%Y-%m-%d")
-        + ":"
-        + action
-    )
-
-    state = read_state(state_key)
-
-    if score < MIN_SCORE:
-
-        print(
-            f"[TelegramSignalRecorder] {action} Base Score "
-            f"{score:.2f}% is below {MIN_SCORE:.2f}%."
-        )
-
-        if state.get("active"):
-            reset_signal_state(state_key)
-
-        return
-
-    execution = card.get("execution") or {}
-    legs = execution.get("legs") or []
-
-    if not legs:
-
-        print(
-            f"[TelegramSignalRecorder] Skipped {action}: "
-            "Execution legs are missing."
-        )
-
-        return
-
-    leg = legs[0]
-
-    ltp = leg.get("ltp")
-
-    if not number(ltp) or ltp <= 0:
-
-        print(
-            f"[TelegramSignalRecorder] Skipped {action}: "
-            f"Invalid execution LTP: {ltp!r}"
-        )
-
-        return
-
-    ltp = float(ltp)
-
-    trading_symbol = get_leg_symbol(leg)
-
-    if not trading_symbol:
-
-        print(
-            f"[TelegramSignalRecorder] Skipped {action}: "
-            "Actual Kite trading symbol is missing."
-        )
-
-        return
-
-    instrument_token = (
-        leg.get("instrument_token")
-        or leg.get("instrumentToken")
-        or leg.get("token")
-    )
-
-    option_type = (
-        leg.get("type")
-        or leg.get("option_type")
-    )
-
-    current_contract = {
-        "expiry": expiry,
-        "strike": leg.get("strike"),
-        "option_type": option_type,
-        "trading_symbol": trading_symbol,
-    }
-
-    same_contract = (
-        state.get("expiry") == current_contract["expiry"]
-        and state.get("strike") == current_contract["strike"]
-        and state.get("option_type") == current_contract["option_type"]
-        and state.get("trading_symbol") == current_contract["trading_symbol"]
-    )
-
-    previous_score = state.get("last_score")
-    active = state.get("active", False)
-
-    score_difference = (
-        abs(score - float(previous_score))
-        if number(previous_score)
-        else None
-    )
-
-    score_changed = (
-        score_difference is not None
-        and score_difference >= SCORE_STEP
-    )
-
-    new_signal = (
-        not active
-        or not number(previous_score)
-        or score_changed
-        or not same_contract
-    )
-
-    print(
-        f"[TelegramSignalRecorder] Signal decision | "
-        f"Action: {action} | "
-        f"Previous Score: {previous_score} | "
-        f"Current Score: {score:.2f}% | "
-        f"Active: {active} | "
-        f"Same Contract: {same_contract} | "
-        f"New Signal: {new_signal}"
-    )
-
-    if not new_signal:
-
-        print(
-            f"[TelegramSignalRecorder] No new {action} notification. "
-            f"Score change is below {SCORE_STEP:.2f}% "
-            "and contract is unchanged."
-        )
-
-        return
-
-    # --------------------------------------------------------
-    # BUILD SIGNAL FROM ACTUAL SETUP / KITE DATA
-    # --------------------------------------------------------
-
-    unique_id = make_signal_id()
-
-    signal = {
-        "unique_id": unique_id,
-        "signal_id": unique_id,
-        "action": action,
-        "score": round(score, 2),
-        "base_score": round(float(base_score), 2),
-        "risk_budget": risk_budget,
-        "expiry": expiry,
-        "strike": leg.get("strike"),
-        "option_type": option_type,
-        "trading_symbol": trading_symbol,
-        "symbol": trading_symbol,
-        "instrument_token": instrument_token,
-        "initial_ltp": ltp,
-        "ltp": ltp,
-        "oi": leg.get("oi"),
-        "oi_change": leg.get("oi_change"),
-        "oi_change_pct": leg.get("oi_change_pct"),
-        "quote_time": quote_time,
-        "market": "NIFTY",
         "source": "kite",
+        "wma_source": "kite",
+        "wma_instrument": SYMBOL,
+        "wma_timeframe": TIMEFRAME,
+        "ma8": None,
+        "wma8": None,
+        "wma_gap": None,
+        "wma_signal": "WAITING",
+        "signal_time": datetime.now(IST).isoformat(),
     }
 
-    # --------------------------------------------------------
-    # QUEUE TELEGRAM DIRECTLY
-    # No Excel operation is performed.
-    # --------------------------------------------------------
-
-    try:
-
-        queue_telegram_notification(signal)
-
-    except Exception as exc:
-
-        print(
-            "[TelegramSignalRecorder] Telegram enqueue failed. "
-            "Signal state will not be updated, so the next polling "
-            "cycle can retry. Error:",
-            str(exc)
-        )
-
-        return
-
-    # Save state only after notification enqueue succeeds.
-    state = {
-        "active": True,
-        "last_score": round(score, 2),
-        "unique_id": unique_id,
-        "initial_ltp": ltp,
-        "expiry": expiry,
-        "strike": leg.get("strike"),
-        "option_type": option_type,
-        "trading_symbol": trading_symbol,
-    }
-
-    save_state(state_key, state)
-
-    print(
-        "[TelegramSignalRecorder] New Telegram signal queued | "
-        f"{action} | "
-        f"Base Score: {score:.2f}% | "
-        f"Signal ID: {unique_id} | "
-        f"Symbol: {trading_symbol} | "
-        f"LTP: {ltp}"
+    chart = get_chart_data(
+        symbol=SYMBOL,
+        timeframe=TIMEFRAME,
+        count=500,
+        session=False,
     )
 
+    if not isinstance(chart, dict):
+        raise ValueError("Kite chart response is unavailable.")
 
-# ============================================================
-# BACKGROUND TELEGRAM SIGNAL RECORDER
-# ============================================================
+    if chart.get("source") != "kite":
+        raise ValueError("Chart source is not actual Kite data.")
+
+    if chart.get("symbol") != SYMBOL:
+        raise ValueError("Chart symbol is not NIFTY_FUT.")
+
+    candles = _completed_candles(chart.get("candles"))
+
+    if len(candles) < 8:
+        raise ValueError(
+            "Fewer than 8 completed NIFTY_FUT 15-minute candles."
+        )
+
+    ma8, wma8 = _calculate_ma8_wma8(candles)
+
+    if not _numeric(ma8) or not _numeric(wma8):
+        raise ValueError("Unable to calculate valid MA8/WMA8.")
+
+    gap = wma8 - ma8
+
+    result.update({
+        "ma8": float(ma8),
+        "wma8": float(wma8),
+        "wma_gap": float(gap),
+        "wma_signal": _classify_gap(gap),
+        # Timestamp of the latest completed candle.
+        "signal_time": datetime.fromtimestamp(
+            float(candles[-1]["time"]),
+            tz=IST,
+        ).isoformat(),
+    })
+
+    return result
+
+
+# ---------------------------------------------------------------------
+# WMA RECORDER
+# ---------------------------------------------------------------------
 
 class TradeExcelRecorder:
-    """
-    Class name retained for compatibility with existing imports.
-    This class no longer creates or writes Excel files.
-    """
+    """Legacy class name; now only monitors WMA direction."""
 
     def __init__(self):
-
         self._stop = threading.Event()
         self._thread = None
+        self._last_log_key = None
 
     def start(self):
-
-        initialize_db()
-
         if self._thread and self._thread.is_alive():
             return
 
@@ -613,246 +265,132 @@ class TradeExcelRecorder:
 
         self._thread = threading.Thread(
             target=self._run,
-            name="TelegramSignalRecorder",
+            name="mm-wma-direction-monitor",
             daemon=True,
         )
-
         self._thread.start()
 
-        print(
-            "[TelegramSignalRecorder] Started. "
-            "Excel recording is disabled."
+        log.info(
+            "WMA direction monitor started. Symbol=%s Timeframe=%s",
+            SYMBOL,
+            TIMEFRAME,
         )
 
     def stop(self):
-
         self._stop.set()
 
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=30)
+        if self._thread:
+            self._thread.join(timeout=10)
 
-        if self._thread and self._thread.is_alive():
-
-            print(
-                "[TelegramSignalRecorder] Stop requested; "
-                "current cycle is still finishing."
-            )
-
-        else:
-
-            print("[TelegramSignalRecorder] Stopped.")
-
-    def _run(self):
-
-        while not self._stop.is_set():
-
-            try:
-
-                self.record_once()
-                clear_warning()
-
-            except Exception as exc:
-
-                log_warning(exc)
-
-            self._stop.wait(POLL_SECONDS)
-
-    def get_valid_expiry(self, config):
-
-        from .option_chain import get_upcoming_expiries
-
-        valid_expiries = get_upcoming_expiries("NIFTY")
-
-        if not valid_expiries:
-
-            log_warning(
-                "No valid NIFTY expiry returned by Kite."
-            )
-
-            return None
-
-        requested_expiry = config.get("expiry")
-
-        expiry_map = {
-            str(item).strip().upper(): item
-            for item in valid_expiries
-        }
-
-        selected_expiry = None
-
-        if requested_expiry:
-
-            selected_expiry = expiry_map.get(
-                str(requested_expiry).strip().upper()
-            )
-
-        if selected_expiry is None:
-
-            selected_expiry = valid_expiries[0]
-
-            print(
-                "[TelegramSignalRecorder] Invalid/missing expiry:",
-                repr(requested_expiry),
-                "-> Using valid Kite expiry:",
-                selected_expiry,
-            )
-
-            save_expiry_only(selected_expiry)
-
-            config["expiry"] = selected_expiry
-
-        return selected_expiry
+        log.info("WMA direction monitor stopped.")
 
     def record_once(self):
+        """One WMA calculation and optional transition enqueue."""
 
-        config = read_config()
+        try:
+            snapshot = get_wma_snapshot()
 
-        print(
-            "[TelegramSignalRecorder] Config loaded | "
-            f"Expiry: {config.get('expiry')} | "
-            f"Risk Budget: {config.get('risk_budget')}"
-        )
+            action = snapshot["wma_signal"]
+            gap = snapshot["wma_gap"]
 
-        from .trade_setups import setups
-
-        selected_expiry = self.get_valid_expiry(config)
-
-        if not selected_expiry:
-
-            print(
-                "[TelegramSignalRecorder] Skipped: "
-                "No valid expiry."
+            log_key = (
+                action,
+                round(gap, 3),
             )
 
-            return
+            if log_key != self._last_log_key:
+                log.info(
+                    "WMA status. Instrument=%s Timeframe=%s "
+                    "MA8=%.2f WMA8=%.2f Gap=%.2f Signal=%s",
+                    SYMBOL,
+                    TIMEFRAME,
+                    snapshot["ma8"],
+                    snapshot["wma8"],
+                    gap,
+                    action,
+                )
+                self._last_log_key = log_key
 
-        result = setups(
-            expiry=selected_expiry,
-            risk_budget=config.get("risk_budget"),
-        )
+            # HOLD and EQUAL are not direction notifications.
+            if action not in ("CALL BUY", "PUT BUY"):
+                return False
 
-        if not isinstance(result, dict):
-
-            print(
-                "[TelegramSignalRecorder] Skipped: "
-                "Trade setups returned a non-dictionary result."
+            # Import inside method to avoid circular imports.
+            from .notification_service import (
+                enqueue_wma_signal_notification,
             )
 
-            return
-
-        if result.get("status") != "fresh":
-
-            print(
-                "[TelegramSignalRecorder] Skipped: "
-                f"Setup status is {result.get('status')!r}; "
-                "expected 'fresh'."
+            # Every valid direction reading is passed to PostgreSQL.
+            # PostgreSQL suppresses the first baseline and repeated
+            # direction, and queues only CALL <-> PUT transitions.
+            snapshot["unique_id"] = (
+                f"NIFTY_FUT-15m-{uuid.uuid4().hex}"
             )
 
-            return
+            queued = enqueue_wma_signal_notification(snapshot)
 
-        quote_time = result.get("quote_time")
-
-        if not number(quote_time):
-
-            print(
-                "[TelegramSignalRecorder] Skipped: "
-                f"Invalid quote_time: {quote_time!r}"
-            )
-
-            return
-
-        actual_expiry = (
-            result.get("expiry")
-            or selected_expiry
-        )
-
-        cards = result.get("cards", [])
-
-        if not isinstance(cards, list):
-
-            print(
-                "[TelegramSignalRecorder] Skipped: "
-                "Result cards are not a list."
-            )
-
-            return
-
-        print(
-            "[TelegramSignalRecorder] Fresh Kite setup received | "
-            f"Expiry: {actual_expiry} | "
-            f"Cards: {len(cards)}"
-        )
-
-        for action in ("CALL BUY", "PUT BUY"):
-
-            card = next(
-                (
-                    item
-                    for item in cards
-                    if isinstance(item, dict)
-                    and item.get("action") == action
-                ),
-                None,
-            )
-
-            if card is None:
-
-                print(
-                    f"[TelegramSignalRecorder] {action} card "
-                    "not found."
+            if queued:
+                log.info(
+                    "WMA direction transition queued for Telegram. "
+                    "Action=%s Gap=%.2f",
+                    action,
+                    gap,
                 )
 
-                continue
+            return bool(queued)
 
-            process_card(
-                action=action,
-                card=card,
-                config=config,
-                expiry=actual_expiry,
-                quote_time=quote_time,
-            )
+        except Exception:
+            log.exception("WMA monitor cycle failed.")
+            return False
+
+    def _run(self):
+        while not self._stop.is_set():
+            with _config_lock:
+                enabled = _config.enabled
+                poll_seconds = _config.poll_seconds
+
+            if enabled:
+                self.record_once()
+
+            self._stop.wait(poll_seconds)
 
 
-# ============================================================
-# SINGLETON
-# Existing import name retained for compatibility.
-# ============================================================
+# ---------------------------------------------------------------------
+# SINGLETON + LEGACY ROUTER COMPATIBILITY
+# ---------------------------------------------------------------------
 
 trade_excel_recorder = TradeExcelRecorder()
 
-
-# ============================================================
-# API CONFIGURATION
-# ============================================================
-
-class RecorderConfig(BaseModel):
-
-    expiry: str | None = None
-
-    risk_budget: float | None = Field(
-        default=None,
-        gt=0,
-    )
+router = APIRouter()
 
 
-@router.post("/api/signals/trade-setups/recorder-config")
-def update_recorder_config(payload: RecorderConfig):
-
-    result = save_config(
-        expiry=payload.expiry,
-        risk_budget=payload.risk_budget,
-    )
-
-    print(
-        "[TelegramSignalRecorder] Config updated | "
-        f"Expiry: {result['expiry']} | "
-        f"Risk Budget: {result['risk_budget']}"
-    )
-
-    return result
-
-
-@router.get("/api/signals/trade-setups/recorder-config")
+@router.get("/recorder-config")
 def get_recorder_config():
-
     return read_config()
+
+
+@router.post("/recorder-config")
+def update_recorder_config(payload: dict):
+    try:
+        return save_config(payload)
+    except (TypeError, ValueError) as exc:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/recorder-config")
+def replace_recorder_config(payload: dict):
+    try:
+        return save_config(payload)
+    except (TypeError, ValueError) as exc:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# Retain the old startup function name if another module imports it.
+def start_trade_excel_recorder():
+    trade_excel_recorder.start()
+
+
+def stop_trade_excel_recorder():
+    trade_excel_recorder.stop()

@@ -1,30 +1,30 @@
 
-"""PostgreSQL outbox + Google Sheets Telegram recipient delivery.
+"""PostgreSQL outbox + Google Sheets Telegram delivery.
 
-Supported notifications:
-    CALL BUY
-    PUT BUY
+Only WMA8/MA8 direction changes can generate Telegram notifications.
 
-Notifications are sent only:
-    - For the first valid CALL BUY / PUT BUY signal per market.
-    - When the action changes from CALL BUY to PUT BUY.
-    - When the action changes from PUT BUY to CALL BUY.
+Rules:
+    Instrument: NIFTY_FUT
+    Timeframe: 15m
+    Gap: WMA8 - MA8
 
-WMA confirmation:
-    Actual Kite NIFTY_FUT completed 15-minute candles.
-    WMA gap = WMA8 - MA8.
-    >= 5  : CALL BUY
-    <= -5 : PUT BUY
-    Otherwise: HOLD
-    Missing data: WAITING
+    gap >= 5   -> CALL BUY
+    gap <= -5  -> PUT BUY
+    otherwise  -> HOLD
+    missing    -> WAITING
 
-WMA confirmation never overrides the primary trade action.
+The first valid direction is stored as a baseline and is NOT notified.
+Only CALL BUY <-> PUT BUY transitions are queued.
+
+No trade setup scores, option contracts, strikes, entries, targets,
+stop-losses, or Excel reports are used by this notification service.
 """
 
 import json
 import logging
 import math
 import threading
+import uuid
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -32,28 +32,22 @@ from zoneinfo import ZoneInfo
 from .database import get_db_connection
 from .user_excel_store import get_all_telegram_users
 from .telegram_service import send_telegram_message
-from .chart_service import get_chart_data
-from .chart_indicators import enrich
 
 
 log = logging.getLogger("marketmind.notifications")
 
 IST = ZoneInfo("Asia/Kolkata")
 
-ALLOWED_ACTIONS = {
-    "CALL BUY",
-    "PUT BUY",
-}
+WMA_SYMBOL = "NIFTY_FUT"
+WMA_TIMEFRAME = "15m"
+
+ALLOWED_ACTIONS = {"CALL BUY", "PUT BUY"}
 
 MIRROR_PASSWORD_SENTINEL = "!GOOGLE_SHEETS_AUTH_ONLY_NO_LOGIN!"
 
-WMA_SYMBOL = "NIFTY_FUT"
-WMA_TIMEFRAME = "15m"
-WMA_CANDLE_SECONDS = 15 * 60
-
 
 # ---------------------------------------------------------------------
-# GENERAL HELPERS
+# HELPERS
 # ---------------------------------------------------------------------
 
 def numeric(value):
@@ -64,610 +58,61 @@ def numeric(value):
     )
 
 
-def _get_value(data, *keys, default=None):
-    if not isinstance(data, dict):
-        return default
-
-    for key in keys:
-        value = data.get(key)
-
-        if value is not None and str(value).strip():
-            return value
-
-    return default
-
-
-def _display(value, default="Not available"):
-    if value is None:
-        return default
-
-    result = str(value).strip()
-
-    if not result or result.lower() in (
-        "none", "null", "nan", "n/a", "not available"
-    ):
-        return default
-
-    return result
-
-
-def _format_number(value, decimals=2):
-    if not numeric(value):
-        return "Not available"
-
-    return f"{float(value):,.{decimals}f}"
-
-
-def _format_percent(value):
-    formatted = _format_number(value)
-
-    if formatted == "Not available":
-        return formatted
-
-    return f"{formatted}%"
-
-
 def _normalize_action(value):
     if value is None:
         return None
 
-    action = str(value).strip().upper()
-    action = action.replace("_", " ")
-    action = " ".join(action.split())
+    value = str(value).strip().upper().replace("_", " ")
+    return " ".join(value.split())
 
-    return action or None
 
+def _format_number(value):
+    if not numeric(value):
+        return "Not available"
+    return f"{float(value):,.2f}"
 
-def _signal_action(signal):
-    return _normalize_action(
-        _get_value(
-            signal,
-            "action",
-            "signal",
-            "recommendation",
-            "trade_action",
-        )
-    )
 
-
-def _normalize_signal(signal, signal_id=None):
-    if isinstance(signal, str):
-        try:
-            signal = json.loads(signal)
-        except (ValueError, TypeError):
-            signal = {}
-
-    if not isinstance(signal, dict):
-        signal = {}
-
-    signal = dict(signal)
-
-    unique_id = signal_id or _get_value(
-        signal, "unique_id", "signal_id", "id"
-    )
-
-    symbol = _get_value(
-        signal,
-        "trading_symbol",
-        "tradingsymbol",
-        "tradingSymbol",
-        "instrument_symbol",
-        "kite_symbol",
-        "option_symbol",
-        "symbol",
-    )
-
-    action = _signal_action(signal)
-
-    if unique_id is not None:
-        signal["unique_id"] = str(unique_id)
-
-    if symbol is not None:
-        signal["trading_symbol"] = str(symbol)
-
-    if action is not None:
-        signal["action"] = action
-
-    return signal
-
-
-def _signal_is_allowed(signal):
-    return _signal_action(signal) in ALLOWED_ACTIONS
-
-
-def _get_market(signal):
-    market = _get_value(
-        signal,
-        "market",
-        "index",
-        "underlying",
-        "underlying_symbol",
-        default="NIFTY",
-    )
-
-    return str(market).strip().upper()
-
-
-# ---------------------------------------------------------------------
-# ACTUAL KITE WMA CONFIRMATION
-# ---------------------------------------------------------------------
-
-def _get_wma_confirmation():
-    """Calculate frontend-style WMA confirmation from actual Kite candles.
-
-    Uses the same instrument and timeframe as trade_setups.py:
-        NIFTY_FUT
-        15m
-
-    Only completed candles are used.
-    Missing or invalid data returns WAITING.
-    """
-
-    result = {
-        "wma_instrument": WMA_SYMBOL,
-        "wma_timeframe": WMA_TIMEFRAME,
-        "ma8": None,
-        "wma8": None,
-        "wma_gap": None,
-        "wma_signal": "WAITING",
-        "wma_source": "kite",
-    }
-
-    try:
-        now_epoch = datetime.now(IST).timestamp()
-
-        chart = get_chart_data(
-            symbol=WMA_SYMBOL,
-            timeframe=WMA_TIMEFRAME,
-            count=500,
-            session=False,
-        )
-
-        if not isinstance(chart, dict):
-            raise ValueError("Chart response unavailable")
-
-        if (
-            chart.get("source") != "kite"
-            or chart.get("symbol") != WMA_SYMBOL
-        ):
-            raise ValueError("Actual Kite NIFTY futures data required")
-
-        candles = chart.get("candles")
-
-        if not isinstance(candles, list):
-            raise ValueError("Kite candle history unavailable")
-
-        # Match trade_setups.py: use completed 15-minute candles only.
-        completed_candles = [
-            candle
-            for candle in candles
-            if (
-                isinstance(candle, dict)
-                and numeric(candle.get("time"))
-                and candle["time"] + WMA_CANDLE_SECONDS <= now_epoch
-            )
-        ]
-
-        if len(completed_candles) < 8:
-            raise ValueError("Insufficient completed candles for MA8/WMA8")
-
-        computed = enrich(
-            {
-                "candles": completed_candles,
-                "timeframe": WMA_TIMEFRAME,
-                "indicators": {},
-            },
-            volume_supported=True,
-        )
-
-        indicators = computed.get("indicators", {})
-
-        ma8 = indicators.get("ma8")
-        wma8 = indicators.get("wma8")
-
-        if not numeric(ma8) or not numeric(wma8):
-            raise ValueError("MA8/WMA8 values unavailable")
-
-        # Same frontend calculation:
-        # gap = WMA8 - MA8
-        gap = float(wma8) - float(ma8)
-
-        if abs(gap) < 0.000001:
-            wma_signal = "EQUAL"
-        elif gap >= 5:
-            wma_signal = "CALL BUY"
-        elif gap <= -5:
-            wma_signal = "PUT BUY"
-        else:
-            wma_signal = "HOLD"
-
-        result.update({
-            "ma8": float(ma8),
-            "wma8": float(wma8),
-            "wma_gap": float(gap),
-            "wma_signal": wma_signal,
-        })
-
-        log.info(
-            "WMA confirmation calculated. Instrument=%s Timeframe=%s "
-            "MA8=%.2f WMA8=%.2f Gap=%.2f Signal=%s",
-            WMA_SYMBOL,
-            WMA_TIMEFRAME,
-            ma8,
-            wma8,
-            gap,
-            wma_signal,
-        )
-
-    except Exception as exc:
-        result["wma_reason"] = str(exc)[:300]
-
-        log.warning(
-            "WMA confirmation unavailable. Instrument=%s Timeframe=%s Error=%s",
-            WMA_SYMBOL,
-            WMA_TIMEFRAME,
-            str(exc)[:300],
-        )
-
-    return result
-
-
-def _attach_wma_confirmation(signal):
-    """Attach a fresh WMA snapshot to the notification payload."""
-
-    signal.update(_get_wma_confirmation())
-
-    return signal
-
-
-def _get_wma_message_lines(signal):
-    """Build a separate WMA section without changing the primary action."""
-
-    ma8 = signal.get("ma8")
-    wma8 = signal.get("wma8")
-    gap = signal.get("wma_gap")
-
-    wma_signal = _display(
-        signal.get("wma_signal"),
-        default="WAITING",
-    )
-
-    lines = [
-        "",
-        "📉 WMA CONFIRMATION",
-        f"• Instrument: {WMA_SYMBOL}",
-        f"• Timeframe: {WMA_TIMEFRAME}",
-    ]
-
-    if numeric(ma8) and numeric(wma8) and numeric(gap):
-        lines.extend([
-            f"• MA8: {_format_number(ma8)}",
-            f"• WMA8: {_format_number(wma8)}",
-            f"• WMA Gap: {_format_number(gap)}",
-            f"• WMA Signal: {wma_signal}",
-        ])
-    else:
-        lines.extend([
-            "• MA8: Not available",
-            "• WMA8: Not available",
-            "• WMA Gap: Not available",
-            "• WMA Signal: WAITING",
-        ])
-
-    lines.append(
-        "• Note: WMA confirmation is separate from the main trade action."
-    )
-
-    return lines
-
-
-# ---------------------------------------------------------------------
-# SIGNAL DATA EXTRACTION
-# ---------------------------------------------------------------------
-
-def _get_execution(signal):
-    execution = signal.get("execution")
-    return execution if isinstance(execution, dict) else {}
-
-
-def _get_first_leg(signal):
-    execution = _get_execution(signal)
-    legs = execution.get("legs")
-
-    if isinstance(legs, list) and legs:
-        if isinstance(legs[0], dict):
-            return legs[0]
-
-    return {}
-
-
-def _get_strike(signal):
-    leg = _get_first_leg(signal)
-
-    return _get_value(
-        signal,
-        "strike",
-        "strike_price",
-        default=_get_value(leg, "strike"),
-    )
-
-
-def _get_option_type(signal):
-    leg = _get_first_leg(signal)
-
-    option_type = _get_value(
-        signal,
-        "option_type",
-        "instrument_type",
-        "type",
-        default=_get_value(leg, "type"),
-    )
-
-    if option_type is None:
-        return None
-
-    option_type = str(option_type).upper().strip()
-
-    if option_type == "CE":
-        return "CE (CALL)"
-
-    if option_type == "PE":
-        return "PE (PUT)"
-
-    return option_type
-
-
-def _get_option_ltp(signal):
-    leg = _get_first_leg(signal)
-
-    return _get_value(
-        signal,
-        "option_ltp",
-        "initial_ltp",
-        "entry_ltp",
-        "ltp",
-        "last_price",
-        default=_get_value(leg, "ltp"),
-    )
-
-
-def _get_entry(signal):
-    leg = _get_first_leg(signal)
-
-    return _get_value(
-        signal,
-        "entry_price",
-        "entry",
-        "entry_ltp",
-        "initial_ltp",
-        default=_get_value(leg, "price"),
-    )
-
-
-def _get_confirmation_factors(signal):
-    """Display only explicitly confirmed setup factors."""
-
-    confirmed = []
-    checks = signal.get("checks")
-
-    if isinstance(checks, list):
-        for check in checks:
-            if not isinstance(check, dict):
-                continue
-
-            if check.get("passed") is True:
-                name = _display(check.get("name"), default="")
-
-                if name and name not in confirmed:
-                    confirmed.append(name)
-
-    return confirmed
-
-
-def _get_signal_time(signal):
-    value = _get_value(
-        signal,
-        "signal_time",
-        "created_at",
-        "timestamp",
-        "time",
-        "generated_at",
-    )
-
-    if value is None:
-        return None
-
+def _format_signal_time(value=None):
     try:
         if isinstance(value, (int, float)):
-            timestamp = datetime.fromtimestamp(
-                float(value),
-                tz=IST,
+            dt = datetime.fromtimestamp(float(value), tz=IST)
+        elif value:
+            dt = datetime.fromisoformat(
+                str(value).replace("Z", "+00:00")
             )
-            return timestamp.strftime(
-                "%d-%m-%Y %I:%M:%S %p IST"
-            )
-
-        parsed = datetime.fromisoformat(
-            str(value).strip().replace("Z", "+00:00")
-        )
-
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=IST)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=IST)
+            else:
+                dt = dt.astimezone(IST)
         else:
-            parsed = parsed.astimezone(IST)
+            dt = datetime.now(IST)
 
-        return parsed.strftime(
-            "%d-%m-%Y %I:%M:%S %p IST"
-        )
+        return dt.strftime("%d-%m-%Y %I:%M:%S %p IST")
 
     except (ValueError, TypeError, OverflowError, OSError):
-        return _display(value)
-
-
-# ---------------------------------------------------------------------
-# TELEGRAM MESSAGE
-# ---------------------------------------------------------------------
-
-def _signal_message(signal, signal_id=None):
-    signal = _normalize_signal(signal, signal_id)
-
-    action = _signal_action(signal)
-
-    if action not in ALLOWED_ACTIONS:
-        raise ValueError(
-            f"Unsupported Telegram signal action: {action}"
-        )
-
-    execution = _get_execution(signal)
-    market = _get_market(signal)
-
-    symbol = _get_value(
-        signal,
-        "trading_symbol",
-        "tradingsymbol",
-        "option_symbol",
-        "symbol",
-    )
-
-    if not symbol:
-        symbol = _get_value(
-            _get_first_leg(signal),
-            "symbol",
-            default="Not available",
-        )
-
-    expiry = _get_value(
-        signal,
-        "expiry",
-        "expiry_date",
-        "selected_expiry",
-    )
-
-    strike = _get_strike(signal)
-    option_type = _get_option_type(signal)
-
-    option_ltp = _get_option_ltp(signal)
-    entry = _get_entry(signal)
-
-    target = _get_value(
-        signal,
-        "target",
-        "target_price",
-        "target_ltp",
-        "take_profit",
-    )
-
-    stop_loss = _get_value(
-        signal,
-        "stop_loss",
-        "stoploss",
-        "sl",
-        "stop_loss_price",
-    )
-
-    score = _get_value(signal, "score", "final_score")
-    base_score = _get_value(signal, "base_score")
-
-    risk_fit = _get_value(
-        signal,
-        "risk_fit_pct",
-        "risk_fit",
-    )
-
-    lot_size = _get_value(
-        signal,
-        "lot_size",
-        default=execution.get("lot_size"),
-    )
-
-    signal_time = _get_signal_time(signal)
-
-    if signal_time is None:
-        signal_time = datetime.now(IST).strftime(
+        return datetime.now(IST).strftime(
             "%d-%m-%Y %I:%M:%S %p IST"
         )
-        time_label = "Notification Time"
-    else:
-        time_label = "Signal Time"
-
-    signal_id = _display(signal.get("unique_id"))
-
-    confirmations = _get_confirmation_factors(signal)
-
-    if confirmations:
-        confirmation_text = "\n".join(
-            f"  ✅ {name}"
-            for name in confirmations[:12]
-        )
-    else:
-        confirmation_text = "  No confirmed factors supplied"
-
-    fields = [
-        "━━━━━━━━━━━━━━━━━━━━",
-        "📊 MARKETMIND AI",
-        "🚨 NEW TRADING SIGNAL",
-        "━━━━━━━━━━━━━━━━━━━━",
-        "",
-        f"📌 Action: {action}",
-        f"📈 Market: {_display(market)}",
-        f"🔹 Symbol: {_display(symbol)}",
-        f"📅 Expiry: {_display(expiry)}",
-        f"🎯 Strike: {_display(strike)}",
-        f"📄 Option Type: {_display(option_type)}",
-        "",
-        "💰 PRICE DETAILS",
-        f"• Option LTP: {_format_number(option_ltp)}",
-        f"• Entry Price: {_format_number(entry)}",
-    ]
-
-    if _display(target) != "Not available":
-        fields.append(
-            f"• Target: {_format_number(target)}"
-        )
-
-    if _display(stop_loss) != "Not available":
-        fields.append(
-            f"• Stop Loss: {_format_number(stop_loss)}"
-        )
-
-    fields.extend([
-        "",
-        "📊 SETUP SCORE",
-        f"• Final Score: {_format_percent(score)}",
-        f"• Base Score: {_format_percent(base_score)}",
-        f"• Risk Fit: {_format_percent(risk_fit)}",
-        f"• Lot Size: {_display(lot_size)}",
-        "",
-        "✅ CONFIRMATION FACTORS",
-        confirmation_text,
-    ])
-
-    # Separate WMA section. Does not override the main action.
-    fields.extend(_get_wma_message_lines(signal))
-
-    fields.extend([
-        "",
-        f"🕒 {time_label}: {signal_time}",
-        f"🆔 Signal ID: {signal_id}",
-        "",
-        "⚠️ Educational signal only.",
-        "Review market conditions and risk before trading.",
-        "━━━━━━━━━━━━━━━━━━━━",
-    ])
-
-    return "\n".join(fields)
 
 
-# ---------------------------------------------------------------------
-# SIGNAL ACTION CHANGE TRACKER
-# ---------------------------------------------------------------------
+def _json_payload(payload):
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, TypeError):
+            return {}
 
-def _ensure_signal_state_table(conn):
+    return payload if isinstance(payload, dict) else {}
+
+
+def _ensure_wma_tables(conn):
+    """Create the persistent WMA direction state table if required."""
+
     conn.execute(
         """
-        CREATE TABLE IF NOT EXISTS mm_notification_signal_state (
-            market TEXT PRIMARY KEY,
-            last_action TEXT NOT NULL,
+        CREATE TABLE IF NOT EXISTS mm_wma_signal_state (
+            state_key TEXT PRIMARY KEY,
+            last_signal TEXT NOT NULL,
             last_signal_id TEXT,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
@@ -675,114 +120,223 @@ def _ensure_signal_state_table(conn):
     )
 
 
-def _action_changed(conn, market, action, signal_id):
-    """Return True only for the first action or a CALL/PUT transition."""
+# ---------------------------------------------------------------------
+# WMA SIGNAL VALIDATION
+# ---------------------------------------------------------------------
 
-    result = conn.execute(
-        """
-        INSERT INTO mm_notification_signal_state (
-            market,
-            last_action,
-            last_signal_id,
-            updated_at
-        )
-        VALUES (%s, %s, %s, NOW())
+def _validate_wma_payload(payload):
+    """Validate and independently recalculate the WMA direction."""
 
-        ON CONFLICT (market)
-        DO UPDATE SET
-            last_action = EXCLUDED.last_action,
-            last_signal_id = EXCLUDED.last_signal_id,
-            updated_at = NOW()
+    payload = _json_payload(payload)
 
-        WHERE mm_notification_signal_state.last_action
-              IS DISTINCT FROM EXCLUDED.last_action
+    if payload.get("source") != "kite":
+        raise ValueError("Only actual Kite data is accepted.")
 
-        RETURNING last_action
-        """,
-        (
-            market,
-            action,
-            str(signal_id),
-        ),
-    ).fetchone()
+    if payload.get("wma_source") != "kite":
+        raise ValueError("WMA source must be Kite.")
 
-    return result is not None
+    if payload.get("wma_instrument") != WMA_SYMBOL:
+        raise ValueError("WMA instrument must be NIFTY_FUT.")
+
+    if payload.get("wma_timeframe") != WMA_TIMEFRAME:
+        raise ValueError("WMA timeframe must be 15m.")
+
+    ma8 = payload.get("ma8")
+    wma8 = payload.get("wma8")
+
+    if not numeric(ma8) or not numeric(wma8):
+        raise ValueError("MA8/WMA8 values are missing or invalid.")
+
+    gap = float(wma8) - float(ma8)
+
+    if gap >= 5:
+        action = "CALL BUY"
+    elif gap <= -5:
+        action = "PUT BUY"
+    else:
+        return None
+
+    clean = {
+        "notification_type": "WMA_DIRECTION",
+        "source": "kite",
+        "wma_source": "kite",
+        "wma_instrument": WMA_SYMBOL,
+        "wma_timeframe": WMA_TIMEFRAME,
+        "ma8": float(ma8),
+        "wma8": float(wma8),
+        "wma_gap": gap,
+        "wma_signal": action,
+        "action": action,
+        "signal_time": payload.get("signal_time"),
+    }
+
+    clean["unique_id"] = (
+        str(payload.get("unique_id") or "").strip()
+        or f"NIFTY_FUT-15m-{uuid.uuid4().hex}"
+    )
+
+    return clean
 
 
 # ---------------------------------------------------------------------
-# OUTBOX INSERTION
+# TELEGRAM MESSAGE
 # ---------------------------------------------------------------------
 
-def enqueue_signal_notification(signal: dict):
-    """Queue only first or changed CALL BUY / PUT BUY signals."""
-
-    if not isinstance(signal, dict):
-        raise ValueError(
-            "Signal notification payload must be a dictionary."
-        )
-
-    signal = _normalize_signal(signal)
-
-    action = _signal_action(signal)
+def _signal_message(payload, signal_id=None):
+    action = _normalize_action(payload.get("wma_signal"))
 
     if action not in ALLOWED_ACTIONS:
-        log.info(
-            "Notification ignored. Unsupported action=%s",
-            action,
-        )
+        raise ValueError("Unsupported WMA notification action.")
+
+    ma8 = payload.get("ma8")
+    wma8 = payload.get("wma8")
+    gap = payload.get("wma_gap")
+
+    if not all(numeric(v) for v in (ma8, wma8, gap)):
+        raise ValueError("Invalid WMA values in notification payload.")
+
+    if action == "CALL BUY":
+        heading = "🟢 WMA DIRECTION CHANGED: CALL BUY"
+    else:
+        heading = "🔴 WMA DIRECTION CHANGED: PUT BUY"
+
+    timestamp = _format_signal_time(payload.get("signal_time"))
+
+    return "\n".join([
+        "━━━━━━━━━━━━━━━━━━━━",
+        "📊 MARKETMIND AI",
+        "🚨 WMA DIRECTION ALERT",
+        "━━━━━━━━━━━━━━━━━━━━",
+        "",
+        heading,
+        "",
+        f"📌 Instrument: {WMA_SYMBOL}",
+        f"⏱ Timeframe: {WMA_TIMEFRAME}",
+        "",
+        "📈 WMA INDICATORS",
+        f"• MA8: {_format_number(ma8)}",
+        f"• WMA8: {_format_number(wma8)}",
+        f"• Gap (WMA8 - MA8): {_format_number(gap)}",
+        "",
+        f"📍 Current Direction: {action}",
+        "",
+        f"🕒 Signal Time: {timestamp}",
+        f"🆔 Signal ID: {signal_id or payload.get('unique_id')}",
+        "",
+        "ℹ️ Signal based on actual Kite completed candles.",
+        "⚠️ Review market conditions and risk before trading.",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ])
+
+
+# ---------------------------------------------------------------------
+# PERSISTENT DIRECTION STATE + OUTBOX
+# ---------------------------------------------------------------------
+
+def enqueue_wma_signal_notification(payload):
+    """Store baseline or enqueue only an opposite WMA direction.
+
+    Returns:
+        True  - a direction transition was queued.
+        False - baseline, repeated direction, or HOLD.
+    """
+
+    signal = _validate_wma_payload(payload)
+
+    # A gap inside the threshold is HOLD. It does not change the
+    # previous CALL/PUT state.
+    if signal is None:
         return False
 
-    signal_id = signal.get("unique_id")
+    signal_id = signal["unique_id"]
+    action = signal["wma_signal"]
+    state_key = f"{WMA_SYMBOL}:{WMA_TIMEFRAME}"
 
-    if not signal_id:
-        raise ValueError(
-            "Cannot enqueue notification: signal unique_id is missing."
-        )
-
-    # Attach actual Kite WMA snapshot to the payload.
-    # If WMA data is unavailable, the signal still queues with WAITING.
-    _attach_wma_confirmation(signal)
-
-    # Validate message before writing to database.
+    # Validate the message before touching the database.
     _signal_message(signal, signal_id)
 
-    market = _get_market(signal)
-
     with get_db_connection() as conn:
+        _ensure_wma_tables(conn)
 
-        _ensure_signal_state_table(conn)
+        # Serialize state transitions for this instrument/timeframe.
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            (state_key,),
+        )
 
         existing = conn.execute(
             """
-            SELECT signal_id
-            FROM mm_signal_outbox
-            WHERE signal_id = %s
+            SELECT last_signal
+            FROM mm_wma_signal_state
+            WHERE state_key = %s
+            FOR UPDATE
             """,
-            (str(signal_id),),
+            (state_key,),
         ).fetchone()
 
-        if existing:
-            log.info(
-                "Duplicate signal ID ignored. SignalID=%s",
-                signal_id,
+        # First valid direction: baseline only, no Telegram.
+        if not existing:
+            conn.execute(
+                """
+                INSERT INTO mm_wma_signal_state (
+                    state_key,
+                    last_signal,
+                    last_signal_id,
+                    updated_at
+                )
+                VALUES (%s, %s, %s, NOW())
+                ON CONFLICT (state_key) DO NOTHING
+                """,
+                (state_key, action, signal_id),
             )
-            return False
 
-        changed = _action_changed(
-            conn,
-            market,
-            action,
-            signal_id,
-        )
-
-        if not changed:
             log.info(
-                "Same action suppressed. Market=%s Action=%s SignalID=%s",
-                market,
+                "WMA baseline stored. Instrument=%s Action=%s. "
+                "No Telegram notification sent.",
+                WMA_SYMBOL,
                 action,
-                signal_id,
             )
             return False
+
+        previous = _normalize_action(existing["last_signal"])
+
+        # Repeated direction: suppress.
+        if previous == action:
+            log.debug(
+                "Repeated WMA direction suppressed. Action=%s",
+                action,
+            )
+            return False
+
+        # Only the opposite CALL/PUT transition is valid here.
+        if previous not in ALLOWED_ACTIONS:
+            log.warning(
+                "Unexpected stored WMA state=%s. Updating baseline.",
+                previous,
+            )
+            conn.execute(
+                """
+                UPDATE mm_wma_signal_state
+                SET last_signal = %s,
+                    last_signal_id = %s,
+                    updated_at = NOW()
+                WHERE state_key = %s
+                """,
+                (action, signal_id, state_key),
+            )
+            return False
+
+        # Update persistent state and insert outbox in one transaction.
+        conn.execute(
+            """
+            UPDATE mm_wma_signal_state
+            SET last_signal = %s,
+                last_signal_id = %s,
+                updated_at = NOW()
+            WHERE state_key = %s
+            """,
+            (action, signal_id, state_key),
+        )
 
         conn.execute(
             """
@@ -792,31 +346,31 @@ def enqueue_signal_notification(signal: dict):
                 status,
                 created_at
             )
-            VALUES (
-                %s,
-                %s::jsonb,
-                'pending',
-                NOW()
-            )
+            VALUES (%s, %s::jsonb, 'pending', NOW())
             ON CONFLICT (signal_id) DO NOTHING
             """,
             (
-                str(signal_id),
+                signal_id,
                 json.dumps(signal, default=str),
             ),
         )
 
     log.info(
-        "Action transition queued. Market=%s Action=%s SignalID=%s "
-        "WMA=%s Gap=%s",
-        market,
+        "WMA direction transition queued. Previous=%s New=%s "
+        "Gap=%.2f SignalID=%s",
+        previous,
         action,
+        signal["wma_gap"],
         signal_id,
-        signal.get("wma_signal"),
-        signal.get("wma_gap"),
     )
 
     return True
+
+
+# Keep the old public function name for existing imports.
+# It now accepts WMA payloads only; trade-setup payloads are rejected.
+def enqueue_signal_notification(signal: dict):
+    return enqueue_wma_signal_notification(signal)
 
 
 # ---------------------------------------------------------------------
@@ -831,7 +385,6 @@ def _sync_google_sheet_users_to_pg(users):
 
     with get_db_connection() as conn:
         for user in users:
-
             if not isinstance(user, dict):
                 continue
 
@@ -853,16 +406,7 @@ def _sync_google_sheet_users_to_pg(users):
                     telegram_verified,
                     is_active
                 )
-                VALUES (
-                    %s,
-                    %s,
-                    %s,
-                    %s,
-                    FALSE,
-                    FALSE,
-                    TRUE,
-                    TRUE
-                )
+                VALUES (%s, %s, %s, %s, FALSE, FALSE, TRUE, TRUE)
                 ON CONFLICT (phone) DO UPDATE SET
                     full_name = EXCLUDED.full_name,
                     email = EXCLUDED.email,
@@ -878,23 +422,19 @@ def _sync_google_sheet_users_to_pg(users):
                 ),
             ).fetchone()
 
-            if not row:
-                continue
-
-            item = dict(user)
-            item["_pg_user_id"] = int(row["id"])
-            mapped.append(item)
+            if row:
+                item = dict(user)
+                item["_pg_user_id"] = int(row["id"])
+                mapped.append(item)
 
     return mapped
 
 
 # ---------------------------------------------------------------------
-# OUTBOX DELIVERY
+# OUTBOX RETRY
 # ---------------------------------------------------------------------
 
 def _schedule_outbox_retry(signal_id, reason=None):
-    """Keep an undelivered signal in retry state."""
-
     with get_db_connection() as conn:
         conn.execute(
             """
@@ -908,17 +448,40 @@ def _schedule_outbox_retry(signal_id, reason=None):
         )
 
     log.warning(
-        "Outbox retry scheduled. SignalID=%s Reason=%s",
+        "WMA outbox retry scheduled. SignalID=%s Reason=%s",
         signal_id,
         reason or "Delivery pending",
     )
 
 
-def _deliver_one():
-    """Deliver one queued signal to Telegram recipients."""
+def _mark_outbox_discarded(signal_id, reason):
+    """Do not send legacy trade-setup notifications."""
 
     with get_db_connection() as conn:
+        conn.execute(
+            """
+            UPDATE mm_signal_outbox
+            SET status = 'sent',
+                next_attempt_at = NULL,
+                completed_at = NOW()
+            WHERE signal_id = %s
+            """,
+            (signal_id,),
+        )
 
+    log.warning(
+        "Non-WMA outbox item discarded. SignalID=%s Reason=%s",
+        signal_id,
+        reason,
+    )
+
+
+# ---------------------------------------------------------------------
+# OUTBOX DELIVERY
+# ---------------------------------------------------------------------
+
+def _deliver_one():
+    with get_db_connection() as conn:
         event = conn.execute(
             """
             SELECT signal_id, payload
@@ -944,7 +507,6 @@ def _deliver_one():
             return False
 
         signal_id = str(event["signal_id"])
-        payload = event["payload"]
 
         conn.execute(
             """
@@ -956,43 +518,49 @@ def _deliver_one():
             (signal_id,),
         )
 
-    signal = _normalize_signal(payload, signal_id)
+        payload = _json_payload(event["payload"])
 
-    if not _signal_is_allowed(signal):
-
-        log.warning(
-            "Unsupported old outbox signal discarded. "
-            "SignalID=%s Action=%s",
+    # Only the new WMA notification payload is permitted.
+    if payload.get("notification_type") != "WMA_DIRECTION":
+        _mark_outbox_discarded(
             signal_id,
-            _signal_action(signal),
+            "Legacy or non-WMA notification payload",
         )
-
-        with get_db_connection() as conn:
-            conn.execute(
-                """
-                UPDATE mm_signal_outbox
-                SET status = 'sent',
-                    next_attempt_at = NULL,
-                    completed_at = NOW()
-                WHERE signal_id = %s
-                """,
-                (signal_id,),
-            )
-
         return True
 
-    body = _signal_message(signal, signal_id)
+    try:
+        signal = _validate_wma_payload(payload)
 
-    # Fetch Telegram recipients from Google Sheets.
-    users = get_all_telegram_users()
-    recipients = _sync_google_sheet_users_to_pg(users)
+        if signal is None:
+            _mark_outbox_discarded(
+                signal_id,
+                "Payload WMA gap is inside HOLD range",
+            )
+            return True
 
-    # Insert delivery records for the current recipients.
+        # Preserve the original outbox ID.
+        signal["unique_id"] = signal_id
+        body = _signal_message(signal, signal_id)
+
+    except Exception as exc:
+        _mark_outbox_discarded(
+            signal_id,
+            f"Invalid WMA payload: {str(exc)[:200]}",
+        )
+        return True
+
+    # Read Telegram recipients from Google Sheets.
+    try:
+        users = get_all_telegram_users()
+        recipients = _sync_google_sheet_users_to_pg(users)
+    except Exception as exc:
+        log.exception("Unable to load Telegram recipients.")
+        _schedule_outbox_retry(signal_id, str(exc)[:300])
+        return True
+
     if recipients:
         with get_db_connection() as conn:
-
             for user in recipients:
-
                 conn.execute(
                     """
                     INSERT INTO mm_notification_deliveries (
@@ -1002,18 +570,9 @@ def _deliver_one():
                         destination,
                         status
                     )
-                    VALUES (
-                        %s,
-                        %s,
-                        'telegram',
-                        %s,
-                        'pending'
-                    )
-                    ON CONFLICT (
-                        signal_id,
-                        user_id,
-                        channel
-                    ) DO NOTHING
+                    VALUES (%s, %s, 'telegram', %s, 'pending')
+                    ON CONFLICT (signal_id, user_id, channel)
+                    DO NOTHING
                     """,
                     (
                         signal_id,
@@ -1022,9 +581,7 @@ def _deliver_one():
                     ),
                 )
 
-    # Check whether any delivery record exists for this signal.
     with get_db_connection() as conn:
-
         total = conn.execute(
             """
             SELECT COUNT(*) AS n
@@ -1035,16 +592,14 @@ def _deliver_one():
             (signal_id,),
         ).fetchone()["n"]
 
-    # Important: no recipients must NOT mark the outbox as sent.
     if total == 0:
         _schedule_outbox_retry(
             signal_id,
-            "No verified Telegram recipients found in Google Sheets",
+            "No Telegram recipients found in Google Sheets",
         )
         return True
 
     with get_db_connection() as conn:
-
         deliveries = conn.execute(
             """
             SELECT id, destination
@@ -1062,7 +617,6 @@ def _deliver_one():
         ).fetchall()
 
     for item in deliveries:
-
         try:
             send_telegram_message(
                 int(item["destination"]),
@@ -1083,16 +637,15 @@ def _deliver_one():
                 )
 
             log.info(
-                "Telegram delivery successful. "
+                "WMA Telegram delivery successful. "
                 "SignalID=%s DeliveryID=%s",
                 signal_id,
                 item["id"],
             )
 
         except Exception as exc:
-
             log.exception(
-                "Telegram notification delivery failed. DeliveryID=%s",
+                "WMA Telegram delivery failed. DeliveryID=%s",
                 item["id"],
             )
 
@@ -1106,14 +659,10 @@ def _deliver_one():
                         next_attempt_at = NOW() + INTERVAL '2 minutes'
                     WHERE id = %s
                     """,
-                    (
-                        str(exc)[:1000],
-                        item["id"],
-                    ),
+                    (str(exc)[:1000], item["id"]),
                 )
 
     with get_db_connection() as conn:
-
         remaining = conn.execute(
             """
             SELECT COUNT(*) AS n
@@ -1148,7 +697,7 @@ def _deliver_one():
         )
 
     log.info(
-        "Outbox processing completed. SignalID=%s Remaining=%s",
+        "WMA outbox processing completed. SignalID=%s Remaining=%s",
         signal_id,
         remaining,
     )
@@ -1157,7 +706,7 @@ def _deliver_one():
 
 
 # ---------------------------------------------------------------------
-# BACKGROUND NOTIFICATION WORKER
+# BACKGROUND WORKER
 # ---------------------------------------------------------------------
 
 class NotificationWorker:
@@ -1167,24 +716,19 @@ class NotificationWorker:
         self._thread = None
 
     def start(self):
-
         if self._thread and self._thread.is_alive():
             return
 
         self._stop.clear()
-
         self._thread = threading.Thread(
             target=self._run,
             name="mm-notifications",
             daemon=True,
         )
-
         self._thread.start()
-
-        log.info("Telegram notification worker started.")
+        log.info("WMA Telegram notification worker started.")
 
     def stop(self):
-
         self._stop.set()
 
         if self._thread:
@@ -1193,16 +737,11 @@ class NotificationWorker:
         log.info("Telegram notification worker stopped.")
 
     def _run(self):
-
         while not self._stop.is_set():
-
             try:
                 worked = _deliver_one()
-
             except Exception:
-                log.exception(
-                    "Telegram notification worker cycle failed"
-                )
+                log.exception("WMA notification worker cycle failed.")
                 worked = False
 
             self._stop.wait(3 if worked else 8)
