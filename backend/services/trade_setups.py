@@ -32,7 +32,12 @@ cache = {}
 ACTIONS = ("CALL BUY", "PUT BUY", "CALL SELL", "PUT SELL")
 
 # Only these actions are displayed by the Dashboard.
-DISPLAY_ACTIONS = ("CALL BUY", "PUT BUY")
+DISPLAY_ACTIONS = (
+    "CALL BUY",
+    "PUT BUY",
+    "CALL SELL",
+    "PUT SELL",
+)
 
 WEIGHTS = {
     "Trend / EMA50": 10.91,
