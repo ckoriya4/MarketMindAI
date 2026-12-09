@@ -62,6 +62,7 @@ def numeric(value):
 def _normalize_action(value):
     if value is None:
         return None
+
     value = str(value).strip().upper().replace("_", " ")
     return " ".join(value.split())
 
@@ -69,6 +70,7 @@ def _normalize_action(value):
 def _format_number(value, decimals=2):
     if not numeric(value):
         return "Not available"
+
     return f"{float(value):,.{decimals}f}"
 
 
@@ -76,14 +78,17 @@ def _format_signal_time(value=None):
     try:
         if isinstance(value, (int, float)):
             dt = datetime.fromtimestamp(float(value), tz=IST)
+
         elif value:
             dt = datetime.fromisoformat(
                 str(value).replace("Z", "+00:00")
             )
+
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=IST)
             else:
                 dt = dt.astimezone(IST)
+
         else:
             dt = datetime.now(IST)
 
@@ -101,6 +106,7 @@ def _json_payload(payload):
             payload = json.loads(payload)
         except (ValueError, TypeError):
             return {}
+
     return payload if isinstance(payload, dict) else {}
 
 
@@ -128,7 +134,9 @@ def _validate_event(payload):
     payload = _json_payload(payload)
 
     if payload.get("notification_type") != "WMA_MACD_VOLUME":
-        raise ValueError("Only WMA_MACD_VOLUME events are accepted.")
+        raise ValueError(
+            "Only WMA_MACD_VOLUME events are accepted."
+        )
 
     if payload.get("source") != "kite":
         raise ValueError("Only actual Kite data is accepted.")
@@ -140,10 +148,10 @@ def _validate_event(payload):
         raise ValueError("Timeframe must be 15m.")
 
     candle_time = payload.get("candle_time")
+
     if not isinstance(candle_time, int) or isinstance(candle_time, bool):
         raise ValueError("Completed candle timestamp is invalid.")
 
-    # Required indicator values.
     names = (
         "previous_sma8",
         "previous_wma8",
@@ -157,70 +165,106 @@ def _validate_event(payload):
         "average_volume",
     )
 
-    values = {name: payload.get(name) for name in names}
+    values = {
+        name: payload.get(name)
+        for name in names
+    }
 
     if not all(numeric(value) for value in values.values()):
-        raise ValueError("One or more indicator values are invalid.")
+        raise ValueError(
+            "One or more indicator values are invalid."
+        )
 
     if values["volume"] < 0 or values["average_volume"] < 0:
         raise ValueError("Volume values cannot be negative.")
 
-    # Recalculate WMA crossover independently.
+    # WMA8 / SMA8 crossover verification.
     wma_bullish = (
         values["previous_wma8"] <= values["previous_sma8"]
         and values["wma8"] > values["sma8"]
     )
+
     wma_bearish = (
         values["previous_wma8"] >= values["previous_sma8"]
         and values["wma8"] < values["sma8"]
     )
 
-    # Recalculate MACD crossover independently.
+    # MACD / Signal crossover verification.
     macd_bullish = (
         values["previous_macd"] <= values["previous_macd_signal"]
         and values["macd"] > values["macd_signal"]
     )
+
     macd_bearish = (
         values["previous_macd"] >= values["previous_macd_signal"]
         and values["macd"] < values["macd_signal"]
     )
 
+    # Current candle volume must exceed previous 20-candle average.
     volume_confirmed = (
         values["volume"] > values["average_volume"]
     )
 
-    # The payload flags must agree with independently checked values.
+    # Payload flags must match independently calculated conditions.
     if payload.get("wma_bullish_cross") is not wma_bullish:
-        raise ValueError("WMA bullish crossover flag is inconsistent.")
+        raise ValueError(
+            "WMA bullish crossover flag is inconsistent."
+        )
 
     if payload.get("wma_bearish_cross") is not wma_bearish:
-        raise ValueError("WMA bearish crossover flag is inconsistent.")
+        raise ValueError(
+            "WMA bearish crossover flag is inconsistent."
+        )
 
     if payload.get("macd_bullish_cross") is not macd_bullish:
-        raise ValueError("MACD bullish crossover flag is inconsistent.")
+        raise ValueError(
+            "MACD bullish crossover flag is inconsistent."
+        )
 
     if payload.get("macd_bearish_cross") is not macd_bearish:
-        raise ValueError("MACD bearish crossover flag is inconsistent.")
+        raise ValueError(
+            "MACD bearish crossover flag is inconsistent."
+        )
 
     if payload.get("volume_confirmed") is not volume_confirmed:
-        raise ValueError("Volume confirmation flag is inconsistent.")
+        raise ValueError(
+            "Volume confirmation flag is inconsistent."
+        )
 
-    bullish = wma_bullish and macd_bullish and volume_confirmed
-    bearish = wma_bearish and macd_bearish and volume_confirmed
+    bullish = (
+        wma_bullish
+        and macd_bullish
+        and volume_confirmed
+    )
+
+    bearish = (
+        wma_bearish
+        and macd_bearish
+        and volume_confirmed
+    )
 
     if bullish:
         action = "CALL BUY"
+
     elif bearish:
         action = "PUT BUY"
+
     else:
-        raise ValueError("All three same-direction conditions are not satisfied.")
+        raise ValueError(
+            "All three same-direction conditions are not satisfied."
+        )
 
     if _normalize_action(payload.get("action")) != action:
-        raise ValueError("Signal action does not match the validated conditions.")
+        raise ValueError(
+            "Signal action does not match the validated conditions."
+        )
 
     lookback = payload.get("volume_lookback")
+
     if lookback != VOLUME_LOOKBACK:
-        raise ValueError("Volume average must use the previous 20 candles.")
+        raise ValueError(
+            "Volume average must use the previous 20 candles."
+        )
 
     event_id = f"{SYMBOL}:{TIMEFRAME}:{candle_time}"
 
@@ -238,7 +282,9 @@ def _validate_event(payload):
         "wma8": float(values["wma8"]),
 
         "previous_macd": float(values["previous_macd"]),
-        "previous_macd_signal": float(values["previous_macd_signal"]),
+        "previous_macd_signal": float(
+            values["previous_macd_signal"]
+        ),
         "macd": float(values["macd"]),
         "macd_signal": float(values["macd_signal"]),
 
@@ -320,13 +366,11 @@ def enqueue_wma_macd_volume_notification(payload):
     signal = _validate_event(payload)
     signal_id = str(uuid.uuid4())
 
-    # Validate message formatting before inserting anything.
     _signal_message(signal, signal_id)
 
     with get_db_connection() as conn:
         _ensure_notification_tables(conn)
 
-        # Concurrent monitor cycles serialize on this candle's event key.
         conn.execute(
             "SELECT pg_advisory_xact_lock(hashtext(%s))",
             (signal["event_id"],),
@@ -388,7 +432,6 @@ def enqueue_wma_macd_volume_notification(payload):
     return True
 
 
-# Compatibility: old imports still work, but old WMA-only payloads fail validation.
 def enqueue_wma_signal_notification(payload):
     return enqueue_wma_macd_volume_notification(payload)
 
@@ -479,12 +522,14 @@ def _schedule_outbox_retry(signal_id, reason=None):
 
 
 def _mark_outbox_discarded(signal_id, reason):
+    """Mark an invalid/legacy event as processed without NULL timestamps."""
+
     with get_db_connection() as conn:
         conn.execute(
             """
             UPDATE mm_signal_outbox
             SET status = 'sent',
-                next_attempt_at = NULL,
+                next_attempt_at = NOW(),
                 completed_at = NOW()
             WHERE signal_id = %s
             """,
@@ -542,7 +587,6 @@ def _deliver_one():
 
         payload = _json_payload(event["payload"])
 
-    # Old WMA-only and trade-setup notifications are never sent.
     if payload.get("notification_type") != "WMA_MACD_VOLUME":
         _mark_outbox_discarded(
             signal_id,
@@ -565,6 +609,7 @@ def _deliver_one():
     try:
         users = get_all_telegram_users()
         recipients = _sync_google_sheet_users_to_pg(users)
+
     except Exception as exc:
         log.exception("Unable to load Telegram recipients.")
         _schedule_outbox_retry(signal_id, str(exc)[:300])
@@ -685,12 +730,15 @@ def _deliver_one():
             (signal_id,),
         ).fetchone()["n"]
 
+        # IMPORTANT:
+        # mm_signal_outbox.next_attempt_at is NOT NULL.
+        # Never assign NULL to this column.
         conn.execute(
             """
             UPDATE mm_signal_outbox
             SET status = %s,
                 next_attempt_at = CASE
-                    WHEN %s = 0 THEN NULL
+                    WHEN %s = 0 THEN NOW()
                     ELSE NOW() + INTERVAL '2 minutes'
                 END,
                 completed_at = CASE
@@ -731,11 +779,13 @@ class NotificationWorker:
             return
 
         self._stop.clear()
+
         self._thread = threading.Thread(
             target=self._run,
             name="mm-notifications",
             daemon=True,
         )
+
         self._thread.start()
 
         log.info("WMA+MACD+Volume Telegram worker started.")
@@ -752,6 +802,7 @@ class NotificationWorker:
         while not self._stop.is_set():
             try:
                 worked = _deliver_one()
+
             except Exception:
                 log.exception("Notification worker cycle failed.")
                 worked = False
