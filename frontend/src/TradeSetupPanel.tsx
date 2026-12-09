@@ -24,7 +24,7 @@ interface Card {
     color: string;
     blockers: string[];
     checks: Check[];
-    execution: {
+    execution?: {
         max_loss: number | null;
         lot_size?: number;
         legs: {
@@ -62,7 +62,7 @@ export default function TradeSetupPanel({
     const [budget, setBudget] = useState("");
     const [now, setNow] = useState(Date.now());
 
-    // Existing clock update.
+    // Clock update for market-data freshness.
     useEffect(() => {
         const id = setInterval(() => {
             setNow(Date.now());
@@ -71,12 +71,11 @@ export default function TradeSetupPanel({
         return () => clearInterval(id);
     }, []);
 
-    // Save recorder settings and fetch actual setup scores.
+    // Fetch actual trade setup scores.
+    // No recorder-config POST is required for dashboard display.
     useEffect(() => {
         let active = true;
-
         let timer: ReturnType<typeof setTimeout> | undefined;
-
         let controller: AbortController | undefined;
 
         setData(null);
@@ -90,16 +89,10 @@ export default function TradeSetupPanel({
             }, 60000);
 
             try {
-                // Build config payload.
-                // IMPORTANT:
-                // Do not send risk_budget when the input is blank.
-                const configPayload: {
-                    expiry?: string;
-                    risk_budget?: number;
-                } = {};
+                const q = new URLSearchParams();
 
                 if (expiry.trim()) {
-                    configPayload.expiry = expiry.trim();
+                    q.set("expiry", expiry.trim());
                 }
 
                 const numericBudget = Number(budget);
@@ -109,75 +102,52 @@ export default function TradeSetupPanel({
                     Number.isFinite(numericBudget) &&
                     numericBudget > 0
                 ) {
-                    configPayload.risk_budget = numericBudget;
-                }
-
-                // Persist current dashboard settings.
-                const configResponse = await fetch(
-                    apiUrl(
-                        "/api/signals/trade-setups/recorder-config"
-                    ),
-                    {
-                        method: "POST",
-                        headers: {
-                            "Content-Type": "application/json",
-                        },
-                        body: JSON.stringify(configPayload),
-                        signal: controller.signal,
-                    }
-                );
-
-                if (!configResponse.ok) {
-                    const configError =
-                        await configResponse.json().catch(() => ({}));
-
-                    throw new Error(
-                        typeof configError.detail === "string"
-                            ? configError.detail
-                            : "Could not save recorder settings"
-                    );
-                }
-
-                // Fetch existing Trade Setup data.
-                const q = new URLSearchParams();
-
-                if (expiry) {
-                    q.set("expiry", expiry);
-                }
-
-                if (
-                    budget.trim() !== "" &&
-                    Number.isFinite(numericBudget) &&
-                    numericBudget > 0
-                ) {
                     q.set("risk_budget", String(numericBudget));
                 }
 
-                const response = await fetch(
-                    `${apiUrl("/api/signals/trade-setups")}?${q}`,
-                    {
-                        signal: controller.signal,
-                    }
-                );
+                const endpoint =
+                    `${apiUrl("/api/signals/trade-setups")}?${q.toString()}`;
 
-                const result = await response.json();
+                const response = await fetch(endpoint, {
+                    method: "GET",
+                    headers: {
+                        Accept: "application/json",
+                    },
+                    signal: controller.signal,
+                });
+
+                const result = await response
+                    .json()
+                    .catch(() => null);
 
                 if (!response.ok) {
-                    throw new Error(
-                        typeof result.detail === "string"
+                    const detail =
+                        result &&
+                            typeof result.detail === "string"
                             ? result.detail
-                            : "Setup inputs unavailable"
+                            : response.status === 404
+                                ? "Trade Setup API endpoint not found (404). Check backend route registration."
+                                : `Trade Setup API error: HTTP ${response.status}`;
+
+                    throw new Error(detail);
+                }
+
+                if (
+                    !result ||
+                    typeof result !== "object" ||
+                    !Array.isArray(result.cards)
+                ) {
+                    throw new Error(
+                        "Invalid Trade Setup API response. Expected cards array."
                     );
                 }
 
                 if (active) {
-                    setData(result);
+                    setData(result as Data);
                     setError("");
                 }
             } catch (e) {
                 if (active) {
-                    setData(null);
-
                     setError(
                         e instanceof Error
                             ? e.message
@@ -207,12 +177,14 @@ export default function TradeSetupPanel({
         };
     }, [expiry, budget]);
 
-    // Existing freshness validation.
+    // Validate actual market-data freshness.
     const fresh =
         !error &&
         data?.status === "fresh" &&
         data.quote_time != null &&
-        now / 1000 - data.quote_time <= 90;
+        Number.isFinite(data.quote_time) &&
+        now / 1000 - data.quote_time <= 90 &&
+        now / 1000 >= data.quote_time;
 
     return (
         <section className="panel trade-action-panel">
@@ -240,12 +212,14 @@ export default function TradeSetupPanel({
 
                 {names.map((name) => {
                     const card = data?.cards.find(
-                        (c) => c.action === name
+                        (c) =>
+                            c.action?.trim().toUpperCase() === name
                     );
 
-                    const score = fresh
-                        ? card?.score
-                        : null;
+                    const score =
+                        fresh && card
+                            ? card.score
+                            : null;
 
                     return (
                         <article
@@ -266,14 +240,15 @@ export default function TradeSetupPanel({
                             </b>
 
                             <span>
-                                {fresh
-                                    ? card?.status || "NO TRADE"
-                                    : "NO TRADE · DATA UNAVAILABLE"}
+                                {!data
+                                    ? "LOADING DATA"
+                                    : !fresh
+                                        ? "NO TRADE · DATA UNAVAILABLE"
+                                        : card?.status || "NO TRADE"}
                             </span>
 
                             {card && (
                                 <>
-
                                     <small>
                                         Coverage {card.known_weight}/100 ·{" "}
                                         {card.matched_weight ?? "—"}/
@@ -301,13 +276,12 @@ export default function TradeSetupPanel({
                                     )}
 
                                     <details>
-
                                         <summary>
                                             Conditions / reasons
                                         </summary>
 
                                         <ul>
-                                            {card.checks.map((c) => (
+                                            {(card.checks || []).map((c) => (
                                                 <li
                                                     key={c.name}
                                                     title={c.detail}
@@ -339,13 +313,13 @@ export default function TradeSetupPanel({
                                             </p>
                                         ) : null}
 
-                                        {card.blockers.map((b) => (
+                                        {(card.blockers || []).map((b) => (
                                             <p key={b}>
                                                 {b}
                                             </p>
                                         ))}
 
-                                        {card.execution.legs.map(
+                                        {(card.execution?.legs || []).map(
                                             (l, i) => (
                                                 <div key={i}>
                                                     {l.side} {l.strike}{" "}
@@ -359,7 +333,7 @@ export default function TradeSetupPanel({
 
                                         <p>
                                             Estimated max loss / lot:{" "}
-                                            {card.execution.max_loss == null
+                                            {card.execution?.max_loss == null
                                                 ? "—"
                                                 : `₹${card.execution.max_loss.toLocaleString(
                                                     "en-IN"
@@ -367,9 +341,7 @@ export default function TradeSetupPanel({
                                             · excludes charges/slippage;
                                             margin not verified.
                                         </p>
-
                                     </details>
-
                                 </>
                             )}
 
@@ -396,7 +368,8 @@ export default function TradeSetupPanel({
                         ? "Loading actual market inputs…"
                         : !fresh
                             ? "Market data stale — no active setup."
-                            : "Live snapshot · unavailable checks excluded from denominator; coverage disclosed.")}
+                            : data.note ||
+                            "Live snapshot · unavailable checks excluded from denominator; coverage disclosed.")}
             </p>
 
             {data && (
