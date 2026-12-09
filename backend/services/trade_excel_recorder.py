@@ -1,29 +1,31 @@
 
-"""MarketMind AI WMA direction monitor.
+"""MarketMind AI WMA + MACD + Volume crossover monitor.
 
-The legacy TradeExcelRecorder name is retained for import compatibility.
+Legacy TradeExcelRecorder name retained for import compatibility.
 No Excel files are created or modified.
 
 Signal source:
     Actual Kite NIFTY_FUT candles
     Completed 15-minute candles only
 
-Rules:
-    WMA8 - MA8 >= 5  -> CALL BUY
-    WMA8 - MA8 <= -5 -> PUT BUY
-    Otherwise         -> HOLD
+CALL BUY:
+    WMA8 crosses above SMA8
+    MACD line crosses above MACD signal line
+    Latest volume > average volume of previous 20 candles
 
-The PostgreSQL state in notification_service.py controls baseline
-and direction-change notifications.
+PUT BUY:
+    WMA8 crosses below SMA8
+    MACD line crosses below MACD signal line
+    Latest volume > average volume of previous 20 candles
+
+All three conditions must occur on the same completed candle.
 """
 
 import logging
 import math
 import threading
-import time
-import uuid
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter
@@ -31,7 +33,7 @@ from fastapi import APIRouter
 from .chart_service import get_chart_data
 
 
-log = logging.getLogger("marketmind.wma_recorder")
+log = logging.getLogger("marketmind.wma_macd_volume")
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -40,6 +42,10 @@ TIMEFRAME = "15m"
 CANDLE_SECONDS = 15 * 60
 
 POLL_SECONDS = 10
+MACD_FAST = 12
+MACD_SLOW = 26
+MACD_SIGNAL = 9
+VOLUME_LOOKBACK = 20
 
 
 # ---------------------------------------------------------------------
@@ -47,8 +53,6 @@ POLL_SECONDS = 10
 # ---------------------------------------------------------------------
 
 class RecorderConfig:
-    """Compatibility configuration; expiry/risk budget are not used."""
-
     def __init__(self, enabled=True, poll_seconds=POLL_SECONDS):
         self.enabled = bool(enabled)
         self.poll_seconds = max(5, int(poll_seconds))
@@ -59,11 +63,7 @@ _config = RecorderConfig()
 
 
 def initialize_db():
-    """Compatibility function retained for existing startup imports.
-
-    This WMA monitor does not need a SQLite database.
-    Direction state is stored in PostgreSQL by notification_service.
-    """
+    """Retained for compatibility. No local SQLite/Excel database used."""
     return True
 
 
@@ -74,7 +74,9 @@ def read_config():
             "poll_seconds": _config.poll_seconds,
             "instrument": SYMBOL,
             "timeframe": TIMEFRAME,
-            "mode": "WMA_DIRECTION_ONLY",
+            "mode": "WMA_MACD_VOLUME_CROSSOVER",
+            "macd": "12,26,9",
+            "volume_average_candles": VOLUME_LOOKBACK,
             "excel_enabled": False,
         }
 
@@ -86,27 +88,19 @@ def save_config(data):
         raise ValueError("Configuration must be a dictionary.")
 
     with _config_lock:
-        enabled = data.get("enabled", _config.enabled)
-        poll_seconds = data.get(
-            "poll_seconds",
-            _config.poll_seconds,
-        )
-
         _config = RecorderConfig(
-            enabled=enabled,
-            poll_seconds=poll_seconds,
+            enabled=data.get("enabled", _config.enabled),
+            poll_seconds=data.get("poll_seconds", _config.poll_seconds),
         )
-
         return read_config()
 
 
 def save_expiry_only(expiry):
-    """Legacy compatibility; expiry is not used by WMA monitoring."""
     return read_config()
 
 
 # ---------------------------------------------------------------------
-# WMA CALCULATION
+# NUMERIC + CANDLE HELPERS
 # ---------------------------------------------------------------------
 
 def _numeric(value):
@@ -130,75 +124,92 @@ def _completed_candles(candles):
 
         candle_time = candle.get("time")
         close = candle.get("close")
+        volume = candle.get("volume")
 
-        if not _numeric(candle_time) or not _numeric(close):
+        if not all(_numeric(v) for v in (candle_time, close, volume)):
+            continue
+
+        if float(close) <= 0 or float(volume) < 0:
             continue
 
         if float(candle_time) + CANDLE_SECONDS <= now_epoch:
-            completed.append(candle)
+            completed.append({
+                "time": float(candle_time),
+                "close": float(close),
+                "volume": float(volume),
+            })
 
-    completed.sort(key=lambda item: float(item["time"]))
-    return completed
-
-
-def _calculate_ma8_wma8(candles):
-    """Calculate SMA8 and linearly weighted WMA8 from completed closes."""
-
-    if len(candles) < 8:
-        return None, None
-
-    closes = [float(candle["close"]) for candle in candles[-8:]]
-
-    if not all(math.isfinite(value) for value in closes):
-        return None, None
-
-    ma8 = sum(closes) / 8.0
-
-    # Oldest close has weight 1; newest close has weight 8.
-    weights = range(1, 9)
-    weighted_sum = sum(
-        close * weight
-        for close, weight in zip(closes, weights)
-    )
-    wma8 = weighted_sum / sum(weights)
-
-    return ma8, wma8
-
-
-def _classify_gap(gap):
-    if not _numeric(gap):
-        return "WAITING"
-
-    if abs(float(gap)) < 0.000001:
-        return "EQUAL"
-
-    if gap >= 5:
-        return "CALL BUY"
-
-    if gap <= -5:
-        return "PUT BUY"
-
-    return "HOLD"
+    # Remove duplicate timestamps and sort chronologically.
+    unique = {item["time"]: item for item in completed}
+    return [unique[key] for key in sorted(unique)]
 
 
 # ---------------------------------------------------------------------
-# KITE DATA
+# INDICATOR CALCULATIONS
+# ---------------------------------------------------------------------
+
+def _ema(values, period):
+    """EMA using the first input value as its initial seed."""
+    if len(values) < period:
+        return []
+
+    alpha = 2.0 / (period + 1.0)
+    output = [float(values[0])]
+
+    for value in values[1:]:
+        output.append(
+            output[-1] + alpha * (float(value) - output[-1])
+        )
+
+    return output
+
+
+def _sma_wma8(values):
+    if len(values) < 8:
+        return None, None
+
+    last = [float(value) for value in values[-8:]]
+    sma = sum(last) / 8.0
+
+    # Oldest value weight 1; newest value weight 8.
+    wma = sum(
+        value * weight
+        for value, weight in zip(last, range(1, 9))
+    ) / 36.0
+
+    return sma, wma
+
+
+def _macd(values):
+    """Return MACD line and signal line arrays using 12,26,9."""
+    if len(values) < MACD_SLOW + MACD_SIGNAL:
+        return [], []
+
+    fast = _ema(values, MACD_FAST)
+    slow = _ema(values, MACD_SLOW)
+
+    if not fast or not slow or len(fast) != len(slow):
+        return [], []
+
+    macd_line = [
+        fast_value - slow_value
+        for fast_value, slow_value in zip(fast, slow)
+    ]
+
+    signal_line = _ema(macd_line, MACD_SIGNAL)
+
+    if len(signal_line) != len(macd_line):
+        return [], []
+
+    return macd_line, signal_line
+
+
+# ---------------------------------------------------------------------
+# CROSSOVER SNAPSHOT
 # ---------------------------------------------------------------------
 
 def get_wma_snapshot():
-    """Read actual Kite futures candles and calculate the current WMA state."""
-
-    result = {
-        "source": "kite",
-        "wma_source": "kite",
-        "wma_instrument": SYMBOL,
-        "wma_timeframe": TIMEFRAME,
-        "ma8": None,
-        "wma8": None,
-        "wma_gap": None,
-        "wma_signal": "WAITING",
-        "signal_time": datetime.now(IST).isoformat(),
-    }
+    """Calculate all three conditions from actual completed Kite candles."""
 
     chart = get_chart_data(
         symbol=SYMBOL,
@@ -218,39 +229,128 @@ def get_wma_snapshot():
 
     candles = _completed_candles(chart.get("candles"))
 
-    if len(candles) < 8:
+    minimum = max(30, VOLUME_LOOKBACK + 1)
+
+    if len(candles) < minimum:
         raise ValueError(
-            "Fewer than 8 completed NIFTY_FUT 15-minute candles."
+            f"At least {minimum} completed candles with volume are required."
         )
 
-    ma8, wma8 = _calculate_ma8_wma8(candles)
+    closes = [item["close"] for item in candles]
+    volumes = [item["volume"] for item in candles]
 
-    if not _numeric(ma8) or not _numeric(wma8):
-        raise ValueError("Unable to calculate valid MA8/WMA8.")
+    # WMA8/SMA8 crossover: previous completed candle vs latest.
+    previous_sma8, previous_wma8 = _sma_wma8(closes[:-1])
+    current_sma8, current_wma8 = _sma_wma8(closes)
 
-    gap = wma8 - ma8
+    if None in (
+        previous_sma8,
+        previous_wma8,
+        current_sma8,
+        current_wma8,
+    ):
+        raise ValueError("Unable to calculate WMA8/SMA8.")
 
-    result.update({
-        "ma8": float(ma8),
-        "wma8": float(wma8),
-        "wma_gap": float(gap),
-        "wma_signal": _classify_gap(gap),
-        # Timestamp of the latest completed candle.
+    wma_bullish = (
+        previous_wma8 <= previous_sma8
+        and current_wma8 > current_sma8
+    )
+    wma_bearish = (
+        previous_wma8 >= previous_sma8
+        and current_wma8 < current_sma8
+    )
+
+    # MACD crossover: previous completed candle vs latest.
+    macd_line, macd_signal = _macd(closes)
+
+    if len(macd_line) < 2 or len(macd_signal) < 2:
+        raise ValueError("Insufficient data for MACD(12,26,9).")
+
+    previous_macd = macd_line[-2]
+    current_macd = macd_line[-1]
+    previous_macd_signal = macd_signal[-2]
+    current_macd_signal = macd_signal[-1]
+
+    macd_bullish = (
+        previous_macd <= previous_macd_signal
+        and current_macd > current_macd_signal
+    )
+    macd_bearish = (
+        previous_macd >= previous_macd_signal
+        and current_macd < current_macd_signal
+    )
+
+    # Latest candle volume compared with the preceding 20 candles.
+    previous_volumes = volumes[-(VOLUME_LOOKBACK + 1):-1]
+
+    if len(previous_volumes) != VOLUME_LOOKBACK:
+        raise ValueError("Insufficient candles for average volume.")
+
+    average_volume = sum(previous_volumes) / VOLUME_LOOKBACK
+    current_volume = volumes[-1]
+
+    volume_confirmed = current_volume > average_volume
+
+    bullish = wma_bullish and macd_bullish and volume_confirmed
+    bearish = wma_bearish and macd_bearish and volume_confirmed
+
+    if bullish:
+        action = "CALL BUY"
+    elif bearish:
+        action = "PUT BUY"
+    else:
+        action = "HOLD"
+
+    latest = candles[-1]
+    previous = candles[-2]
+
+    candle_epoch = int(latest["time"])
+
+    return {
+        "notification_type": "WMA_MACD_VOLUME",
+        "source": "kite",
+        "instrument": SYMBOL,
+        "timeframe": TIMEFRAME,
+
+        "candle_time": candle_epoch,
         "signal_time": datetime.fromtimestamp(
-            float(candles[-1]["time"]),
+            candle_epoch,
             tz=IST,
         ).isoformat(),
-    })
 
-    return result
+        "previous_candle_time": int(previous["time"]),
+
+        "previous_sma8": previous_sma8,
+        "previous_wma8": previous_wma8,
+        "sma8": current_sma8,
+        "wma8": current_wma8,
+
+        "previous_macd": previous_macd,
+        "previous_macd_signal": previous_macd_signal,
+        "macd": current_macd,
+        "macd_signal": current_macd_signal,
+
+        "volume": current_volume,
+        "average_volume": average_volume,
+        "volume_lookback": VOLUME_LOOKBACK,
+
+        "wma_bullish_cross": wma_bullish,
+        "wma_bearish_cross": wma_bearish,
+        "macd_bullish_cross": macd_bullish,
+        "macd_bearish_cross": macd_bearish,
+        "volume_confirmed": volume_confirmed,
+
+        "action": action,
+        "unique_id": f"{SYMBOL}-{TIMEFRAME}-{candle_epoch}",
+    }
 
 
 # ---------------------------------------------------------------------
-# WMA RECORDER
+# MONITOR
 # ---------------------------------------------------------------------
 
 class TradeExcelRecorder:
-    """Legacy class name; now only monitors WMA direction."""
+    """Legacy class name retained; monitors crossover events only."""
 
     def __init__(self):
         self._stop = threading.Event()
@@ -262,16 +362,15 @@ class TradeExcelRecorder:
             return
 
         self._stop.clear()
-
         self._thread = threading.Thread(
             target=self._run,
-            name="mm-wma-direction-monitor",
+            name="mm-wma-macd-volume-monitor",
             daemon=True,
         )
         self._thread.start()
 
         log.info(
-            "WMA direction monitor started. Symbol=%s Timeframe=%s",
+            "WMA+MACD+Volume monitor started. Symbol=%s Timeframe=%s",
             SYMBOL,
             TIMEFRAME,
         )
@@ -282,65 +381,57 @@ class TradeExcelRecorder:
         if self._thread:
             self._thread.join(timeout=10)
 
-        log.info("WMA direction monitor stopped.")
+        log.info("WMA+MACD+Volume monitor stopped.")
 
     def record_once(self):
-        """One WMA calculation and optional transition enqueue."""
-
         try:
             snapshot = get_wma_snapshot()
-
-            action = snapshot["wma_signal"]
-            gap = snapshot["wma_gap"]
+            action = snapshot["action"]
 
             log_key = (
+                snapshot["candle_time"],
                 action,
-                round(gap, 3),
+                snapshot["wma_bullish_cross"],
+                snapshot["wma_bearish_cross"],
+                snapshot["macd_bullish_cross"],
+                snapshot["macd_bearish_cross"],
+                snapshot["volume_confirmed"],
             )
 
             if log_key != self._last_log_key:
                 log.info(
-                    "WMA status. Instrument=%s Timeframe=%s "
-                    "MA8=%.2f WMA8=%.2f Gap=%.2f Signal=%s",
-                    SYMBOL,
-                    TIMEFRAME,
-                    snapshot["ma8"],
-                    snapshot["wma8"],
-                    gap,
+                    "15m crossover check: action=%s WMA=%.4f SMA=%.4f "
+                    "MACD=%.5f MACD_SIGNAL=%.5f VOL=%.0f AVG_VOL=%.0f",
                     action,
+                    snapshot["wma8"],
+                    snapshot["sma8"],
+                    snapshot["macd"],
+                    snapshot["macd_signal"],
+                    snapshot["volume"],
+                    snapshot["average_volume"],
                 )
                 self._last_log_key = log_key
 
-            # HOLD and EQUAL are not direction notifications.
             if action not in ("CALL BUY", "PUT BUY"):
                 return False
 
-            # Import inside method to avoid circular imports.
             from .notification_service import (
-                enqueue_wma_signal_notification,
+                enqueue_wma_macd_volume_notification,
             )
 
-            # Every valid direction reading is passed to PostgreSQL.
-            # PostgreSQL suppresses the first baseline and repeated
-            # direction, and queues only CALL <-> PUT transitions.
-            snapshot["unique_id"] = (
-                f"NIFTY_FUT-15m-{uuid.uuid4().hex}"
-            )
-
-            queued = enqueue_wma_signal_notification(snapshot)
+            queued = enqueue_wma_macd_volume_notification(snapshot)
 
             if queued:
                 log.info(
-                    "WMA direction transition queued for Telegram. "
-                    "Action=%s Gap=%.2f",
+                    "WMA+MACD+Volume event queued. Action=%s Candle=%s",
                     action,
-                    gap,
+                    snapshot["candle_time"],
                 )
 
             return bool(queued)
 
         except Exception:
-            log.exception("WMA monitor cycle failed.")
+            log.exception("WMA+MACD+Volume monitor cycle failed.")
             return False
 
     def _run(self):
@@ -356,7 +447,7 @@ class TradeExcelRecorder:
 
 
 # ---------------------------------------------------------------------
-# SINGLETON + LEGACY ROUTER COMPATIBILITY
+# SINGLETON + ROUTER COMPATIBILITY
 # ---------------------------------------------------------------------
 
 trade_excel_recorder = TradeExcelRecorder()
@@ -387,7 +478,6 @@ def replace_recorder_config(payload: dict):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-# Retain the old startup function name if another module imports it.
 def start_trade_excel_recorder():
     trade_excel_recorder.start()
 
