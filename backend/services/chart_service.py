@@ -1,6 +1,14 @@
 
 """Kite historical candles and actual Kite quote snapshots.
 No synthetic prices or generated market data.
+
+Live dashboard indicators:
+- Use actual Kite LTP for the currently forming candle.
+- Recalculate indicators from the live LTP.
+- Preserve original Kite OHLCV candles in the API response.
+- Never modify completed candles with a later LTP.
+
+Telegram notifications continue using completed candles only.
 """
 
 import time
@@ -31,6 +39,17 @@ INTERVALS = {
     "W": "day"
 }
 
+CANDLE_SECONDS = {
+    "1m": 60,
+    "3m": 180,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1H": 3600,
+    "1D": 86400,
+    "W": 604800
+}
+
 INDEX_INSTRUMENTS = {
     "NIFTY": ("NSE", "NIFTY 50", "NIFTY 50 · NIFTY spot"),
     "BANKNIFTY": ("NSE", "NIFTY BANK", "BANK NIFTY · BANKNIFTY spot"),
@@ -47,9 +66,6 @@ _history_cache = {}
 _lock = Lock()
 _instrument_cache_lock = Lock()
 
-# Separate exchange caches.
-# oi_signal.instruments() intentionally loads only NFO.
-# The chart service must load NSE, BSE, NFO and MCX independently.
 _exchange_instrument_cache = {}
 
 
@@ -272,6 +288,112 @@ def normalize_records(records):
 
 
 # ---------------------------------------------------------
+# QUOTE VALIDATION
+# ---------------------------------------------------------
+
+def valid_price(value):
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
+
+
+# ---------------------------------------------------------
+# LIVE INDICATOR PRICE
+# ---------------------------------------------------------
+
+def prepare_live_indicator_candles(
+    candles,
+    ltp,
+    quote,
+    now,
+    timeframe
+):
+    """
+    Create an indicator-only candle list.
+
+    If the last Kite candle is still forming and the Kite quote
+    timestamp is fresh, its close is replaced by the actual LTP.
+
+    Original API OHLCV candles are never changed.
+
+    This function does not create OHLCV candles, volume, highs,
+    lows, or prices.
+    """
+
+    result = [dict(c) for c in candles]
+
+    metadata = {
+        "live_indicator_applied": False,
+        "live_indicator_price": None,
+        "live_indicator_candle_time": None,
+        "live_indicator_source": "historical_kite_close",
+    }
+
+    if not result:
+        return result, metadata
+
+    if timeframe not in CANDLE_SECONDS:
+        return result, metadata
+
+    if not valid_price(ltp):
+        return result, metadata
+
+    # Verify that Kite supplied a recent quote timestamp.
+    raw_timestamp = quote.get("timestamp")
+
+    if raw_timestamp is None:
+        return result, metadata
+
+    try:
+        quote_timestamp = shared.provider_time(raw_timestamp)
+    except Exception:
+        return result, metadata
+
+    if quote_timestamp is None:
+        return result, metadata
+
+    quote_age = now.timestamp() - quote_timestamp
+
+    # Do not calculate live indicators from stale or future quotes.
+    if not (-5 <= quote_age <= 90):
+        return result, metadata
+
+    last = result[-1]
+    candle_time = last.get("time")
+    step = CANDLE_SECONDS[timeframe]
+
+    if not isinstance(candle_time, (int, float)):
+        return result, metadata
+
+    current_time = now.timestamp()
+
+    # The last candle must be the currently forming candle.
+    # Never overwrite a completed historical candle with LTP.
+    candle_is_forming = (
+        candle_time <= current_time < candle_time + step
+    )
+
+    if not candle_is_forming:
+        return result, metadata
+
+    # Replace only the close in this private indicator copy.
+    # The original OHLCV response remains unchanged.
+    result[-1]["close"] = float(ltp)
+
+    metadata.update({
+        "live_indicator_applied": True,
+        "live_indicator_price": float(ltp),
+        "live_indicator_candle_time": int(candle_time),
+        "live_indicator_source": "actual_kite_ltp",
+    })
+
+    return result, metadata
+
+
+# ---------------------------------------------------------
 # QUOTE FRESHNESS
 # ---------------------------------------------------------
 
@@ -301,16 +423,7 @@ def quote_metadata(quote, candles, now, timeframe):
 
     last = candles[-1]["time"]
 
-    step = {
-        "1m": 60,
-        "3m": 180,
-        "5m": 300,
-        "15m": 900,
-        "30m": 1800,
-        "1H": 3600,
-        "1D": 86400,
-        "W": 604800
-    }[timeframe]
+    step = CANDLE_SECONDS[timeframe]
 
     candle_recent = (
         0 <= now.timestamp() - last <= step + 120
@@ -343,8 +456,9 @@ def quote_metadata(quote, candles, now, timeframe):
             "not WebSocket ticks"
         ),
         indicator_source=(
-            "Calculated from actual Kite historical OHLCV; "
-            "not fetched as Kite chart studies"
+            "Actual Kite historical OHLCV; "
+            "current forming candle uses fresh actual Kite LTP "
+            "when available"
         )
     )
 
@@ -356,7 +470,7 @@ def quote_metadata(quote, candles, now, timeframe):
 def resolve_instrument(kite, symbol, now):
     """Resolve the selected market to an actual Kite instrument."""
 
-    # NSE and BSE INDEX INSTRUMENTS
+    # NSE AND BSE INDEX INSTRUMENTS
     if symbol in INDEX_INSTRUMENTS:
 
         exchange, tradingsymbol, label = INDEX_INSTRUMENTS[symbol]
@@ -387,8 +501,7 @@ def resolve_instrument(kite, symbol, now):
                 False
             )
 
-        # Fallback: ask Kite's actual LTP endpoint for the
-        # instrument token. No token or price is invented.
+        # Fallback: ask Kite's actual LTP endpoint for the token.
         quote_key = f"{exchange}:{tradingsymbol}"
 
         try:
@@ -557,12 +670,15 @@ def get_chart_data(
                 kite = kite_client()
                 now = datetime.now(IST)
 
-                token, quote_key, instrument, volume_supported = (
-                    resolve_instrument(
-                        kite,
-                        symbol,
-                        now
-                    )
+                (
+                    token,
+                    quote_key,
+                    instrument,
+                    volume_supported
+                ) = resolve_instrument(
+                    kite,
+                    symbol,
+                    now
                 )
 
                 days = (
@@ -587,18 +703,7 @@ def get_chart_data(
                     loaded = time.monotonic()
 
                 else:
-                    step = (
-                        86400
-                        if timeframe in ("1D", "W")
-                        else {
-                            "1m": 60,
-                            "3m": 180,
-                            "5m": 300,
-                            "15m": 900,
-                            "30m": 1800,
-                            "1H": 3600
-                        }[timeframe]
-                    )
+                    step = CANDLE_SECONDS[timeframe]
 
                     start = datetime.fromtimestamp(
                         previous["candles"][-1]["time"] - 2 * step,
@@ -673,31 +778,21 @@ def get_chart_data(
                     else raw
                 )
 
-                # Fetch real current Kite quote.
+                # Fetch actual current Kite quote.
                 quote_response = kite.quote([quote_key])
                 quote = quote_response.get(quote_key, {})
 
                 ltp = quote.get("last_price")
                 close = (quote.get("ohlc") or {}).get("close")
 
-                if (
-                    not isinstance(ltp, (int, float))
-                    or isinstance(ltp, bool)
-                    or not math.isfinite(ltp)
-                    or ltp <= 0
-                ):
+                if not valid_price(ltp):
                     raise HTTPException(
                         503,
                         "Actual Kite LTP unavailable. "
                         "No candle-close substitution was used."
                     )
 
-                valid_close = (
-                    isinstance(close, (int, float))
-                    and not isinstance(close, bool)
-                    and math.isfinite(close)
-                    and close > 0
-                )
+                valid_close = valid_price(close)
 
                 change = (
                     ltp - close
@@ -710,11 +805,13 @@ def get_chart_data(
                     timeframe=timeframe,
                     source="kite",
                     data_mode=(
-                        "Actual Kite historical OHLCV + separate Kite LTP"
+                        "Actual Kite historical OHLCV + actual Kite LTP"
                     ),
                     instrument=instrument,
                     instrument_token=token,
                     quote_key=quote_key,
+
+                    # Original provider candles remain untouched.
                     candles=candles,
 
                     indicators=dict(
@@ -734,11 +831,49 @@ def get_chart_data(
                     fetched_at=datetime.now(IST).isoformat()
                 )
 
+                # -------------------------------------------------
+                # LIVE INDICATOR CALCULATION
+                # -------------------------------------------------
+
+                indicator_candles, live_metadata = (
+                    prepare_live_indicator_candles(
+                        candles=candles,
+                        ltp=ltp,
+                        quote=quote,
+                        now=datetime.now(IST),
+                        timeframe=timeframe
+                    )
+                )
+
+                # enrich() calculates EMA, WMA, MA, MACD, RSI etc.
+                # It receives the indicator-only candle copy.
+                # The original API candles are restored immediately
+                # afterwards so their OHLCV values remain authentic.
+                indicator_input = dict(full)
+                indicator_input["candles"] = indicator_candles
+
                 full = enrich(
-                    full,
+                    indicator_input,
                     volume_supported=volume_supported
                 )
 
+                # Restore original Kite OHLCV candles.
+                full["candles"] = candles
+
+                full.update(live_metadata)
+
+                full["indicator_calculation"] = (
+                    "Live indicators use actual Kite LTP for the "
+                    "currently forming candle when quote is fresh. "
+                    "Otherwise indicators use historical Kite closes."
+                )
+
+                full["telegram_calculation"] = (
+                    "Telegram notifications must continue using "
+                    "completed candles only."
+                )
+
+                # Quote freshness metadata.
                 full.update(
                     quote_metadata(
                         quote,
@@ -748,6 +883,8 @@ def get_chart_data(
                     )
                 )
 
+                # Latest tick uses original Kite candle OHLCV.
+                # Indicator values can reflect the live LTP overlay.
                 full["latest_tick"] = dict(
                     candles[-1],
                     ema9=full["indicators"]["ema9"],
@@ -760,10 +897,11 @@ def get_chart_data(
                 full["warmup_bars"] = len(candles)
 
                 full["comparison_note"] = (
-                    "Compare the identical spot/futures contract, "
-                    "timeframe, regular candles and indicator settings. "
-                    "Seeding/warm-up, forming candles and data delivery "
-                    "can differ from Kite UI."
+                    "For comparison with TradingView, use the identical "
+                    "instrument/contract, timeframe, candle session and "
+                    "indicator settings. Live dashboard indicators may "
+                    "use the current Kite LTP; completed-candle Telegram "
+                    "signals do not."
                 )
 
                 _cache[key] = (
