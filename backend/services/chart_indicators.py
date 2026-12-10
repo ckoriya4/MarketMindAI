@@ -197,10 +197,12 @@ def enrich(full, volume_supported=False):
     ind["rsi14"] = last(result["rsi14"])
 
     # --------------------------------------------------
-    # MACD 12 / 26 / 9
+    # MACD 6 / 26 / 9
+    # Zerodha settings: Fast EMA 6, Slow EMA 26,
+    # Signal EMA 9. Both EMA-based.
     # --------------------------------------------------
 
-    fast = ema(closes, 12)
+    fast = ema(closes, 6)
     slow = ema(closes, 26)
 
     macd = [
@@ -591,7 +593,7 @@ def enrich(full, volume_supported=False):
         "MA8 simple moving average; "
         "WMA8 weighted moving average; "
         "RSI/ATR Wilder smoothing; "
-        "MACD 12/26/9; "
+        "MACD 6/26/9 (EMA, EMA); "
         "Bollinger20 ±2 population SD; "
         "VWAP uses session typical price × actual volume; "
         "MFI uses 14-period positive/negative money flow; "
