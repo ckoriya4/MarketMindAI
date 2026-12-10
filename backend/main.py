@@ -8,7 +8,6 @@ import os
 import time
 
 from contextlib import asynccontextmanager
-from datetime import datetime
 from pathlib import Path
 from threading import Lock
 from typing import Optional
@@ -41,12 +40,12 @@ from .services.kite_stream import kite_stream
 
 from .services.option_chain import (
     get_dynamic_option_chain,
-    get_upcoming_expiries
+    get_upcoming_expiries,
 )
 
 from .services.option_chain_history import (
     get_option_history_dates,
-    get_historical_option_chain
+    get_historical_option_chain,
 )
 
 from .services.chart_service import get_chart_data
@@ -62,14 +61,13 @@ from .services.session_recorder import recorder
 from .services.stock_option_data import (
     collector as stock_oi_collector,
     scanner_quotes,
-    configure_constituents
+    configure_constituents,
 )
 
 from .services.weighted_setup import router as weighted_setup_router
 from .services.live_crude import router as live_crude_router
 from .services.trade_setups import router as trade_setup_router
 
-# NEW: Unified 8-Parameter Confluence Engine
 from .services.unified_confluence import router as unified_confluence_router
 
 from .services.oi_percent_reference import router as oi_reference_router
@@ -78,11 +76,12 @@ from .services.direct_alerts import install_direct_alerts
 from .services.kite_login import router as kite_login_router
 
 from .auth.router import router as auth_router
-
-# Telegram OTP authentication.
 from .auth.telegram_router import router as telegram_router
+
 from .services.telegram_service import configure_telegram_webhook
 
+# ATM Option ORB recorder.
+# Legacy module/class names are retained for compatibility.
 from .services.trade_excel_recorder import (
     router as trade_excel_router,
     trade_excel_recorder,
@@ -108,7 +107,7 @@ def get_allowed_origins():
 
     frontend_url = os.getenv(
         "FRONTEND_URL",
-        ""
+        "",
     ).strip().rstrip("/")
 
     if frontend_url:
@@ -116,7 +115,7 @@ def get_allowed_origins():
 
     extra_origins = os.getenv(
         "FRONTEND_ORIGINS",
-        ""
+        "",
     )
 
     for origin in extra_origins.split(","):
@@ -150,14 +149,14 @@ async def lifespan(app: FastAPI):
 
         print(
             "[MarketMind] Telegram webhook configured:",
-            configured
+            configured,
         )
 
     except Exception as exc:
 
         print(
             "[MarketMind] Telegram webhook startup warning:",
-            str(exc)
+            str(exc),
         )
 
     # -----------------------------------------------------
@@ -176,7 +175,7 @@ async def lifespan(app: FastAPI):
 
         print(
             "[MarketMind] Recorder startup warning:",
-            str(exc)
+            str(exc),
         )
 
     # -----------------------------------------------------
@@ -195,12 +194,12 @@ async def lifespan(app: FastAPI):
 
             started = kite_stream.start(
                 kite_manager.api_key,
-                kite_manager.access_token
+                kite_manager.access_token,
             )
 
             print(
                 "[MarketMind] Kite WebSocket start requested:",
-                started
+                started,
             )
 
         else:
@@ -214,7 +213,7 @@ async def lifespan(app: FastAPI):
 
         print(
             "[MarketMind] Kite startup error:",
-            str(exc)
+            str(exc),
         )
 
     # -----------------------------------------------------
@@ -233,7 +232,7 @@ async def lifespan(app: FastAPI):
 
         print(
             "[MarketMind] NIFTY option recorder startup warning:",
-            str(exc)
+            str(exc),
         )
 
     # -----------------------------------------------------
@@ -252,32 +251,11 @@ async def lifespan(app: FastAPI):
 
         print(
             "[MarketMind] Stock OI collector startup warning:",
-            str(exc)
+            str(exc),
         )
 
     # -----------------------------------------------------
-    # START SIGNAL NOTIFICATION WORKER
-    # -----------------------------------------------------
-
-    try:
-
-        from .services.notification_service import notification_worker
-
-        notification_worker.start()
-
-        print(
-            "[MarketMind] Notification worker started."
-        )
-
-    except Exception as exc:
-
-        print(
-            "[MarketMind] Notification worker startup warning:",
-            str(exc)
-        )
-
-    # -----------------------------------------------------
-    # START EXCEL SIGNAL RECORDER
+    # START ATM OPTION ORB RECORDER
     # -----------------------------------------------------
 
     try:
@@ -285,14 +263,14 @@ async def lifespan(app: FastAPI):
         trade_excel_recorder.start()
 
         print(
-            "[MarketMind] Trade Excel recorder started."
+            "[MarketMind] ATM Option ORB recorder started."
         )
 
     except Exception as exc:
 
         print(
-            "[MarketMind] Trade Excel recorder startup warning:",
-            str(exc)
+            "[MarketMind] ATM Option ORB startup warning:",
+            str(exc),
         )
 
     # -----------------------------------------------------
@@ -310,26 +288,7 @@ async def lifespan(app: FastAPI):
         )
 
         # -------------------------------------------------
-        # STOP NOTIFICATION WORKER
-        # -------------------------------------------------
-
-        try:
-
-            from .services.notification_service import notification_worker
-
-            await asyncio.to_thread(
-                notification_worker.stop
-            )
-
-        except Exception as exc:
-
-            print(
-                "[MarketMind] Notification worker shutdown warning:",
-                str(exc)
-            )
-
-        # -------------------------------------------------
-        # STOP EXCEL RECORDER
+        # STOP ATM OPTION ORB RECORDER
         # -------------------------------------------------
 
         try:
@@ -339,14 +298,14 @@ async def lifespan(app: FastAPI):
             )
 
             print(
-                "[MarketMind] Trade Excel recorder stopped."
+                "[MarketMind] ATM Option ORB recorder stopped."
             )
 
         except Exception as exc:
 
             print(
-                "[MarketMind] Trade Excel recorder shutdown error:",
-                str(exc)
+                "[MarketMind] ATM Option ORB shutdown error:",
+                str(exc),
             )
 
         # -------------------------------------------------
@@ -367,7 +326,7 @@ async def lifespan(app: FastAPI):
 
             print(
                 "[MarketMind] NIFTY option recorder shutdown warning:",
-                str(exc)
+                str(exc),
             )
 
         # -------------------------------------------------
@@ -382,7 +341,7 @@ async def lifespan(app: FastAPI):
 
             print(
                 "[KiteStream] Shutdown error:",
-                str(exc)
+                str(exc),
             )
 
         # -------------------------------------------------
@@ -397,7 +356,7 @@ async def lifespan(app: FastAPI):
 
             print(
                 "[MarketMind] Collector shutdown error:",
-                str(exc)
+                str(exc),
             )
 
         # -------------------------------------------------
@@ -414,7 +373,7 @@ async def lifespan(app: FastAPI):
 
             print(
                 "[MarketMind] Recorder shutdown error:",
-                str(exc)
+                str(exc),
             )
 
         print(
@@ -429,7 +388,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="MarketMind AI - Trading Intelligence Backend",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 
@@ -447,9 +406,7 @@ app.include_router(weighted_setup_router)
 app.include_router(live_crude_router)
 app.include_router(trade_setup_router)
 
-# NEW: Unified 8-Parameter Confluence API
 app.include_router(unified_confluence_router)
-
 app.include_router(oi_reference_router)
 
 app.include_router(kite_login_router)
@@ -460,7 +417,8 @@ app.include_router(auth_router)
 # Telegram OTP webhook route.
 app.include_router(telegram_router)
 
-# Excel recorder configuration API.
+# ORB recorder configuration/status routes.
+# Existing router import retained for compatibility.
 app.include_router(trade_excel_router)
 
 # NIFTY option snapshot recorder status API.
@@ -516,9 +474,9 @@ def constituents():
             response = requests.get(
                 "https://www.niftyindices.com/IndexConstituent/ind_nifty50list.csv",
                 headers={
-                    "User-Agent": "Mozilla/5.0"
+                    "User-Agent": "Mozilla/5.0",
                 },
-                timeout=12
+                timeout=12,
             )
 
             response.raise_for_status()
@@ -530,7 +488,7 @@ def constituents():
         members = [
             {
                 "symbol": row["Symbol"].strip(),
-                "sector": row.get("Industry", "").strip()
+                "sector": row.get("Industry", "").strip(),
             }
             for row in csv.DictReader(
                 io.StringIO(content)
@@ -560,7 +518,7 @@ def constituents():
             503,
             "Cannot load NIFTY 50 constituents. "
             "Download the official constituent CSV "
-            "as backend/nifty50.csv."
+            "as backend/nifty50.csv.",
         ) from None
 
 
@@ -577,7 +535,7 @@ def root():
     return {
         "app": "MarketMind AI API",
         "status": "online",
-        "docs_url": "/docs"
+        "docs_url": "/docs",
     }
 
 
@@ -591,7 +549,7 @@ def health():
     return {
         "status": "healthy",
         "kite_status": kite_manager.get_status(),
-        "kite_websocket": kite_stream.get_status()
+        "kite_websocket": kite_stream.get_status(),
     }
 
 
@@ -601,7 +559,7 @@ def health():
 
 @app.get("/api/market/quotes")
 def live_quotes(
-    symbols: Optional[str] = Query(None)
+    symbols: Optional[str] = Query(None),
 ):
 
     try:
@@ -618,7 +576,7 @@ def live_quotes(
             503,
             "Actual Kite stock quotes unavailable. "
             "Check token and connectivity; "
-            "no sample rows were substituted."
+            "no sample rows were substituted.",
         ) from None
 
 
@@ -628,7 +586,7 @@ def live_quotes(
 
 market_state = {
     "NIFTY_SPOT": 22859.14,
-    "BANKNIFTY_SPOT": 49112.60
+    "BANKNIFTY_SPOT": 49112.60,
 }
 
 
@@ -649,7 +607,7 @@ def update_spot(payload: SpotUpdate):
         "message": (
             f"Updated {symbol} spot to {payload.spot}"
         ),
-        "new_spot": payload.spot
+        "new_spot": payload.spot,
     }
 
 
@@ -661,7 +619,7 @@ def update_spot(payload: SpotUpdate):
 def expiries():
 
     return {
-        "expiries": get_upcoming_expiries()
+        "expiries": get_upcoming_expiries(),
     }
 
 
@@ -679,10 +637,10 @@ def option_chain(
     num_strikes: int = Query(
         25,
         ge=3,
-        le=50
+        le=50,
     ),
 
-    spot: Optional[float] = Query(None)
+    spot: Optional[float] = Query(None),
 
 ):
 
@@ -691,7 +649,7 @@ def option_chain(
         if spot is not None
         else market_state.get(
             symbol.upper(),
-            22859.14
+            22859.14,
         )
     )
 
@@ -699,7 +657,7 @@ def option_chain(
         symbol=symbol,
         expiry=expiry,
         num_strikes=num_strikes,
-        custom_spot=current_spot
+        custom_spot=current_spot,
     )
 
 
@@ -710,12 +668,12 @@ def option_chain(
 @app.get("/api/options/history/dates")
 def option_history_dates(
 
-    symbol: str = Query("NIFTY")
+    symbol: str = Query("NIFTY"),
 
 ):
 
     return get_option_history_dates(
-        symbol=symbol
+        symbol=symbol,
     )
 
 
@@ -735,8 +693,8 @@ def historical_option_chain(
     num_strikes: int = Query(
         7,
         ge=3,
-        le=50
-    )
+        le=50,
+    ),
 
 ):
 
@@ -744,7 +702,7 @@ def historical_option_chain(
         symbol=symbol,
         history_date=history_date,
         expiry=expiry,
-        num_strikes=num_strikes
+        num_strikes=num_strikes,
     )
 
 
@@ -762,10 +720,10 @@ def chart_candles(
     count: int = Query(
         60,
         ge=20,
-        le=1000
+        le=1000,
     ),
 
-    session: bool = Query(False)
+    session: bool = Query(False),
 
 ):
 
@@ -773,7 +731,7 @@ def chart_candles(
         symbol=symbol,
         timeframe=timeframe,
         count=count,
-        session=session
+        session=session,
     )
 
     token = data.get("instrument_token")
@@ -796,7 +754,7 @@ def option_chart_candles(
     option_type: str = Query("CE"),
     timeframe: str = Query("15m"),
     count: int = Query(1000, ge=20, le=1000),
-    session: bool = Query(True)
+    session: bool = Query(True),
 ):
 
     return get_option_chart_data(
@@ -806,7 +764,7 @@ def option_chart_candles(
         option_type=option_type,
         timeframe=timeframe,
         count=count,
-        session=session
+        session=session,
     )
 
 
@@ -819,14 +777,14 @@ def chart_tick(
 
     symbol: str = Query("NIFTY"),
 
-    timeframe: str = Query("5m")
+    timeframe: str = Query("5m"),
 
 ):
 
     data = get_chart_data(
         symbol=symbol,
         timeframe=timeframe,
-        count=2
+        count=2,
     )
 
     token = data.get("instrument_token")
@@ -836,7 +794,7 @@ def chart_tick(
 
     return {
         "latest_tick": data["latest_tick"],
-        "indicators": data["indicators"]
+        "indicators": data["indicators"],
     }
 
 
@@ -847,24 +805,24 @@ def chart_tick(
 @app.get("/api/chart/live")
 def chart_live(
 
-    symbol: str = Query("NIFTY")
+    symbol: str = Query("NIFTY"),
 
 ):
 
     if symbol not in (
         "NIFTY",
-        "NIFTY_FUT"
+        "NIFTY_FUT",
     ):
 
         raise HTTPException(
             422,
-            "Supported symbols: NIFTY, NIFTY_FUT"
+            "Supported symbols: NIFTY, NIFTY_FUT",
         )
 
     data = get_chart_data(
         symbol=symbol,
         timeframe="1m",
-        count=2
+        count=2,
     )
 
     token = data.get("instrument_token")
@@ -873,7 +831,7 @@ def chart_live(
 
         raise HTTPException(
             503,
-            "Instrument token unavailable"
+            "Instrument token unavailable",
         )
 
     kite_stream.subscribe(token)
@@ -884,7 +842,7 @@ def chart_live(
         **tick,
         "symbol": symbol,
         "instrument": data.get("instrument"),
-        "quote_key": data.get("quote_key")
+        "quote_key": data.get("quote_key"),
     }
 
 
@@ -896,7 +854,7 @@ allowed_origins = get_allowed_origins()
 
 print(
     "[CORS] Allowed origins:",
-    allowed_origins
+    allowed_origins,
 )
 
 # Wrap the complete FastAPI application.
@@ -909,7 +867,7 @@ app = CORSMiddleware(
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],
-    max_age=600
+    max_age=600,
 )
 
 
