@@ -1,23 +1,28 @@
 
 """PostgreSQL outbox + Google Sheets Telegram delivery.
 
-Only confirmed WMA8/SMA8 + MACD(12,26,9) + volume events
+Only confirmed WMA8/SMA8 gap + MACD(6,26,9) gap + volume
+events from actual completed NIFTY_FUT 15-minute Kite candles
 can generate Telegram notifications.
 
-Instrument: NIFTY_FUT
-Timeframe: 15m
-
 CALL BUY:
-    WMA8 crosses above SMA8
-    MACD line crosses above MACD signal
-    Current volume > previous 20-candle average volume
+    WMA8 - SMA8 >= 2
+    MACD line - MACD signal >= 2
+    Volume >= 2,000,000
+    Closest listed ITM NIFTY CE
 
 PUT BUY:
-    WMA8 crosses below SMA8
-    MACD line crosses below MACD signal
-    Current volume > previous 20-candle average volume
+    SMA8 - WMA8 >= 2
+    MACD signal - MACD line >= 2
+    Volume >= 2,000,000
+    Closest listed ITM NIFTY PE
 
-One event per completed candle is allowed.
+PostgreSQL persists the last notified direction.
+Repeated same-direction signals are suppressed across candles
+and application restarts. A new notification is queued only
+for the first valid direction or a CALL/PUT direction change.
+
+HOLD does not reset the last notified direction.
 """
 
 import json
@@ -40,7 +45,16 @@ IST = ZoneInfo("Asia/Kolkata")
 
 SYMBOL = "NIFTY_FUT"
 TIMEFRAME = "15m"
-VOLUME_LOOKBACK = 20
+CANDLE_SECONDS = 15 * 60
+
+MIN_MA_GAP = 2.0
+MIN_MACD_GAP = 2.0
+MIN_VOLUME = 2_000_000
+
+MACD_PERIODS = "6,26,9"
+
+OPTION_SYMBOL = "NIFTY"
+OPTION_MAX_AGE_SECONDS = 90
 
 ALLOWED_ACTIONS = {"CALL BUY", "PUT BUY"}
 
@@ -111,7 +125,7 @@ def _json_payload(payload):
 
 
 def _ensure_notification_tables(conn):
-    """Persist one unique event per instrument/timeframe/candle."""
+    """Create event history and persistent directional state tables."""
 
     conn.execute(
         """
@@ -121,6 +135,19 @@ def _ensure_notification_tables(conn):
             action TEXT NOT NULL,
             candle_time BIGINT NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """
+    )
+
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS mm_wma_macd_volume_state (
+            instrument TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            last_action TEXT NOT NULL,
+            last_candle_time BIGINT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (instrument, timeframe)
         )
         """
     )
@@ -149,20 +176,28 @@ def _validate_event(payload):
 
     candle_time = payload.get("candle_time")
 
-    if not isinstance(candle_time, int) or isinstance(candle_time, bool):
+    if (
+        not isinstance(candle_time, int)
+        or isinstance(candle_time, bool)
+        or candle_time <= 0
+    ):
         raise ValueError("Completed candle timestamp is invalid.")
 
+    if candle_time + CANDLE_SECONDS > datetime.now(IST).timestamp():
+        raise ValueError("Signal candle is not completed yet.")
+
+    if payload.get("macd_periods") != MACD_PERIODS:
+        raise ValueError("MACD must use 6,26,9.")
+
     names = (
-        "previous_sma8",
-        "previous_wma8",
         "sma8",
         "wma8",
-        "previous_macd",
-        "previous_macd_signal",
+        "ma_gap",
         "macd",
         "macd_signal",
+        "macd_gap",
         "volume",
-        "average_volume",
+        "minimum_volume",
     )
 
     values = {
@@ -171,135 +206,161 @@ def _validate_event(payload):
     }
 
     if not all(numeric(value) for value in values.values()):
-        raise ValueError(
-            "One or more indicator values are invalid."
-        )
+        raise ValueError("One or more indicator values are invalid.")
 
-    if values["volume"] < 0 or values["average_volume"] < 0:
-        raise ValueError("Volume values cannot be negative.")
+    if values["sma8"] <= 0 or values["wma8"] <= 0:
+        raise ValueError("MA values must be positive.")
 
-    # WMA8 / SMA8 crossover verification.
-    wma_bullish = (
-        values["previous_wma8"] <= values["previous_sma8"]
-        and values["wma8"] > values["sma8"]
+    if values["volume"] < 0:
+        raise ValueError("Volume cannot be negative.")
+
+    if values["minimum_volume"] != MIN_VOLUME:
+        raise ValueError("Minimum volume threshold must be 2,000,000.")
+
+    # Independently verify the supplied gaps.
+    calculated_ma_gap = values["wma8"] - values["sma8"]
+    calculated_macd_gap = values["macd"] - values["macd_signal"]
+
+    if not math.isclose(
+        values["ma_gap"],
+        calculated_ma_gap,
+        rel_tol=1e-9,
+        abs_tol=1e-6,
+    ):
+        raise ValueError("WMA8/SMA8 gap is inconsistent.")
+
+    if not math.isclose(
+        values["macd_gap"],
+        calculated_macd_gap,
+        rel_tol=1e-9,
+        abs_tol=1e-6,
+    ):
+        raise ValueError("MACD gap is inconsistent.")
+
+    # Independently verify directional conditions.
+    call_conditions = (
+        calculated_ma_gap >= MIN_MA_GAP
+        and calculated_macd_gap >= MIN_MACD_GAP
+        and values["volume"] >= MIN_VOLUME
     )
 
-    wma_bearish = (
-        values["previous_wma8"] >= values["previous_sma8"]
-        and values["wma8"] < values["sma8"]
+    put_conditions = (
+        calculated_ma_gap <= -MIN_MA_GAP
+        and calculated_macd_gap <= -MIN_MACD_GAP
+        and values["volume"] >= MIN_VOLUME
     )
 
-    # MACD / Signal crossover verification.
-    macd_bullish = (
-        values["previous_macd"] <= values["previous_macd_signal"]
-        and values["macd"] > values["macd_signal"]
-    )
-
-    macd_bearish = (
-        values["previous_macd"] >= values["previous_macd_signal"]
-        and values["macd"] < values["macd_signal"]
-    )
-
-    # Current candle volume must exceed previous 20-candle average.
-    volume_confirmed = (
-        values["volume"] > values["average_volume"]
-    )
-
-    # Payload flags must match independently calculated conditions.
-    if payload.get("wma_bullish_cross") is not wma_bullish:
-        raise ValueError(
-            "WMA bullish crossover flag is inconsistent."
-        )
-
-    if payload.get("wma_bearish_cross") is not wma_bearish:
-        raise ValueError(
-            "WMA bearish crossover flag is inconsistent."
-        )
-
-    if payload.get("macd_bullish_cross") is not macd_bullish:
-        raise ValueError(
-            "MACD bullish crossover flag is inconsistent."
-        )
-
-    if payload.get("macd_bearish_cross") is not macd_bearish:
-        raise ValueError(
-            "MACD bearish crossover flag is inconsistent."
-        )
-
-    if payload.get("volume_confirmed") is not volume_confirmed:
-        raise ValueError(
-            "Volume confirmation flag is inconsistent."
-        )
-
-    bullish = (
-        wma_bullish
-        and macd_bullish
-        and volume_confirmed
-    )
-
-    bearish = (
-        wma_bearish
-        and macd_bearish
-        and volume_confirmed
-    )
-
-    if bullish:
+    if call_conditions:
         action = "CALL BUY"
-
-    elif bearish:
+    elif put_conditions:
         action = "PUT BUY"
-
     else:
         raise ValueError(
-            "All three same-direction conditions are not satisfied."
+            "MA gap, MACD gap and volume conditions are not all satisfied."
         )
 
     if _normalize_action(payload.get("action")) != action:
-        raise ValueError(
-            "Signal action does not match the validated conditions."
-        )
+        raise ValueError("Signal action does not match validated conditions.")
 
-    lookback = payload.get("volume_lookback")
+    # Validate the actual Kite ITM option contract attached by the monitor.
+    option = payload.get("option_contract")
 
-    if lookback != VOLUME_LOOKBACK:
-        raise ValueError(
-            "Volume average must use the previous 20 candles."
-        )
+    if not isinstance(option, dict):
+        raise ValueError("Actual Kite ITM option details are required.")
 
-    event_id = f"{SYMBOL}:{TIMEFRAME}:{candle_time}"
+    expected_type = "CE" if action == "CALL BUY" else "PE"
+
+    if option.get("symbol") != OPTION_SYMBOL:
+        raise ValueError("Option underlying must be NIFTY.")
+
+    if option.get("instrument_type") != expected_type:
+        raise ValueError("Option type does not match signal direction.")
+
+    exchange = option.get("exchange")
+    trading_symbol = option.get("tradingsymbol")
+    expiry = option.get("expiry")
+    strike = option.get("strike")
+    option_ltp = option.get("ltp")
+    spot = option.get("spot")
+    quote_time = option.get("quote_time")
+    spot_quote_time = option.get("spot_quote_time")
+
+    if not isinstance(exchange, str) or not exchange.strip():
+        raise ValueError("Option exchange is missing.")
+
+    if not isinstance(trading_symbol, str) or not trading_symbol.strip():
+        raise ValueError("Kite option trading symbol is missing.")
+
+    if not isinstance(expiry, str) or not expiry.strip():
+        raise ValueError("Option expiry is missing.")
+
+    if not all(numeric(v) for v in (
+        strike,
+        option_ltp,
+        spot,
+        quote_time,
+        spot_quote_time,
+    )):
+        raise ValueError("Option quote details are invalid.")
+
+    if strike <= 0 or option_ltp <= 0 or spot <= 0:
+        raise ValueError("Option strike, LTP and spot must be positive.")
+
+    if quote_time <= 0 or spot_quote_time <= 0:
+        raise ValueError("Kite quote timestamps are invalid.")
+
+    # CALL CE must be below spot; PUT PE must be above spot.
+    if action == "CALL BUY" and not strike < spot:
+        raise ValueError("CALL option is not ITM.")
+
+    if action == "PUT BUY" and not strike > spot:
+        raise ValueError("PUT option is not ITM.")
+
+    signal_time = payload.get("signal_time")
 
     return {
         "notification_type": "WMA_MACD_VOLUME",
         "source": "kite",
         "instrument": SYMBOL,
         "timeframe": TIMEFRAME,
-        "candle_time": candle_time,
-        "signal_time": payload.get("signal_time"),
 
-        "previous_sma8": float(values["previous_sma8"]),
-        "previous_wma8": float(values["previous_wma8"]),
+        "candle_time": candle_time,
+        "signal_time": signal_time,
+
         "sma8": float(values["sma8"]),
         "wma8": float(values["wma8"]),
+        "ma_gap": float(calculated_ma_gap),
 
-        "previous_macd": float(values["previous_macd"]),
-        "previous_macd_signal": float(
-            values["previous_macd_signal"]
-        ),
+        "macd_periods": MACD_PERIODS,
         "macd": float(values["macd"]),
         "macd_signal": float(values["macd_signal"]),
+        "macd_gap": float(calculated_macd_gap),
 
         "volume": float(values["volume"]),
-        "average_volume": float(values["average_volume"]),
-        "volume_lookback": VOLUME_LOOKBACK,
+        "minimum_volume": MIN_VOLUME,
 
-        "wma_bullish_cross": wma_bullish,
-        "wma_bearish_cross": wma_bearish,
-        "macd_bullish_cross": macd_bullish,
-        "macd_bearish_cross": macd_bearish,
-        "volume_confirmed": volume_confirmed,
+        "ma_gap_confirmed": True,
+        "macd_gap_confirmed": True,
+        "volume_confirmed": True,
+
+        "option_contract": {
+            "symbol": OPTION_SYMBOL,
+            "exchange": exchange,
+            "tradingsymbol": trading_symbol,
+            "instrument_type": expected_type,
+            "strike": float(strike),
+            "expiry": expiry,
+            "ltp": float(option_ltp),
+            "quote_time": int(quote_time),
+            "spot": float(spot),
+            "spot_quote_time": int(spot_quote_time),
+            "selection": "CLOSEST_ITM",
+        },
 
         "action": action,
-        "event_id": event_id,
+        "event_id": (
+            f"{SYMBOL}:{TIMEFRAME}:{action}:{candle_time}"
+        ),
     }
 
 
@@ -313,41 +374,63 @@ def _signal_message(signal, signal_id=None):
     if action not in ALLOWED_ACTIONS:
         raise ValueError("Unsupported notification action.")
 
+    option = signal["option_contract"]
+
     if action == "CALL BUY":
         heading = "🟢 BULLISH CONFIRMED: CALL BUY"
+        gap_direction = "WMA8 - SMA8"
+        macd_direction = "MACD - Signal"
     else:
         heading = "🔴 BEARISH CONFIRMED: PUT BUY"
+        gap_direction = "SMA8 - WMA8"
+        macd_direction = "Signal - MACD"
+
+    ma_gap = abs(signal["ma_gap"])
+    macd_gap = abs(signal["macd_gap"])
 
     return "\n".join([
         "━━━━━━━━━━━━━━━━━━━━",
         "📊 MARKETMIND AI",
-        "🚨 3-CONDITION SIGNAL",
+        "🚨 WMA + MACD + VOLUME SIGNAL",
         "━━━━━━━━━━━━━━━━━━━━",
         "",
         heading,
         "",
-        f"📌 Instrument: {SYMBOL}",
-        f"⏱ Timeframe: {TIMEFRAME}",
+        "📌 FUTURES SIGNAL",
+        f"• Instrument: {SYMBOL}",
+        f"• Timeframe: {TIMEFRAME}",
+        f"• Candle: {_format_signal_time(signal.get('signal_time'))}",
         "",
-        "📈 WMA8 / SMA8 CROSSOVER",
-        f"• Previous WMA8: {_format_number(signal['previous_wma8'])}",
-        f"• Previous SMA8: {_format_number(signal['previous_sma8'])}",
-        f"• Current WMA8: {_format_number(signal['wma8'])}",
-        f"• Current SMA8: {_format_number(signal['sma8'])}",
-        "• Crossover: CONFIRMED",
+        "📈 MA GAP CONFIRMATION",
+        f"• WMA8: {_format_number(signal['wma8'])}",
+        f"• SMA8: {_format_number(signal['sma8'])}",
+        f"• {gap_direction}: {_format_number(ma_gap)} points",
+        f"• Required: >= {MIN_MA_GAP:.2f} points",
+        "• Status: CONFIRMED",
         "",
-        "📉 MACD CROSSOVER (12, 26, 9)",
+        f"📉 MACD CONFIRMATION ({MACD_PERIODS})",
         f"• MACD Line: {_format_number(signal['macd'], 4)}",
         f"• Signal Line: {_format_number(signal['macd_signal'], 4)}",
-        "• Crossover: CONFIRMED",
+        f"• {macd_direction}: {_format_number(macd_gap, 4)} points",
+        f"• Required: >= {MIN_MACD_GAP:.2f} points",
+        "• Status: CONFIRMED",
         "",
         "📊 VOLUME CONFIRMATION",
         f"• Current Volume: {_format_number(signal['volume'], 0)}",
-        f"• Previous 20 Candle Average: {_format_number(signal['average_volume'], 0)}",
-        "• Volume: ABOVE AVERAGE",
+        f"• Required: >= {MIN_VOLUME:,.0f}",
+        "• Status: CONFIRMED",
+        "",
+        "🎯 ACTUAL KITE ITM OPTION",
+        f"• Contract: {option['tradingsymbol']}",
+        f"• Exchange: {option['exchange']}",
+        f"• Option: {option['instrument_type']}",
+        f"• Strike: {_format_number(option['strike'], 0)}",
+        f"• Expiry: {option['expiry']}",
+        f"• Actual Option LTP: ₹{_format_number(option['ltp'])}",
+        f"• NIFTY Spot: {_format_number(option['spot'])}",
+        f"• Selection: Closest listed ITM",
         "",
         f"📍 Signal: {action}",
-        f"🕒 Candle Time: {_format_signal_time(signal.get('signal_time'))}",
         f"🆔 Signal ID: {signal_id or signal.get('event_id')}",
         "",
         "ℹ️ Based on actual Kite completed 15-minute candles.",
@@ -357,25 +440,74 @@ def _signal_message(signal, signal_id=None):
 
 
 # ---------------------------------------------------------------------
-# EVENT DEDUPLICATION + POSTGRESQL OUTBOX
+# EVENT TRANSITION + POSTGRESQL OUTBOX
 # ---------------------------------------------------------------------
 
 def enqueue_wma_macd_volume_notification(payload):
-    """Queue a fully validated crossover event only once per candle."""
+    """Queue only the first directional signal or a direction change."""
 
     signal = _validate_event(payload)
     signal_id = str(uuid.uuid4())
 
+    # Build the message before committing an event.
     _signal_message(signal, signal_id)
 
     with get_db_connection() as conn:
         _ensure_notification_tables(conn)
 
+        # Serialize all signal transitions for this instrument/timeframe.
+        # This prevents two monitor instances from queueing the same transition.
         conn.execute(
-            "SELECT pg_advisory_xact_lock(hashtext(%s))",
-            (signal["event_id"],),
+            """
+            SELECT pg_advisory_xact_lock(
+                hashtext(%s),
+                hashtext(%s)
+            )
+            """,
+            (SYMBOL, TIMEFRAME),
         )
 
+        state = conn.execute(
+            """
+            SELECT last_action, last_candle_time
+            FROM mm_wma_macd_volume_state
+            WHERE instrument = %s
+              AND timeframe = %s
+            FOR UPDATE
+            """,
+            (SYMBOL, TIMEFRAME),
+        ).fetchone()
+
+        previous_action = state["last_action"] if state else None
+        previous_candle_time = (
+            int(state["last_candle_time"])
+            if state else None
+        )
+
+        # Do not allow old or repeated candle data to create a transition.
+        if (
+            previous_candle_time is not None
+            and signal["candle_time"] <= previous_candle_time
+        ):
+            log.info(
+                "Old/repeated candle suppressed. Action=%s Candle=%s LastCandle=%s",
+                signal["action"],
+                signal["candle_time"],
+                previous_candle_time,
+            )
+            return False
+
+        # Same direction continues: no new Telegram notification.
+        # HOLD does not reset this state because HOLD is never enqueued.
+        if previous_action == signal["action"]:
+            log.info(
+                "Same directional signal suppressed. Action=%s Candle=%s",
+                signal["action"],
+                signal["candle_time"],
+            )
+            return False
+
+        # First valid action or opposite direction: create unique event.
         inserted = conn.execute(
             """
             INSERT INTO mm_wma_macd_volume_events (
@@ -398,7 +530,7 @@ def enqueue_wma_macd_volume_notification(payload):
 
         if not inserted:
             log.info(
-                "Duplicate candle event suppressed. EventID=%s",
+                "Duplicate transition event suppressed. EventID=%s",
                 signal["event_id"],
             )
             return False
@@ -422,10 +554,37 @@ def enqueue_wma_macd_volume_notification(payload):
             ),
         )
 
+        # Persist the last notified action in the same transaction.
+        conn.execute(
+            """
+            INSERT INTO mm_wma_macd_volume_state (
+                instrument,
+                timeframe,
+                last_action,
+                last_candle_time,
+                updated_at
+            )
+            VALUES (%s, %s, %s, %s, NOW())
+            ON CONFLICT (instrument, timeframe)
+            DO UPDATE SET
+                last_action = EXCLUDED.last_action,
+                last_candle_time = EXCLUDED.last_candle_time,
+                updated_at = NOW()
+            """,
+            (
+                SYMBOL,
+                TIMEFRAME,
+                signal["action"],
+                signal["candle_time"],
+            ),
+        )
+
     log.info(
-        "WMA+MACD+Volume event queued. Action=%s EventID=%s SignalID=%s",
+        "WMA/MACD/Volume directional transition queued. "
+        "Previous=%s New=%s Candle=%s SignalID=%s",
+        previous_action or "NONE",
         signal["action"],
-        signal["event_id"],
+        signal["candle_time"],
         signal_id,
     )
 
@@ -522,7 +681,7 @@ def _schedule_outbox_retry(signal_id, reason=None):
 
 
 def _mark_outbox_discarded(signal_id, reason):
-    """Mark an invalid/legacy event as processed without NULL timestamps."""
+    """Mark invalid/legacy event as processed without NULL timestamps."""
 
     with get_db_connection() as conn:
         conn.execute(
@@ -601,7 +760,7 @@ def _deliver_one():
     except Exception as exc:
         _mark_outbox_discarded(
             signal_id,
-            f"Invalid crossover event: {str(exc)[:200]}",
+            f"Invalid signal event: {str(exc)[:200]}",
         )
         return True
 
@@ -730,9 +889,7 @@ def _deliver_one():
             (signal_id,),
         ).fetchone()["n"]
 
-        # IMPORTANT:
         # mm_signal_outbox.next_attempt_at is NOT NULL.
-        # Never assign NULL to this column.
         conn.execute(
             """
             UPDATE mm_signal_outbox
@@ -788,7 +945,7 @@ class NotificationWorker:
 
         self._thread.start()
 
-        log.info("WMA+MACD+Volume Telegram worker started.")
+        log.info("WMA/MACD/Volume Telegram worker started.")
 
     def stop(self):
         self._stop.set()
