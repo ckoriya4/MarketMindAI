@@ -17,7 +17,6 @@ import type {
 } from "lightweight-charts";
 
 import { apiUrl } from "./config/api";
-import { sessionData } from "./marketSession";
 import { attachChartScrollbar } from "./chartScrollbar.js";
 import "./IndicatorCandleChart.css";
 
@@ -698,9 +697,9 @@ export default function IndicatorCandleChart({
             time: p.time as UTCTimestamp
           }));
 
-          return data.session
-            ? sessionData(typed, data.session)
-            : typed;
+          // Plot only timestamps returned by Kite.
+          // Do not insert empty minute slots between higher-timeframe candles.
+          return typed;
         };
 
         const bars = data.candles.map(
@@ -716,11 +715,9 @@ export default function IndicatorCandleChart({
           })
         );
 
-        candles.setData(
-          data.session
-            ? sessionData(bars, data.session)
-            : bars
-        );
+        // Plot only actual Kite candles. This keeps 1m, 5m, 15m, etc.
+        // equally spaced by candle index instead of elapsed wall-clock minutes.
+        candles.setData(bars);
 
         // Indicator lines.
         for (const [lineKey, series] of Object.entries(lines)) {
@@ -749,11 +746,8 @@ export default function IndicatorCandleChart({
           )
         );
 
-        const total = data.session
-          ? Math.floor(
-            (data.session.close - data.session.open) / 60
-          ) + 1
-          : bars.length;
+        // Scrollbar extent is based on real candles, not session minutes.
+        const total = bars.length;
 
         scroll.setExtent(total);
 
@@ -761,17 +755,7 @@ export default function IndicatorCandleChart({
           if (range.current) {
             chart.timeScale().setVisibleLogicalRange(range.current);
           } else {
-            scroll.showWindow(
-              data.session
-                ? Math.floor(
-                  (
-                    bars[bars.length - 1].time -
-                    data.session.open
-                  ) / 60
-                )
-                : total - 1,
-              60
-            );
+            scroll.showWindow(total - 1, 60);
           }
 
           loaded = true;
