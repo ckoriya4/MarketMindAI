@@ -88,6 +88,42 @@ def _date_key(now=None):
     return (now or _now()).date().isoformat()
 
 
+def _format_option_name(underlying, expiry, strike, option_type):
+    """Return a readable option name for Telegram messages and sheet history.
+
+    Keep the original Kite tradingsymbol in strategy state for all broker API
+    requests. This helper is only for human-readable output.
+    """
+    expiry_text = str(expiry).strip()
+    try:
+        expiry_date = datetime.fromisoformat(
+            expiry_text.replace("Z", "+00:00")
+        )
+    except ValueError:
+        # Accept a date object/string already in DD-MM-YYYY form as well.
+        expiry_date = datetime.strptime(expiry_text[:10], "%d-%m-%Y")
+
+    option_label = {
+        "CE": "CALL",
+        "PE": "PUT",
+    }.get(str(option_type).strip().upper())
+
+    if option_label is None:
+        raise ValueError(f"Invalid option type: {option_type}")
+
+    strike_value = float(strike)
+    strike_text = (
+        str(int(strike_value))
+        if strike_value.is_integer()
+        else str(strike_value)
+    )
+
+    return (
+        f"{underlying} - {expiry_date.strftime('%d %b %Y')} "
+        f"- {strike_text} - {option_label}"
+    )
+
+
 def _as_ist(value):
     if isinstance(value, str):
         value = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -364,10 +400,10 @@ def _make_opening_range_message(state, now):
         f"ATM Spot at 09:15: {float(state['ATM Spot']):.2f}\n"
         f"ATM Strike: {state['ATM Strike']}\n"
         f"Expiry: {state['Expiry']}\n\n"
-        f"CE: {state['CE Symbol']}\n"
+        f"CE: {_format_option_name(SYMBOL, state['Expiry'], state['ATM Strike'], 'CE')}\n"
         f"CE Opening High: {float(state['CE Opening High']):.2f}\n"
         f"CE Opening Low: {float(state['CE Opening Low']):.2f}\n\n"
-        f"PE: {state['PE Symbol']}\n"
+        f"PE: {_format_option_name(SYMBOL, state['Expiry'], state['ATM Strike'], 'PE')}\n"
         f"PE Opening High: {float(state['PE Opening High']):.2f}\n"
         f"PE Opening Low: {float(state['PE Opening Low']):.2f}\n\n"
         "Opening range: Actual Kite 09:15–09:30 option candles.\n"
@@ -539,8 +575,8 @@ def _make_orb_message(
         f"Signal: {action}\n"
         f"Underlying: {SYMBOL}\n"
         f"ATM Strike: {state['ATM Strike']}\n"
-        f"Option: {state[option_type + ' Symbol']}\n"
-        f"Type: {option_type}\n"
+        f"Option: {_format_option_name(SYMBOL, state['Expiry'], state['ATM Strike'], option_type)}\n"
+        f"Type: {'CALL' if option_type == 'CE' else 'PUT'}\n"
         f"Expiry: {state['Expiry']}\n\n"
         f"Opening 15m High: {opening_high:.2f}\n"
         f"Opening 15m Low: {opening_low:.2f}\n"
@@ -624,7 +660,12 @@ def _process_option(kite, state, option_type, now):
                     "Option Type": option_type,
                     "ATM Strike": state["ATM Strike"],
                     "Expiry": state["Expiry"],
-                    "Trading Symbol": state[f"{prefix} Symbol"],
+                    "Trading Symbol": _format_option_name(
+                        SYMBOL,
+                        state["Expiry"],
+                        state["ATM Strike"],
+                        option_type,
+                    ),
                     "Opening High": opening_high,
                     "Opening Low": opening_low,
                     "Breakout Candle Time": candle["time_ist"].isoformat(),
