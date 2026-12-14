@@ -30,7 +30,6 @@ import UnifiedConfluencePanel from "./UnifiedConfluencePanel";
 import IndicatorCandleChart, {
   type ChartStats
 } from "./IndicatorCandleChart";
-import OptionChainLiveChart from "./OptionChainLiveChart";
 import { apiUrl } from "./config/api";
 import CrossoverSignalPanel from "./CrossoverSignalPanel";
 import AuthGate, { useAuth } from "./AuthGate";
@@ -932,692 +931,720 @@ function DashboardApp() {
         onMarketChange={handleMarketChange}
       />
 
-      <main className="dashboard">
-        <section className="panel scanner" style={{ gridArea: "options" }}>
-          <PanelTitle icon={<span className="live-dot" />}>
-            NIFTY 50 STOCK SCANNER
-          </PanelTitle>
-
-          <div className="scanner-tools">
-            <label className="field">
-              <Search size={13} />
-              <input
-                placeholder="Search stock..."
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-              />
-            </label>
-
-            <select
-              aria-label="Filter stocks by sector"
-              value={scannerSector}
-              onChange={e => setScannerSector(e.target.value)}
-            >
-              <option>All Sectors</option>
-              {scannerSectors.map(sector => (
-                <option key={sector} value={sector}>{sector}</option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Sort stocks by percentage change"
-              value={scannerSort}
-              onChange={e => setScannerSort(e.target.value)}
-            >
-              <option>Strongest</option>
-              <option>Weakest</option>
-            </select>
-
-            <button
-              className="icon-button small-btn"
-              title="Reset scanner filters"
-              aria-label="Reset scanner filters"
-              onClick={() => {
-                setSearch("");
-                setScannerSector("All Sectors");
-                setScannerSort("Strongest");
-              }}
-            >
-              <SlidersHorizontal size={14} />
-            </button>
-          </div>
-
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>STOCK</th>
-                  <th>LTP</th>
-                  <th>% CHG</th>
-                  <th>CALL OI</th>
-                  <th>PUT OI</th>
-                  <th>PCR</th>
-                  <th>TREND</th>
-                  <th>SIGNAL</th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {filtered.map((s, i) => (
-                  <tr key={s[0]}>
-                    <td>{i + 1}</td>
-                    <td className="symbol">{s[0]}</td>
-                    <td>{s[1]}</td>
-                    <td className={s[2].startsWith("+") ? "positive" : "negative"}>
-                      {s[2]}
-                    </td>
-                    <td>{s[3]}</td>
-                    <td>{s[4]}</td>
-                    <td>{s[5]}</td>
-                    <td className={
-                      s[6] === "Bullish"
-                        ? "positive"
-                        : s[6] === "Bearish"
-                          ? "negative"
-                          : "amber"
-                    }>
-                      {s[6]}
-                    </td>
-                    <td>
-                      <b className={`pill ${String(s[7]).toLowerCase()}`}>
-                        {s[7]}
-                      </b>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="muted tiny foot">
-            {filtered.length} of {stocks.length} instruments · {scannerSort}
-          </div>
-
-          <SectorSummary
-            stocks={stocks}
-            metadata={stockMetadata}
-            fetchedAt={stockSnapshotAt}
-            error={stockQuoteError}
-          />
-
-          <CrossoverSignalPanel
-            stats={chartIndicators}
-            chain={chainData}
-            stocks={stocks}
-            stockMetadata={stockMetadata}
-          />
-        </section>
-
-        <section className="panel chart-panel">
-          <OISignalChart
-            symbol={selectedMarket}
-            expiry={selectedExpiry || chainData?.selected_expiry || ""}
-            numStrikes={strikeRange}
-            onOiUpdate={handleOiUpdate}
-          />
-
-          <PanelTitle
-            icon={
-              <span
-                className="live-dot"
-                style={{
-                  background: candleStatus.startsWith("Kite")
-                    ? undefined
-                    : "#f5b82e"
-                }}
-              />
-            }
-          >
-            {selectedMarketLabel} — Candles
-          </PanelTitle>
-
-          <div className="toolbar">
-            {["1m", "3m", "5m", "15m", "30m", "1H", "1D", "W"].map(t => (
-              <button
-                key={t}
-                className={timeframe === t ? "selected" : ""}
-                onClick={() => setTimeframe(t)}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-
-          <div className="chart-meta">
-            <strong>
-              {chartIndicators?.instrument || selectedMarket} · {timeframe}
-            </strong>
-
-            <span className={
-              (chartIndicators?.change ?? 0) >= 0
-                ? "positive"
-                : "negative"
-            }>
-              ● {
-                chartIndicators
-                  ? chartIndicators.ltp.toLocaleString("en-IN", {
-                    minimumFractionDigits: 2
-                  })
-                  : "—"
-              }
-              {" "}
-              {
-                chartIndicators?.change != null
-                  ? `${chartIndicators.change >= 0 ? "+" : ""}${chartIndicators.change} (${chartIndicators.change_pct}%)`
-                  : ""
-              }
-            </span>
-          </div>
-
-          <IndicatorCandleChart
-            symbol={selectedMarket}
-            timeframe={timeframe}
-            expiry={selectedExpiry || chainData?.selected_expiry || ""}
-            atmStrike={chainData?.atm_strike ?? null}
-            availableStrikes={chainData?.strikes.map(s => s.strike) ?? []}
-            selectedStrike={selectedStrike}
-            onStrikeChange={setSelectedStrike}
-            optionType={optionType}
-            onOptionTypeChange={setOptionType}
-            onIndicatorsUpdate={handleIndicatorsUpdate}
-            onStatusUpdate={handleStatusUpdate}
-          />
-
-          <div className="oi-caption" role="status">
-            {candleStatus}
-          </div>
-
-          {/* NEW: INDEPENDENT OPTION CHAIN LIVE CE/PE CHART */}
-          <OptionChainLiveChart
-            symbol={selectedMarket}
-            expiry={selectedExpiry || chainData?.selected_expiry || ""}
-            atmStrike={chainData?.atm_strike ?? null}
-            availableStrikes={chainData?.strikes.map(s => s.strike) ?? []}
-          />
-        </section>
-
-        {/* OPTION BUY / SELL + OPTION CHAIN + UNIFIED CONFLUENCE */}
-        <div className="option-action-stack" style={{ gridArea: "scanner" }}>
-          <TradeSetupPanel
-            expiry={selectedExpiry || chainData?.selected_expiry || ""}
-          />
-
-          <section className="panel options">
+      <main
+        className={active === "Dashboard" ? "dashboard" : "dashboard dashboard-single-page"}
+        style={active === "Dashboard" ? undefined : { display: "block" }}
+      >
+        {(active === "Dashboard" || active === "Stock Scanner") && (
+          <section className="panel scanner" style={{ gridArea: "options" }}>
             <PanelTitle icon={<span className="live-dot" />}>
-              OPTION CHAIN — {selectedMarketLabel} {
-                chainData?.selected_expiry
-                  ? `· ${chainData.selected_expiry} (${chainData.days_to_expiry ?? 0} DTE)`
-                  : ""
-              }
+              NIFTY 50 STOCK SCANNER
             </PanelTitle>
 
-            <div className="market-selector">
-              {optionMarkets.map(market => (
-                <button
-                  key={market.symbol}
-                  type="button"
-                  className={
-                    selectedMarket === market.symbol
-                      ? "market-tab active"
-                      : "market-tab"
-                  }
-                  onClick={() => handleMarketChange(market.symbol)}
-                >
-                  {market.label}
-                </button>
-              ))}
-            </div>
+            <div className="scanner-tools">
+              <label className="field">
+                <Search size={13} />
+                <input
+                  placeholder="Search stock..."
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                />
+              </label>
 
-            <div className="chain-controls">
               <select
-                value={selectedExpiry || (chainData?.selected_expiry ?? "")}
-                onChange={e => {
-                  setSelectedExpiry(e.target.value);
-                }}
+                aria-label="Filter stocks by sector"
+                value={scannerSector}
+                onChange={e => setScannerSector(e.target.value)}
               >
-                {chainData?.available_expiries ? (
-                  chainData.available_expiries.map(exp => (
-                    <option key={exp} value={exp}>{exp}</option>
-                  ))
-                ) : (
-                  <option value="">Loading expiries...</option>
-                )}
+                <option>All Sectors</option>
+                {scannerSectors.map(sector => (
+                  <option key={sector} value={sector}>{sector}</option>
+                ))}
               </select>
 
               <select
-                value={strikeRange}
-                onChange={e => {
-                  setStrikeRange(Number(e.target.value));
-                }}
+                aria-label="Sort stocks by percentage change"
+                value={scannerSort}
+                onChange={e => setScannerSort(e.target.value)}
               >
-                <option value={5}>±5 Strikes</option>
-                <option value={7}>±7 Strikes</option>
-                <option value={10}>±10 Strikes</option>
-                <option value={25}>±25 Strikes</option>
-                <option value={50}>±50 Strikes</option>
+                <option>Strongest</option>
+                <option>Weakest</option>
               </select>
 
               <button
-                className="refresh-btn"
-                onClick={handleRefresh}
-                disabled={isRefreshing}
-                title="Refresh option chain data"
+                className="icon-button small-btn"
+                title="Reset scanner filters"
+                aria-label="Reset scanner filters"
+                onClick={() => {
+                  setSearch("");
+                  setScannerSector("All Sectors");
+                  setScannerSort("Strongest");
+                }}
               >
-                <RefreshCw
-                  size={11}
-                  className={isRefreshing ? "spin" : ""}
-                />
-                <span>{isRefreshing ? "Syncing..." : "Refresh"}</span>
+                <SlidersHorizontal size={14} />
               </button>
-            </div>
-
-            <div className="muted tiny" role="status">
-              {chainError || (
-                chainData
-                  ? `${chainData.data_mode} · ${new Date(chainData.timestamp).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} IST`
-                  : "Waiting for Kite quotes…"
-              )}
-            </div>
-
-            <div className="muted tiny">
-              OI Chg%: versus previous trading-session close. Dash = baseline loading/unavailable.
             </div>
 
             <div className="table-scroll">
-              <table className="option-table">
+              <table>
                 <thead>
                   <tr>
-                    <th>CALL OI (Chg%)</th>
+                    <th>#</th>
+                    <th>STOCK</th>
                     <th>LTP</th>
-                    <th>STRIKE</th>
-                    <th>LTP</th>
-                    <th>PUT OI (Chg%)</th>
-                    <th>PCR / OI DEPTH</th>
+                    <th>% CHG</th>
+                    <th>CALL OI</th>
+                    <th>PUT OI</th>
+                    <th>PCR</th>
+                    <th>TREND</th>
+                    <th>SIGNAL</th>
                   </tr>
                 </thead>
 
                 <tbody>
-                  {chainData?.strikes ? (
-                    chainData.strikes.map(s => {
-                      const rowClass = s.is_atm
-                        ? "atm"
-                        : s.is_resistance
-                          ? "resistance"
-                          : s.is_support
-                            ? "support"
-                            : "";
-
-                      return (
-                        <tr key={s.strike} className={rowClass}>
-                          <td className={`oi-cell ${s.call_oi_chg == null
-                            ? "muted"
-                            : s.call_oi_chg > 0
-                              ? "positive"
-                              : s.call_oi_chg < 0
-                                ? "negative"
-                                : "muted"
-                            }`}>
-                            <span>
-                              {s.call_oi_formatted}{" "}
-                              <small>
-                                ({(s.call_oi_pct_chg ?? 0) > 0 ? "+" : ""}
-                                {s.call_oi_pct_chg == null
-                                  ? "—"
-                                  : `${s.call_oi_pct_chg}%`})
-                              </small>
-                            </span>
-
-                            <div className="oi-bar-wrap">
-                              <div
-                                className="oi-bar call"
-                                style={{
-                                  width: `${s.call_bar_pct}%`,
-                                  background:
-                                    s.call_oi_chg == null || s.call_oi_chg === 0
-                                      ? "#698494"
-                                      : s.call_oi_chg > 0
-                                        ? "#00d6a3"
-                                        : "#ff4566"
-                                }}
-                              />
-                            </div>
-                          </td>
-
-                          <td>{s.call_ltp?.toFixed(2) ?? "—"}</td>
-
-                          <td className="strike">
-                            {s.strike}
-                            {s.is_atm && <span className="badge-atm">ATM</span>}
-                            {s.is_resistance && <span className="badge-res">R1</span>}
-                            {s.is_support && <span className="badge-sup">S1</span>}
-                          </td>
-
-                          <td>{s.put_ltp?.toFixed(2) ?? "—"}</td>
-
-                          <td className={`oi-cell ${s.put_oi_chg == null
-                            ? "muted"
-                            : s.put_oi_chg > 0
-                              ? "positive"
-                              : s.put_oi_chg < 0
-                                ? "negative"
-                                : "muted"
-                            }`}>
-                            <span>
-                              {s.put_oi_formatted}{" "}
-                              <small>
-                                ({(s.put_oi_pct_chg ?? 0) > 0 ? "+" : ""}
-                                {s.put_oi_pct_chg == null
-                                  ? "—"
-                                  : `${s.put_oi_pct_chg}%`})
-                              </small>
-                            </span>
-
-                            <div className="oi-bar-wrap">
-                              <div
-                                className="oi-bar put"
-                                style={{
-                                  width: `${s.put_bar_pct}%`,
-                                  background:
-                                    s.put_oi_chg == null || s.put_oi_chg === 0
-                                      ? "#698494"
-                                      : s.put_oi_chg > 0
-                                        ? "#00d6a3"
-                                        : "#ff4566"
-                                }}
-                              />
-                            </div>
-                          </td>
-
-                          <td>
-                            <div style={{
-                              display: "flex",
-                              gap: "2px",
-                              alignItems: "center",
-                              justifyContent: "center"
-                            }}>
-                              <span style={{
-                                fontSize: "7px",
-                                color: "#8da6bd"
-                              }}>
-                                {s.strike_pcr ?? "—"}
-                              </span>
-
-                              <div style={{
-                                width: "35px",
-                                height: "4px",
-                                background: "#061826",
-                                borderRadius: "2px",
-                                display: "flex",
-                                overflow: "hidden"
-                              }}>
-                                <div
-                                  style={{
-                                    width: `${s.call_bar_pct / 2}%`,
-                                    background: "#ff4566"
-                                  }}
-                                />
-                                <div
-                                  style={{
-                                    width: `${s.put_bar_pct / 2}%`,
-                                    background: "#00d6a3"
-                                  }}
-                                />
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  ) : (
-                    <tr>
-                      <td colSpan={6} style={{
-                        textAlign: "center",
-                        padding: "15px"
-                      }}>
-                        {chainError || "Loading live option chain…"}
+                  {filtered.map((s, i) => (
+                    <tr key={s[0]}>
+                      <td>{i + 1}</td>
+                      <td className="symbol">{s[0]}</td>
+                      <td>{s[1]}</td>
+                      <td className={s[2].startsWith("+") ? "positive" : "negative"}>
+                        {s[2]}
+                      </td>
+                      <td>{s[3]}</td>
+                      <td>{s[4]}</td>
+                      <td>{s[5]}</td>
+                      <td className={
+                        s[6] === "Bullish"
+                          ? "positive"
+                          : s[6] === "Bearish"
+                            ? "negative"
+                            : "amber"
+                      }>
+                        {s[6]}
+                      </td>
+                      <td>
+                        <b className={`pill ${String(s[7]).toLowerCase()}`}>
+                          {s[7]}
+                        </b>
                       </td>
                     </tr>
-                  )}
+                  ))}
                 </tbody>
               </table>
             </div>
 
-            <div className="option-summary">
-              <div>
-                <span>Total Call OI</span>
-                <b className="negative">
-                  {chainData?.total_call_oi ?? "—"}
-                </b>
-              </div>
-
-              <div>
-                <span>PCR</span>
-                <b>{chainData?.pcr ?? "—"}</b>
-                <small className={
-                  chainData?.pcr_bias === "Bullish"
-                    ? "positive"
-                    : "negative"
-                }>
-                  {chainData ? chainData.pcr_bias : "Neutral"}
-                </small>
-              </div>
-
-              <div>
-                <span>Total Put OI</span>
-                <b className="positive">
-                  {chainData?.total_put_oi ?? "—"}
-                </b>
-              </div>
+            <div className="muted tiny foot">
+              {filtered.length} of {stocks.length} instruments · {scannerSort}
             </div>
 
-            <div className="max-oi" title={chainData?.level_scope}>
-              <div>
-                Major Resistance (R1):{" "}
-                <b style={{ color: "#ff8ca0" }}>
-                  {chainData?.resistance_strike ?? "—"}
-                </b>{" "}
-                ({chainData?.resistance_oi})
-              </div>
-
-              <div>
-                Major Support (S1):{" "}
-                <b style={{ color: "#38f1c1" }}>
-                  {chainData?.support_strike ?? "—"}
-                </b>{" "}
-                ({chainData?.support_oi})
-              </div>
-            </div>
-
-            {chainData?.ab_score && (
-              <div className="ab-score-box" title={chainData?.score_method}>
-                <div>
-                  <span>OI Balance Score: </span>
-                  <strong>{chainData.ab_score.score ?? "—"} / 100</strong>
-                  <span style={{
-                    marginLeft: "5px",
-                    color: "#8da6bd"
-                  }}>
-                    ({chainData.ab_score.trend})
-                  </span>
-                </div>
-
-                <b className={`ab-score-pill ${chainData.ab_score.color}`}>
-                  {chainData.ab_score.recommendation}
-                </b>
-              </div>
-            )}
-          </section>
-
-          {/* NEW: UNIFIED 8-PARAMETER CONFLUENCE BELOW OPTION CHAIN */}
-          <UnifiedConfluencePanel
-            expiry={selectedExpiry || chainData?.selected_expiry || ""}
-          />
-        </div>
-
-        <section className="panel trading">
-          <PanelTitle>TRADING CONTROL</PanelTitle>
-
-          <div className="segmented">
-            {["Manual", "Auto (AI)", "Paper"].map(m => (
-              <button
-                key={m}
-                className={tradeMode === m ? "selected" : ""}
-                onClick={() => {
-                  setTradeMode(m);
-                  if (m === "Auto (AI)") setAuto(false);
-                }}
-              >
-                {m}
-              </button>
-            ))}
-          </div>
-
-          <h3>Auto Trading Settings</h3>
-
-          <div className="setting-row">
-            <span>Enable Auto Trade</span>
-            <button
-              className={`toggle ${auto ? "on" : ""}`}
-              onClick={() => {
-                setAuto(!auto);
-                if (!auto) {
-                  notify("UI demo only: live auto-trading is not connected.");
-                }
-              }}
-            >
-              <i />
-            </button>
-          </div>
-
-          {[
-            "Confirmation|Strict Confirmation",
-            "Risk per Trade|1%",
-            "Risk / Reward|1:2",
-            "Max Trades / Day|3",
-            "Daily Loss Limit|₹2,000",
-            "Order Authorization|Confirm before order",
-            "Auto Exit|SL + Target + Trailing"
-          ].map(x => (
-            <label className="setting-select" key={x}>
-              {x.split("|")[0]}
-              <select>
-                <option>{x.split("|")[1]}</option>
-              </select>
-            </label>
-          ))}
-
-          <div className="switch-row">
-            <button onClick={() => setAlerts(!alerts)}>
-              <i className={alerts ? "switch on" : "switch"} />
-              Alerts {alerts ? "ON" : "OFF"}
-            </button>
-
-            <button onClick={() => setSound(!sound)}>
-              <i className={sound ? "switch on" : "switch"} />
-              <Volume2 size={12} />
-              Sound
-            </button>
-          </div>
-
-          <div className="trade-buttons">
-            <button
-              className="buy"
-              onClick={() => notify("Order preview created: BUY (CE)")}
-            >
-              BUY (CE)
-            </button>
-
-            <button
-              className="sell"
-              onClick={() => notify("Order preview created: SELL (PE)")}
-            >
-              SELL (PE)
-            </button>
-          </div>
-
-          <h3>
-            Quick Order <span className="amber tiny">DEMO</span>
-          </h3>
-
-          <div className="order-row">
-            <select value={selectedMarket} onChange={e => handleMarketChange(e.target.value)}>
-              {optionMarkets.map(m => (
-                <option key={m.symbol} value={m.symbol}>{m.label}</option>
-              ))}
-            </select>
-
-            <select>
-              <option>{chainData?.selected_expiry ?? "Nearest expiry"}</option>
-            </select>
-          </div>
-
-          <div className="order-row">
-            <button
-              className="order-choice selected"
-              onClick={() => notify("CE selected")}
-            >
-              CE
-            </button>
-
-            <button
-              className="order-choice"
-              onClick={() => notify("PE selected")}
-            >
-              PE
-            </button>
-          </div>
-
-          <div className="order-row">
-            <select>
-              <option>{chainData?.atm_strike ?? "ATM Strike"}</option>
-              <option>{(chainData?.atm_strike ?? 0) + 50}</option>
-            </select>
-
-            <input
-              type="number"
-              defaultValue={1}
-              min={1}
-              aria-label="Quantity"
+            <SectorSummary
+              stocks={stocks}
+              metadata={stockMetadata}
+              fetchedAt={stockSnapshotAt}
+              error={stockQuoteError}
             />
 
-            <select>
-              <option>Market</option>
-              <option>Limit</option>
-            </select>
+            <CrossoverSignalPanel
+              stats={chartIndicators}
+              chain={chainData}
+              stocks={stocks}
+              stockMetadata={stockMetadata}
+            />
+          </section>
+
+        )}
+
+        {(active === "Dashboard" || active === "Charts") && (
+          <section className="panel chart-panel">
+            <OISignalChart
+              symbol={selectedMarket}
+              expiry={selectedExpiry || chainData?.selected_expiry || ""}
+              numStrikes={strikeRange}
+              onOiUpdate={handleOiUpdate}
+            />
+
+            <PanelTitle
+              icon={
+                <span
+                  className="live-dot"
+                  style={{
+                    background: candleStatus.startsWith("Kite")
+                      ? undefined
+                      : "#f5b82e"
+                  }}
+                />
+              }
+            >
+              {selectedMarketLabel} — Candles
+            </PanelTitle>
+
+            <div className="toolbar">
+              {["1m", "3m", "5m", "15m", "30m", "1H", "1D", "W"].map(t => (
+                <button
+                  key={t}
+                  className={timeframe === t ? "selected" : ""}
+                  onClick={() => setTimeframe(t)}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+
+            <div className="chart-meta">
+              <strong>
+                {chartIndicators?.instrument || selectedMarket} · {timeframe}
+              </strong>
+
+              <span className={
+                (chartIndicators?.change ?? 0) >= 0
+                  ? "positive"
+                  : "negative"
+              }>
+                ● {
+                  chartIndicators
+                    ? chartIndicators.ltp.toLocaleString("en-IN", {
+                      minimumFractionDigits: 2
+                    })
+                    : "—"
+                }
+                {" "}
+                {
+                  chartIndicators?.change != null
+                    ? `${chartIndicators.change >= 0 ? "+" : ""}${chartIndicators.change} (${chartIndicators.change_pct}%)`
+                    : ""
+                }
+              </span>
+            </div>
+
+            <IndicatorCandleChart
+              symbol={selectedMarket}
+              timeframe={timeframe}
+              expiry={selectedExpiry || chainData?.selected_expiry || ""}
+              atmStrike={chainData?.atm_strike ?? null}
+              availableStrikes={chainData?.strikes.map(s => s.strike) ?? []}
+              selectedStrike={selectedStrike}
+              onStrikeChange={setSelectedStrike}
+              optionType={optionType}
+              onOptionTypeChange={setOptionType}
+              onIndicatorsUpdate={handleIndicatorsUpdate}
+              onStatusUpdate={handleStatusUpdate}
+            />
+
+            <div className="oi-caption" role="status">
+              {candleStatus}
+            </div>
+          </section>
+
+        )}
+
+        {/* OPTION BUY / SELL + OPTION CHAIN + UNIFIED CONFLUENCE */}
+        {(active === "Dashboard" || active === "Option Chain") && (
+          <div className="option-action-stack" style={active === "Dashboard" ? { gridArea: "scanner" } : { width: "100%" }}>
+            <TradeSetupPanel
+              expiry={selectedExpiry || chainData?.selected_expiry || ""}
+            />
+
+            <section className="panel options">
+              <PanelTitle icon={<span className="live-dot" />}>
+                OPTION CHAIN — {selectedMarketLabel} {
+                  chainData?.selected_expiry
+                    ? `· ${chainData.selected_expiry} (${chainData.days_to_expiry ?? 0} DTE)`
+                    : ""
+                }
+              </PanelTitle>
+
+              <div className="market-selector">
+                {optionMarkets.map(market => (
+                  <button
+                    key={market.symbol}
+                    type="button"
+                    className={
+                      selectedMarket === market.symbol
+                        ? "market-tab active"
+                        : "market-tab"
+                    }
+                    onClick={() => handleMarketChange(market.symbol)}
+                  >
+                    {market.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="chain-controls">
+                <select
+                  value={selectedExpiry || (chainData?.selected_expiry ?? "")}
+                  onChange={e => {
+                    setSelectedExpiry(e.target.value);
+                  }}
+                >
+                  {chainData?.available_expiries ? (
+                    chainData.available_expiries.map(exp => (
+                      <option key={exp} value={exp}>{exp}</option>
+                    ))
+                  ) : (
+                    <option value="">Loading expiries...</option>
+                  )}
+                </select>
+
+                <select
+                  value={strikeRange}
+                  onChange={e => {
+                    setStrikeRange(Number(e.target.value));
+                  }}
+                >
+                  <option value={5}>±5 Strikes</option>
+                  <option value={7}>±7 Strikes</option>
+                  <option value={10}>±10 Strikes</option>
+                  <option value={25}>±25 Strikes</option>
+                  <option value={50}>±50 Strikes</option>
+                </select>
+
+                <button
+                  className="refresh-btn"
+                  onClick={handleRefresh}
+                  disabled={isRefreshing}
+                  title="Refresh option chain data"
+                >
+                  <RefreshCw
+                    size={11}
+                    className={isRefreshing ? "spin" : ""}
+                  />
+                  <span>{isRefreshing ? "Syncing..." : "Refresh"}</span>
+                </button>
+              </div>
+
+              <div className="muted tiny" role="status">
+                {chainError || (
+                  chainData
+                    ? `${chainData.data_mode} · ${new Date(chainData.timestamp).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })} IST`
+                    : "Waiting for Kite quotes…"
+                )}
+              </div>
+
+              <div className="muted tiny">
+                OI Chg%: versus previous trading-session close. Dash = baseline loading/unavailable.
+              </div>
+
+              <div className="table-scroll">
+                <table className="option-table">
+                  <thead>
+                    <tr>
+                      <th>CALL OI (Chg%)</th>
+                      <th>LTP</th>
+                      <th>STRIKE</th>
+                      <th>LTP</th>
+                      <th>PUT OI (Chg%)</th>
+                      <th>PCR / OI DEPTH</th>
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {chainData?.strikes ? (
+                      chainData.strikes.map(s => {
+                        const rowClass = s.is_atm
+                          ? "atm"
+                          : s.is_resistance
+                            ? "resistance"
+                            : s.is_support
+                              ? "support"
+                              : "";
+
+                        return (
+                          <tr key={s.strike} className={rowClass}>
+                            <td className={`oi-cell ${s.call_oi_chg == null
+                              ? "muted"
+                              : s.call_oi_chg > 0
+                                ? "positive"
+                                : s.call_oi_chg < 0
+                                  ? "negative"
+                                  : "muted"
+                              }`}>
+                              <span>
+                                {s.call_oi_formatted}{" "}
+                                <small>
+                                  ({(s.call_oi_pct_chg ?? 0) > 0 ? "+" : ""}
+                                  {s.call_oi_pct_chg == null
+                                    ? "—"
+                                    : `${s.call_oi_pct_chg}%`})
+                                </small>
+                              </span>
+
+                              <div className="oi-bar-wrap">
+                                <div
+                                  className="oi-bar call"
+                                  style={{
+                                    width: `${s.call_bar_pct}%`,
+                                    background:
+                                      s.call_oi_chg == null || s.call_oi_chg === 0
+                                        ? "#698494"
+                                        : s.call_oi_chg > 0
+                                          ? "#00d6a3"
+                                          : "#ff4566"
+                                  }}
+                                />
+                              </div>
+                            </td>
+
+                            <td>{s.call_ltp?.toFixed(2) ?? "—"}</td>
+
+                            <td className="strike">
+                              {s.strike}
+                              {s.is_atm && <span className="badge-atm">ATM</span>}
+                              {s.is_resistance && <span className="badge-res">R1</span>}
+                              {s.is_support && <span className="badge-sup">S1</span>}
+                            </td>
+
+                            <td>{s.put_ltp?.toFixed(2) ?? "—"}</td>
+
+                            <td className={`oi-cell ${s.put_oi_chg == null
+                              ? "muted"
+                              : s.put_oi_chg > 0
+                                ? "positive"
+                                : s.put_oi_chg < 0
+                                  ? "negative"
+                                  : "muted"
+                              }`}>
+                              <span>
+                                {s.put_oi_formatted}{" "}
+                                <small>
+                                  ({(s.put_oi_pct_chg ?? 0) > 0 ? "+" : ""}
+                                  {s.put_oi_pct_chg == null
+                                    ? "—"
+                                    : `${s.put_oi_pct_chg}%`})
+                                </small>
+                              </span>
+
+                              <div className="oi-bar-wrap">
+                                <div
+                                  className="oi-bar put"
+                                  style={{
+                                    width: `${s.put_bar_pct}%`,
+                                    background:
+                                      s.put_oi_chg == null || s.put_oi_chg === 0
+                                        ? "#698494"
+                                        : s.put_oi_chg > 0
+                                          ? "#00d6a3"
+                                          : "#ff4566"
+                                  }}
+                                />
+                              </div>
+                            </td>
+
+                            <td>
+                              <div style={{
+                                display: "flex",
+                                gap: "2px",
+                                alignItems: "center",
+                                justifyContent: "center"
+                              }}>
+                                <span style={{
+                                  fontSize: "7px",
+                                  color: "#8da6bd"
+                                }}>
+                                  {s.strike_pcr ?? "—"}
+                                </span>
+
+                                <div style={{
+                                  width: "35px",
+                                  height: "4px",
+                                  background: "#061826",
+                                  borderRadius: "2px",
+                                  display: "flex",
+                                  overflow: "hidden"
+                                }}>
+                                  <div
+                                    style={{
+                                      width: `${s.call_bar_pct / 2}%`,
+                                      background: "#ff4566"
+                                    }}
+                                  />
+                                  <div
+                                    style={{
+                                      width: `${s.put_bar_pct / 2}%`,
+                                      background: "#00d6a3"
+                                    }}
+                                  />
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    ) : (
+                      <tr>
+                        <td colSpan={6} style={{
+                          textAlign: "center",
+                          padding: "15px"
+                        }}>
+                          {chainError || "Loading live option chain…"}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="option-summary">
+                <div>
+                  <span>Total Call OI</span>
+                  <b className="negative">
+                    {chainData?.total_call_oi ?? "—"}
+                  </b>
+                </div>
+
+                <div>
+                  <span>PCR</span>
+                  <b>{chainData?.pcr ?? "—"}</b>
+                  <small className={
+                    chainData?.pcr_bias === "Bullish"
+                      ? "positive"
+                      : "negative"
+                  }>
+                    {chainData ? chainData.pcr_bias : "Neutral"}
+                  </small>
+                </div>
+
+                <div>
+                  <span>Total Put OI</span>
+                  <b className="positive">
+                    {chainData?.total_put_oi ?? "—"}
+                  </b>
+                </div>
+              </div>
+
+              <div className="max-oi" title={chainData?.level_scope}>
+                <div>
+                  Major Resistance (R1):{" "}
+                  <b style={{ color: "#ff8ca0" }}>
+                    {chainData?.resistance_strike ?? "—"}
+                  </b>{" "}
+                  ({chainData?.resistance_oi})
+                </div>
+
+                <div>
+                  Major Support (S1):{" "}
+                  <b style={{ color: "#38f1c1" }}>
+                    {chainData?.support_strike ?? "—"}
+                  </b>{" "}
+                  ({chainData?.support_oi})
+                </div>
+              </div>
+
+              {chainData?.ab_score && (
+                <div className="ab-score-box" title={chainData?.score_method}>
+                  <div>
+                    <span>OI Balance Score: </span>
+                    <strong>{chainData.ab_score.score ?? "—"} / 100</strong>
+                    <span style={{
+                      marginLeft: "5px",
+                      color: "#8da6bd"
+                    }}>
+                      ({chainData.ab_score.trend})
+                    </span>
+                  </div>
+
+                  <b className={`ab-score-pill ${chainData.ab_score.color}`}>
+                    {chainData.ab_score.recommendation}
+                  </b>
+                </div>
+              )}
+            </section>
+
+            {/* NEW: UNIFIED 8-PARAMETER CONFLUENCE BELOW OPTION CHAIN */}
+            <UnifiedConfluencePanel
+              expiry={selectedExpiry || chainData?.selected_expiry || ""}
+            />
           </div>
 
-          <label className="checkbox">
-            <input type="checkbox" defaultChecked />
-            Set Stop Loss &amp; Target
-          </label>
+        )}
 
-          <button
-            className="primary"
-            onClick={() =>
-              notify(
-                tradeMode === "Paper"
-                  ? "Demo paper-order preview created."
-                  : "Demo order preview created."
-              )
-            }
-          >
-            Preview Order
-          </button>
-        </section>
+        {(active === "Dashboard" || active === "Settings") && (
+          <section className="panel trading">
+            <PanelTitle>TRADING CONTROL</PanelTitle>
 
-        <LiveConfluencePanel
-          expiry={selectedExpiry || chainData?.selected_expiry || ""}
-          numStrikes={strikeRange}
-        />
+            <div className="segmented">
+              {["Manual", "Auto (AI)", "Paper"].map(m => (
+                <button
+                  key={m}
+                  className={tradeMode === m ? "selected" : ""}
+                  onClick={() => {
+                    setTradeMode(m);
+                    if (m === "Auto (AI)") setAuto(false);
+                  }}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
 
-        <CrudeOilPanel />
+            <h3>Auto Trading Settings</h3>
 
-        <OfficialNewsPanel />
+            <div className="setting-row">
+              <span>Enable Auto Trade</span>
+              <button
+                className={`toggle ${auto ? "on" : ""}`}
+                onClick={() => {
+                  setAuto(!auto);
+                  if (!auto) {
+                    notify("UI demo only: live auto-trading is not connected.");
+                  }
+                }}
+              >
+                <i />
+              </button>
+            </div>
 
-        <WeightedSetupPanel
-          expiry={selectedExpiry || chainData?.selected_expiry || ""}
-        />
+            {[
+              "Confirmation|Strict Confirmation",
+              "Risk per Trade|1%",
+              "Risk / Reward|1:2",
+              "Max Trades / Day|3",
+              "Daily Loss Limit|₹2,000",
+              "Order Authorization|Confirm before order",
+              "Auto Exit|SL + Target + Trailing"
+            ].map(x => (
+              <label className="setting-select" key={x}>
+                {x.split("|")[0]}
+                <select>
+                  <option>{x.split("|")[1]}</option>
+                </select>
+              </label>
+            ))}
+
+            <div className="switch-row">
+              <button onClick={() => setAlerts(!alerts)}>
+                <i className={alerts ? "switch on" : "switch"} />
+                Alerts {alerts ? "ON" : "OFF"}
+              </button>
+
+              <button onClick={() => setSound(!sound)}>
+                <i className={sound ? "switch on" : "switch"} />
+                <Volume2 size={12} />
+                Sound
+              </button>
+            </div>
+
+            <div className="trade-buttons">
+              <button
+                className="buy"
+                onClick={() => notify("Order preview created: BUY (CE)")}
+              >
+                BUY (CE)
+              </button>
+
+              <button
+                className="sell"
+                onClick={() => notify("Order preview created: SELL (PE)")}
+              >
+                SELL (PE)
+              </button>
+            </div>
+
+            <h3>
+              Quick Order <span className="amber tiny">DEMO</span>
+            </h3>
+
+            <div className="order-row">
+              <select value={selectedMarket} onChange={e => handleMarketChange(e.target.value)}>
+                {optionMarkets.map(m => (
+                  <option key={m.symbol} value={m.symbol}>{m.label}</option>
+                ))}
+              </select>
+
+              <select>
+                <option>{chainData?.selected_expiry ?? "Nearest expiry"}</option>
+              </select>
+            </div>
+
+            <div className="order-row">
+              <button
+                className="order-choice selected"
+                onClick={() => notify("CE selected")}
+              >
+                CE
+              </button>
+
+              <button
+                className="order-choice"
+                onClick={() => notify("PE selected")}
+              >
+                PE
+              </button>
+            </div>
+
+            <div className="order-row">
+              <select>
+                <option>{chainData?.atm_strike ?? "ATM Strike"}</option>
+                <option>{(chainData?.atm_strike ?? 0) + 50}</option>
+              </select>
+
+              <input
+                type="number"
+                defaultValue={1}
+                min={1}
+                aria-label="Quantity"
+              />
+
+              <select>
+                <option>Market</option>
+                <option>Limit</option>
+              </select>
+            </div>
+
+            <label className="checkbox">
+              <input type="checkbox" defaultChecked />
+              Set Stop Loss &amp; Target
+            </label>
+
+            <button
+              className="primary"
+              onClick={() =>
+                notify(
+                  tradeMode === "Paper"
+                    ? "Demo paper-order preview created."
+                    : "Demo order preview created."
+                )
+              }
+            >
+              Preview Order
+            </button>
+          </section>
+
+        )}
+
+        {(active === "Dashboard" || active === "Signals") && (
+          <>
+            {active === "Signals" && (
+              <CrossoverSignalPanel
+                stats={chartIndicators}
+                chain={chainData}
+                stocks={stocks}
+                stockMetadata={stockMetadata}
+              />
+            )}
+            <LiveConfluencePanel
+              expiry={selectedExpiry || chainData?.selected_expiry || ""}
+              numStrikes={strikeRange}
+            />
+            {active === "Signals" && (
+              <WeightedSetupPanel
+                expiry={selectedExpiry || chainData?.selected_expiry || ""}
+              />
+            )}
+          </>
+        )}
+
+        {(active === "Dashboard" || active === "News & Events") && (
+          <>
+            <CrudeOilPanel />
+            <OfficialNewsPanel />
+            {active === "Dashboard" && (
+              <WeightedSetupPanel
+                expiry={selectedExpiry || chainData?.selected_expiry || ""}
+              />
+            )}
+          </>
+        )}
       </main>
 
       <footer>
