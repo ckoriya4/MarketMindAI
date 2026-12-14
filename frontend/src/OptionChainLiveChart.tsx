@@ -10,7 +10,8 @@ import type {
     IChartApi,
     ISeriesApi,
     Time,
-    UTCTimestamp
+    UTCTimestamp,
+    MouseEventParams
 } from "lightweight-charts";
 import { apiUrl } from "./config/api";
 import "./OptionChainLiveChart.css";
@@ -92,6 +93,7 @@ export default function OptionChainLiveChart({
     availableStrikes
 }: Props) {
     const containerRef = useRef<HTMLDivElement>(null);
+
     const chartRef = useRef<IChartApi | null>(null);
 
     const candleSeriesRef =
@@ -107,7 +109,8 @@ export default function OptionChainLiveChart({
         useRef<Map<number, any>>(new Map());
 
     const nextTargetIdRef = useRef(1);
-    const drawModeRef = useRef(false);
+
+    const livePriceLineRef = useRef<any>(null);
 
     const [timeframe, setTimeframe] = useState("5m");
     const [optionType, setOptionType] = useState<OptionType>("CE");
@@ -123,12 +126,14 @@ export default function OptionChainLiveChart({
     const [lastUpdate, setLastUpdate] = useState("");
     const [loading, setLoading] = useState(false);
 
-    const [drawMode, setDrawMode] = useState(false);
+    // Target prices remain in component state across contract changes.
     const [targetLines, setTargetLines] = useState<TargetLine[]>([]);
 
+    const targetLinesRef = useRef<TargetLine[]>([]);
+
     useEffect(() => {
-        drawModeRef.current = drawMode;
-    }, [drawMode]);
+        targetLinesRef.current = targetLines;
+    }, [targetLines]);
 
     // Keep selected strike valid.
     useEffect(() => {
@@ -167,7 +172,33 @@ export default function OptionChainLiveChart({
             : "";
     }, []);
 
-    // Remove one manual target line.
+    // Rebuild manual lines from stored prices.
+    const rebuildTargetLines = useCallback(() => {
+        const series = candleSeriesRef.current;
+
+        if (!series) return;
+
+        targetPriceLinesRef.current.forEach(line => {
+            series.removePriceLine(line);
+        });
+
+        targetPriceLinesRef.current.clear();
+
+        targetLinesRef.current.forEach(item => {
+            const line = series.createPriceLine({
+                price: item.price,
+                color: "#2196f3",
+                lineWidth: 2,
+                lineStyle: 0,
+                axisLabelVisible: true,
+                title: `LINE ${item.id}`
+            });
+
+            targetPriceLinesRef.current.set(item.id, line);
+        });
+    }, []);
+
+    // Remove a manual line.
     const removeTargetLine = useCallback((id: number) => {
         const series = candleSeriesRef.current;
         const line = targetPriceLinesRef.current.get(id);
@@ -181,22 +212,6 @@ export default function OptionChainLiveChart({
         setTargetLines(current =>
             current.filter(item => item.id !== id)
         );
-    }, []);
-
-    // Remove all manual target lines.
-    const clearTargetLines = useCallback(() => {
-        const series = candleSeriesRef.current;
-
-        if (series) {
-            targetPriceLinesRef.current.forEach(line => {
-                series.removePriceLine(line);
-            });
-        }
-
-        targetPriceLinesRef.current.clear();
-
-        setTargetLines([]);
-        setDrawMode(false);
     }, []);
 
     // Create chart once.
@@ -235,7 +250,7 @@ export default function OptionChainLiveChart({
                 }
             },
 
-            // Horizontal scrolling and zoom controls.
+            // Horizontal scrolling.
             handleScroll: {
                 mouseWheel: true,
                 pressedMouseMove: true,
@@ -243,6 +258,7 @@ export default function OptionChainLiveChart({
                 vertTouchDrag: false
             },
 
+            // Zoom.
             handleScale: {
                 axisPressedMouseMove: true,
                 mouseWheel: true,
@@ -253,11 +269,9 @@ export default function OptionChainLiveChart({
                 borderColor: "#20384e",
                 timeVisible: true,
                 secondsVisible: false,
-
                 rightOffset: 3,
                 barSpacing: 9,
                 minBarSpacing: 3,
-
                 shiftVisibleRangeOnNewBar: true,
                 rightBarStaysOnScroll: true,
 
@@ -312,9 +326,10 @@ export default function OptionChainLiveChart({
         candleSeriesRef.current = candles;
         volumeSeriesRef.current = volume;
 
-        // Click chart to draw manual horizontal target.
-        const handleChartClick = (param: any) => {
-            if (!drawModeRef.current) return;
+        // Single click anywhere in the price chart creates a blue line.
+        const handleChartClick = (
+            param: MouseEventParams<Time>
+        ) => {
             if (!param.point) return;
 
             const price = candles.coordinateToPrice(param.point.y);
@@ -325,31 +340,113 @@ export default function OptionChainLiveChart({
 
             const id = nextTargetIdRef.current++;
 
+            const item: TargetLine = {
+                id,
+                price
+            };
+
             const line = candles.createPriceLine({
                 price,
-                color: "#f5c451",
+                color: "#2196f3",
                 lineWidth: 2,
-                lineStyle: 2,
+                lineStyle: 0,
                 axisLabelVisible: true,
-                title: `TARGET ${id}`
+                title: `LINE ${id}`
             });
 
             targetPriceLinesRef.current.set(id, line);
 
             setTargetLines(current => [
                 ...current,
-                {
-                    id,
-                    price
-                }
+                item
             ]);
-
-            setDrawMode(false);
         };
 
         chart.subscribeClick(handleChartClick);
 
-        // Responsive chart width.
+        // Double-click near a target line removes it.
+        const handleDoubleClick = (
+            param: MouseEventParams<Time>
+        ) => {
+            if (!param.point) return;
+
+            const clickedPrice =
+                candles.coordinateToPrice(param.point.y);
+
+            if (clickedPrice === null) return;
+
+            const tolerance =
+                Math.max(Math.abs(clickedPrice) * 0.002, 0.5);
+
+            const closest = targetLinesRef.current
+                .map(item => ({
+                    ...item,
+                    distance: Math.abs(item.price - clickedPrice)
+                }))
+                .filter(item => item.distance <= tolerance)
+                .sort((a, b) => a.distance - b.distance)[0];
+
+            if (closest) {
+                const line = targetPriceLinesRef.current.get(closest.id);
+
+                if (line) {
+                    candles.removePriceLine(line);
+                }
+
+                targetPriceLinesRef.current.delete(closest.id);
+
+                setTargetLines(current =>
+                    current.filter(item => item.id !== closest.id)
+                );
+            }
+        };
+
+        // Lightweight Charts does not expose a dedicated double-click
+        // subscription. Use a native listener for that gesture.
+        const handleNativeDoubleClick = (event: MouseEvent) => {
+            const rect = container.getBoundingClientRect();
+
+            const point = {
+                x: event.clientX - rect.left,
+                y: event.clientY - rect.top
+            };
+
+            const clickedPrice = candles.coordinateToPrice(point.y);
+
+            if (clickedPrice === null) return;
+
+            const tolerance =
+                Math.max(Math.abs(clickedPrice) * 0.002, 0.5);
+
+            const closest = targetLinesRef.current
+                .map(item => ({
+                    ...item,
+                    distance: Math.abs(item.price - clickedPrice)
+                }))
+                .filter(item => item.distance <= tolerance)
+                .sort((a, b) => a.distance - b.distance)[0];
+
+            if (closest) {
+                const line = targetPriceLinesRef.current.get(closest.id);
+
+                if (line) {
+                    candles.removePriceLine(line);
+                }
+
+                targetPriceLinesRef.current.delete(closest.id);
+
+                setTargetLines(current =>
+                    current.filter(item => item.id !== closest.id)
+                );
+            }
+        };
+
+        // Avoid using the native double click as a chart click.
+        container.addEventListener(
+            "dblclick",
+            handleNativeDoubleClick
+        );
+
         const resizeObserver = new ResizeObserver(entries => {
             const width = entries[0]?.contentRect.width;
 
@@ -362,7 +459,14 @@ export default function OptionChainLiveChart({
 
         return () => {
             resizeObserver.disconnect();
+
             chart.unsubscribeClick(handleChartClick);
+
+            container.removeEventListener(
+                "dblclick",
+                handleNativeDoubleClick
+            );
+
             chart.remove();
 
             chartRef.current = null;
@@ -370,21 +474,16 @@ export default function OptionChainLiveChart({
             volumeSeriesRef.current = null;
 
             targetPriceLinesRef.current.clear();
+            livePriceLineRef.current = null;
         };
     }, [formatDisplayTime]);
 
-    // Clear target lines when contract changes.
+    // Restore target lines after chart data or timeframe updates.
     useEffect(() => {
-        clearTargetLines();
-    }, [
-        symbol,
-        expiry,
-        strike,
-        optionType,
-        clearTargetLines
-    ]);
+        rebuildTargetLines();
+    }, [timeframe, rebuildTargetLines]);
 
-    // Fetch actual Kite candles and quote.
+    // Fetch actual Kite option candles and live quote.
     useEffect(() => {
         if (!expiry || strike === null || !symbol) {
             setStatus(
@@ -474,8 +573,7 @@ export default function OptionChainLiveChart({
                     );
                 }
 
-                // Compress X-axis gaps only.
-                // Original Kite OHLCV values are unchanged.
+                // Compress X-axis gaps without changing actual OHLCV.
                 const displayToActual = new Map<number, number>();
 
                 const baseTime = Date.UTC(2020, 0, 1) / 1000;
@@ -493,11 +591,9 @@ export default function OptionChainLiveChart({
                         baseTime + index * 60
                     );
 
-                    const actualTime = candle.epoch;
-
                     displayToActual.set(
                         displayTime,
-                        actualTime
+                        candle.epoch
                     );
 
                     candleData.push({
@@ -515,7 +611,6 @@ export default function OptionChainLiveChart({
                                 Number.isFinite(candle.volume)
                                 ? candle.volume
                                 : 0,
-
                         color:
                             candle.close >= candle.open
                                 ? "rgba(0,230,165,0.35)"
@@ -528,7 +623,9 @@ export default function OptionChainLiveChart({
                 candleSeriesRef.current?.setData(candleData);
                 volumeSeriesRef.current?.setData(volumeData);
 
-                // Actual live quote, separate from OHLC candles.
+                // Restore all manual lines after setData.
+                rebuildTargetLines();
+
                 const liveLtp =
                     typeof data.indicators?.ltp === "number" &&
                         Number.isFinite(data.indicators.ltp)
@@ -543,28 +640,28 @@ export default function OptionChainLiveChart({
                         : null
                 );
 
-                // Update live LTP price line.
+                // Separate live LTP line.
                 const series = candleSeriesRef.current;
 
                 if (series) {
-                    const existing = (series as any).__livePriceLine;
+                    if (livePriceLineRef.current) {
+                        series.removePriceLine(
+                            livePriceLineRef.current
+                        );
 
-                    if (existing) {
-                        series.removePriceLine(existing);
-                        (series as any).__livePriceLine = undefined;
+                        livePriceLineRef.current = null;
                     }
 
                     if (liveLtp !== null) {
-                        const priceLine = series.createPriceLine({
-                            price: liveLtp,
-                            color: "#f5c451",
-                            lineWidth: 1,
-                            lineStyle: 2,
-                            axisLabelVisible: true,
-                            title: "LIVE LTP"
-                        });
-
-                        (series as any).__livePriceLine = priceLine;
+                        livePriceLineRef.current =
+                            series.createPriceLine({
+                                price: liveLtp,
+                                color: "#f5c451",
+                                lineWidth: 1,
+                                lineStyle: 2,
+                                axisLabelVisible: true,
+                                title: "LIVE LTP"
+                            });
                     }
                 }
 
@@ -583,12 +680,11 @@ export default function OptionChainLiveChart({
                     !(error instanceof Error &&
                         error.name === "AbortError")
                 ) {
-                    const message =
+                    setStatus(
                         error instanceof Error
                             ? error.message
-                            : "Kite option chart unavailable";
-
-                    setStatus(message);
+                            : "Kite option chart unavailable"
+                    );
                 }
             } finally {
                 if (active) {
@@ -610,7 +706,8 @@ export default function OptionChainLiveChart({
         expiry,
         strike,
         optionType,
-        timeframe
+        timeframe,
+        rebuildTargetLines
     ]);
 
     return (
@@ -637,11 +734,7 @@ export default function OptionChainLiveChart({
 
                     <button
                         type="button"
-                        className={
-                            optionType === "CE"
-                                ? "ce active"
-                                : "ce"
-                        }
+                        className={optionType === "CE" ? "ce active" : "ce"}
                         onClick={() => setOptionType("CE")}
                     >
                         CE
@@ -649,11 +742,7 @@ export default function OptionChainLiveChart({
 
                     <button
                         type="button"
-                        className={
-                            optionType === "PE"
-                                ? "pe active"
-                                : "pe"
-                        }
+                        className={optionType === "PE" ? "pe active" : "pe"}
                         onClick={() => setOptionType("PE")}
                     >
                         PE
@@ -700,97 +789,7 @@ export default function OptionChainLiveChart({
 
             </div>
 
-            {/* Manual target drawing controls */}
-            <div className="option-target-toolbar">
-
-                <div className="option-target-actions">
-
-                    <button
-                        type="button"
-                        className={
-                            drawMode
-                                ? "target-draw-btn drawing"
-                                : "target-draw-btn"
-                        }
-                        onClick={() =>
-                            setDrawMode(current => !current)
-                        }
-                        disabled={strike === null}
-                    >
-                        {drawMode
-                            ? "CANCEL DRAWING"
-                            : "+ DRAW TARGET"}
-                    </button>
-
-                    {targetLines.length > 0 && (
-                        <button
-                            type="button"
-                            className="target-clear-btn"
-                            onClick={clearTargetLines}
-                        >
-                            CLEAR ALL
-                        </button>
-                    )}
-
-                </div>
-
-                <span className="option-target-hint">
-                    {drawMode
-                        ? "Click anywhere on the chart to place your target line."
-                        : "Draw manual price levels for your targets."}
-                </span>
-
-            </div>
-
-            <div
-                className={
-                    drawMode
-                        ? "option-live-chart-container target-draw-active"
-                        : "option-live-chart-container"
-                }
-                ref={containerRef}
-            />
-
-            {/* Target levels list */}
-            {targetLines.length > 0 && (
-                <div className="option-target-list">
-
-                    <strong>YOUR TARGET LEVELS</strong>
-
-                    <div className="option-target-items">
-
-                        {targetLines.map(item => (
-                            <div
-                                className="option-target-item"
-                                key={item.id}
-                            >
-                                <span>
-                                    <i />
-                                    TARGET {item.id}
-                                </span>
-
-                                <strong>
-                                    {item.price.toFixed(2)}
-                                </strong>
-
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        removeTargetLine(item.id)
-                                    }
-                                    title="Remove target line"
-                                >
-                                    ×
-                                </button>
-                            </div>
-                        ))}
-
-                    </div>
-                </div>
-            )}
-
             <div className="option-live-chart-meta">
-
                 <strong>
                     {symbol} {expiry} · {strike ?? "—"} {optionType} · {timeframe}
                 </strong>
@@ -814,8 +813,46 @@ export default function OptionChainLiveChart({
                             : "Waiting for quote"}
                     </small>
                 </div>
-
             </div>
+
+            <div
+                className="option-live-chart-container"
+                ref={containerRef}
+            />
+
+            {targetLines.length > 0 && (
+                <div className="option-target-list">
+                    <strong>MANUAL HORIZONTAL LINES</strong>
+
+                    <div className="option-target-items">
+                        {targetLines.map(item => (
+                            <div
+                                className="option-target-item"
+                                key={item.id}
+                            >
+                                <span>
+                                    <i />
+                                    LINE {item.id}
+                                </span>
+
+                                <strong>
+                                    {item.price.toFixed(2)}
+                                </strong>
+
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        removeTargetLine(item.id)
+                                    }
+                                    title="Remove line"
+                                >
+                                    ×
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
 
             <div className="option-live-chart-status" role="status">
                 <span>{status}</span>
