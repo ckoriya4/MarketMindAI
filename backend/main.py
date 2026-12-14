@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .services.option_chart_service import get_option_chart_data
-
+from .services.paper_trading import router as paper_trading_router
 
 # ---------------------------------------------------------
 # ENVIRONMENT
@@ -424,6 +424,8 @@ app.include_router(trade_excel_router)
 # NIFTY option snapshot recorder status API.
 app.include_router(nifty_option_recorder_router)
 
+
+app.include_router(paper_trading_router)
 
 # ---------------------------------------------------------
 # DIRECT ALERTS
