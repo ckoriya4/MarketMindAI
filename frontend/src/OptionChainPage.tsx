@@ -1,7 +1,7 @@
 
 import { RefreshCw } from "lucide-react";
 import OptionChainLiveChart from "./OptionChainLiveChart";
-
+import "./OptionChainPage.css";
 export interface StrikeItem {
     strike: number;
     is_atm: boolean;
@@ -225,12 +225,12 @@ export default function OptionChainPage({
                                         <tr key={s.strike} className={rowClass}>
                                             <td
                                                 className={`oi-cell ${s.call_oi_chg == null
-                                                        ? "muted"
-                                                        : s.call_oi_chg > 0
-                                                            ? "positive"
-                                                            : s.call_oi_chg < 0
-                                                                ? "negative"
-                                                                : "muted"
+                                                    ? "muted"
+                                                    : s.call_oi_chg > 0
+                                                        ? "positive"
+                                                        : s.call_oi_chg < 0
+                                                            ? "negative"
+                                                            : "muted"
                                                     }`}
                                             >
                                                 <span>
@@ -271,12 +271,12 @@ export default function OptionChainPage({
 
                                             <td
                                                 className={`oi-cell ${s.put_oi_chg == null
-                                                        ? "muted"
-                                                        : s.put_oi_chg > 0
-                                                            ? "positive"
-                                                            : s.put_oi_chg < 0
-                                                                ? "negative"
-                                                                : "muted"
+                                                    ? "muted"
+                                                    : s.put_oi_chg > 0
+                                                        ? "positive"
+                                                        : s.put_oi_chg < 0
+                                                            ? "negative"
+                                                            : "muted"
                                                     }`}
                                             >
                                                 <span>
