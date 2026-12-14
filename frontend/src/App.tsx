@@ -829,101 +829,103 @@ function DashboardApp() {
         </div>
       </header>
 
-      <div className={`demo-banner ${oiSignal.hasData ? "oi-signal-active" : ""}`}>
-        {oiSignal.hasData ? (
-          <div className="oi-signal-lines" role="status" aria-live="polite">
-            <div
-              className={`oi-single-line ${oiSignal.oiType === "CALL BUY"
-                ? "call-alert"
-                : oiSignal.oiType === "PUT BUY"
-                  ? "put-alert"
-                  : "hold-alert"
-                }`}
-            >
-              <Activity size={14} />
-              <strong>SUM OI: {oiSignal.oiType}</strong>
-
-              <span>
-                PUT OI: {
-                  oiSignal.putOI == null
-                    ? "—"
-                    : oiSignal.putOI.toLocaleString("en-IN")
-                }
-              </span>
-
-              <span>
-                CALL OI: {
-                  oiSignal.callOI == null
-                    ? "—"
-                    : oiSignal.callOI.toLocaleString("en-IN")
-                }
-              </span>
-
-              <span className="oi-difference">
-                OI DIFF: {
-                  oiSignal.difference == null
-                    ? "—"
-                    : oiSignal.difference.toLocaleString("en-IN")
-                }
-              </span>
-
-              <span className="oi-threshold">Threshold: 10 lakh</span>
-            </div>
-
-            <div
-              className={`oi-single-line ${oiSignal.maType === "CALL BUY"
-                ? "call-alert"
-                : oiSignal.maType === "PUT BUY"
-                  ? "put-alert"
-                  : oiSignal.maType === "EQUAL"
-                    ? "equal-alert"
+      {active !== "Option Chain" && (
+        <div className={`demo-banner ${oiSignal.hasData ? "oi-signal-active" : ""}`}>
+          {oiSignal.hasData ? (
+            <div className="oi-signal-lines" role="status" aria-live="polite">
+              <div
+                className={`oi-single-line ${oiSignal.oiType === "CALL BUY"
+                  ? "call-alert"
+                  : oiSignal.oiType === "PUT BUY"
+                    ? "put-alert"
                     : "hold-alert"
-                }`}
-            >
-              <Activity size={14} />
-              <strong>MA / WMA: {oiSignal.maType}</strong>
+                  }`}
+              >
+                <Activity size={14} />
+                <strong>SUM OI: {oiSignal.oiType}</strong>
 
-              <span>
-                MA8: {oiSignal.ma8 == null ? "—" : oiSignal.ma8.toFixed(2)}
-              </span>
+                <span>
+                  PUT OI: {
+                    oiSignal.putOI == null
+                      ? "—"
+                      : oiSignal.putOI.toLocaleString("en-IN")
+                  }
+                </span>
 
-              <span>
-                WMA8: {oiSignal.wma8 == null ? "—" : oiSignal.wma8.toFixed(2)}
-              </span>
+                <span>
+                  CALL OI: {
+                    oiSignal.callOI == null
+                      ? "—"
+                      : oiSignal.callOI.toLocaleString("en-IN")
+                  }
+                </span>
 
-              <span className="oi-difference">
-                GAP: {
-                  oiSignal.maDifference == null
-                    ? "—"
-                    : oiSignal.maDifference.toFixed(2)
-                }
-              </span>
+                <span className="oi-difference">
+                  OI DIFF: {
+                    oiSignal.difference == null
+                      ? "—"
+                      : oiSignal.difference.toLocaleString("en-IN")
+                  }
+                </span>
 
-              <span className="oi-threshold">Buy threshold: ±5 points</span>
+                <span className="oi-threshold">Threshold: 10 lakh</span>
+              </div>
+
+              <div
+                className={`oi-single-line ${oiSignal.maType === "CALL BUY"
+                  ? "call-alert"
+                  : oiSignal.maType === "PUT BUY"
+                    ? "put-alert"
+                    : oiSignal.maType === "EQUAL"
+                      ? "equal-alert"
+                      : "hold-alert"
+                  }`}
+              >
+                <Activity size={14} />
+                <strong>MA / WMA: {oiSignal.maType}</strong>
+
+                <span>
+                  MA8: {oiSignal.ma8 == null ? "—" : oiSignal.ma8.toFixed(2)}
+                </span>
+
+                <span>
+                  WMA8: {oiSignal.wma8 == null ? "—" : oiSignal.wma8.toFixed(2)}
+                </span>
+
+                <span className="oi-difference">
+                  GAP: {
+                    oiSignal.maDifference == null
+                      ? "—"
+                      : oiSignal.maDifference.toFixed(2)
+                  }
+                </span>
+
+                <span className="oi-threshold">Buy threshold: ±5 points</span>
+              </div>
             </div>
-          </div>
-        ) : (
-          <>
-            <b>
-              <Activity size={13} />
-              {backendOnline ? "BACKEND ONLINE" : "DEMO / OFFLINE"}
-            </b>
+          ) : (
+            <>
+              <b>
+                <Activity size={13} />
+                {backendOnline ? "BACKEND ONLINE" : "DEMO / OFFLINE"}
+              </b>
 
-            <KiteLoginButton />
+              <KiteLoginButton />
 
-            {backendOnline && chainData ? (
-              <span>
-                Connected to FastAPI &bull; Mode: <b>{chainData.data_mode}</b>
-                &bull; {selectedMarketLabel} ATM Active ({chainData.atm_strike})
-              </span>
-            ) : (
-              <span>
-                Connecting to MarketMind AI backend... Waiting for live data.
-              </span>
-            )}
-          </>
-        )}
-      </div>
+              {backendOnline && chainData ? (
+                <span>
+                  Connected to FastAPI &bull; Mode: <b>{chainData.data_mode}</b>
+                  &bull; {selectedMarketLabel} ATM Active ({chainData.atm_strike})
+                </span>
+              ) : (
+                <span>
+                  Connecting to MarketMind AI backend... Waiting for live data.
+                </span>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       <LiveMarketStrip
         symbol={selectedMarket}
@@ -1140,9 +1142,11 @@ function DashboardApp() {
         {/* OPTION BUY / SELL + OPTION CHAIN + UNIFIED CONFLUENCE */}
         {(active === "Dashboard" || active === "Option Chain") && (
           <div className="option-action-stack" style={active === "Dashboard" ? { gridArea: "scanner" } : { width: "100%" }}>
-            <TradeSetupPanel
-              expiry={selectedExpiry || chainData?.selected_expiry || ""}
-            />
+            {active === "Dashboard" && (
+              <TradeSetupPanel
+                expiry={selectedExpiry || chainData?.selected_expiry || ""}
+              />
+            )}
 
             <section className="panel options">
               <PanelTitle icon={<span className="live-dot" />}>
@@ -1450,10 +1454,12 @@ function DashboardApp() {
               )}
             </section>
 
-            {/* NEW: UNIFIED 8-PARAMETER CONFLUENCE BELOW OPTION CHAIN */}
-            <UnifiedConfluencePanel
-              expiry={selectedExpiry || chainData?.selected_expiry || ""}
-            />
+            {/* Signals/confluence stay on Dashboard, not on the Option Chain page. */}
+            {active === "Dashboard" && (
+              <UnifiedConfluencePanel
+                expiry={selectedExpiry || chainData?.selected_expiry || ""}
+              />
+            )}
           </div>
 
         )}
