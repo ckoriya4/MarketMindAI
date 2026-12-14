@@ -30,6 +30,7 @@ import UnifiedConfluencePanel from "./UnifiedConfluencePanel";
 import IndicatorCandleChart, {
   type ChartStats
 } from "./IndicatorCandleChart";
+import OptionChainLiveChart from "./OptionChainLiveChart";
 import { apiUrl } from "./config/api";
 import CrossoverSignalPanel from "./CrossoverSignalPanel";
 import AuthGate, { useAuth } from "./AuthGate";
@@ -1126,6 +1127,14 @@ function DashboardApp() {
           <div className="oi-caption" role="status">
             {candleStatus}
           </div>
+
+          {/* NEW: INDEPENDENT OPTION CHAIN LIVE CE/PE CHART */}
+          <OptionChainLiveChart
+            symbol={selectedMarket}
+            expiry={selectedExpiry || chainData?.selected_expiry || ""}
+            atmStrike={chainData?.atm_strike ?? null}
+            availableStrikes={chainData?.strikes.map(s => s.strike) ?? []}
+          />
         </section>
 
         {/* OPTION BUY / SELL + OPTION CHAIN + UNIFIED CONFLUENCE */}
