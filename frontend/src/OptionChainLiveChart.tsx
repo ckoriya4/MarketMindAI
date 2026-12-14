@@ -10,8 +10,7 @@ import type {
     IChartApi,
     ISeriesApi,
     Time,
-    UTCTimestamp,
-    MouseEventParams
+    UTCTimestamp
 } from "lightweight-charts";
 import { apiUrl } from "./config/api";
 import "./OptionChainLiveChart.css";
@@ -112,6 +111,8 @@ export default function OptionChainLiveChart({
 
     const livePriceLineRef = useRef<any>(null);
 
+    const targetLinesRef = useRef<TargetLine[]>([]);
+
     const [timeframe, setTimeframe] = useState("5m");
     const [optionType, setOptionType] = useState<OptionType>("CE");
     const [strike, setStrike] = useState<number | null>(atmStrike);
@@ -126,14 +127,7 @@ export default function OptionChainLiveChart({
     const [lastUpdate, setLastUpdate] = useState("");
     const [loading, setLoading] = useState(false);
 
-    // Target prices remain in component state across contract changes.
     const [targetLines, setTargetLines] = useState<TargetLine[]>([]);
-
-    const targetLinesRef = useRef<TargetLine[]>([]);
-
-    useEffect(() => {
-        targetLinesRef.current = targetLines;
-    }, [targetLines]);
 
     // Keep selected strike valid.
     useEffect(() => {
@@ -172,7 +166,7 @@ export default function OptionChainLiveChart({
             : "";
     }, []);
 
-    // Rebuild manual lines from stored prices.
+    // Rebuild manual horizontal lines using their stored prices.
     const rebuildTargetLines = useCallback(() => {
         const series = candleSeriesRef.current;
 
@@ -198,7 +192,7 @@ export default function OptionChainLiveChart({
         });
     }, []);
 
-    // Remove a manual line.
+    // Remove a selected manual line.
     const removeTargetLine = useCallback((id: number) => {
         const series = candleSeriesRef.current;
         const line = targetPriceLinesRef.current.get(id);
@@ -209,9 +203,12 @@ export default function OptionChainLiveChart({
 
         targetPriceLinesRef.current.delete(id);
 
-        setTargetLines(current =>
-            current.filter(item => item.id !== id)
+        const updated = targetLinesRef.current.filter(
+            item => item.id !== id
         );
+
+        targetLinesRef.current = updated;
+        setTargetLines(updated);
     }, []);
 
     // Create chart once.
@@ -250,7 +247,6 @@ export default function OptionChainLiveChart({
                 }
             },
 
-            // Horizontal scrolling.
             handleScroll: {
                 mouseWheel: true,
                 pressedMouseMove: true,
@@ -258,7 +254,6 @@ export default function OptionChainLiveChart({
                 vertTouchDrag: false
             },
 
-            // Zoom.
             handleScale: {
                 axisPressedMouseMove: true,
                 mouseWheel: true,
@@ -326,10 +321,8 @@ export default function OptionChainLiveChart({
         candleSeriesRef.current = candles;
         volumeSeriesRef.current = volume;
 
-        // Single click anywhere in the price chart creates a blue line.
-        const handleChartClick = (
-            param: MouseEventParams<Time>
-        ) => {
+        // Direct chart click creates a blue horizontal price line.
+        const handleChartClick = (param: any) => {
             if (!param.point) return;
 
             const price = candles.coordinateToPrice(param.point.y);
@@ -356,67 +349,31 @@ export default function OptionChainLiveChart({
 
             targetPriceLinesRef.current.set(id, line);
 
-            setTargetLines(current => [
-                ...current,
+            const updated = [
+                ...targetLinesRef.current,
                 item
-            ]);
+            ];
+
+            targetLinesRef.current = updated;
+            setTargetLines(updated);
         };
 
         chart.subscribeClick(handleChartClick);
 
-        // Double-click near a target line removes it.
-        const handleDoubleClick = (
-            param: MouseEventParams<Time>
-        ) => {
-            if (!param.point) return;
-
-            const clickedPrice =
-                candles.coordinateToPrice(param.point.y);
-
-            if (clickedPrice === null) return;
-
-            const tolerance =
-                Math.max(Math.abs(clickedPrice) * 0.002, 0.5);
-
-            const closest = targetLinesRef.current
-                .map(item => ({
-                    ...item,
-                    distance: Math.abs(item.price - clickedPrice)
-                }))
-                .filter(item => item.distance <= tolerance)
-                .sort((a, b) => a.distance - b.distance)[0];
-
-            if (closest) {
-                const line = targetPriceLinesRef.current.get(closest.id);
-
-                if (line) {
-                    candles.removePriceLine(line);
-                }
-
-                targetPriceLinesRef.current.delete(closest.id);
-
-                setTargetLines(current =>
-                    current.filter(item => item.id !== closest.id)
-                );
-            }
-        };
-
-        // Lightweight Charts does not expose a dedicated double-click
-        // subscription. Use a native listener for that gesture.
+        // Double-click near a blue line removes that line.
         const handleNativeDoubleClick = (event: MouseEvent) => {
             const rect = container.getBoundingClientRect();
 
-            const point = {
-                x: event.clientX - rect.left,
-                y: event.clientY - rect.top
-            };
+            const y = event.clientY - rect.top;
 
-            const clickedPrice = candles.coordinateToPrice(point.y);
+            const clickedPrice = candles.coordinateToPrice(y);
 
             if (clickedPrice === null) return;
 
-            const tolerance =
-                Math.max(Math.abs(clickedPrice) * 0.002, 0.5);
+            const tolerance = Math.max(
+                Math.abs(clickedPrice) * 0.002,
+                0.5
+            );
 
             const closest = targetLinesRef.current
                 .map(item => ({
@@ -427,7 +384,8 @@ export default function OptionChainLiveChart({
                 .sort((a, b) => a.distance - b.distance)[0];
 
             if (closest) {
-                const line = targetPriceLinesRef.current.get(closest.id);
+                const line =
+                    targetPriceLinesRef.current.get(closest.id);
 
                 if (line) {
                     candles.removePriceLine(line);
@@ -435,13 +393,15 @@ export default function OptionChainLiveChart({
 
                 targetPriceLinesRef.current.delete(closest.id);
 
-                setTargetLines(current =>
-                    current.filter(item => item.id !== closest.id)
+                const updated = targetLinesRef.current.filter(
+                    item => item.id !== closest.id
                 );
+
+                targetLinesRef.current = updated;
+                setTargetLines(updated);
             }
         };
 
-        // Avoid using the native double click as a chart click.
         container.addEventListener(
             "dblclick",
             handleNativeDoubleClick
@@ -478,7 +438,7 @@ export default function OptionChainLiveChart({
         };
     }, [formatDisplayTime]);
 
-    // Restore target lines after chart data or timeframe updates.
+    // Rebuild lines when timeframe changes.
     useEffect(() => {
         rebuildTargetLines();
     }, [timeframe, rebuildTargetLines]);
@@ -573,7 +533,8 @@ export default function OptionChainLiveChart({
                     );
                 }
 
-                // Compress X-axis gaps without changing actual OHLCV.
+                // Compress X-axis gaps only.
+                // Actual Kite OHLCV values remain unchanged.
                 const displayToActual = new Map<number, number>();
 
                 const baseTime = Date.UTC(2020, 0, 1) / 1000;
@@ -623,7 +584,7 @@ export default function OptionChainLiveChart({
                 candleSeriesRef.current?.setData(candleData);
                 volumeSeriesRef.current?.setData(volumeData);
 
-                // Restore all manual lines after setData.
+                // Restore manual lines after candle refresh.
                 rebuildTargetLines();
 
                 const liveLtp =
@@ -640,7 +601,7 @@ export default function OptionChainLiveChart({
                         : null
                 );
 
-                // Separate live LTP line.
+                // LTP is a separate live quote line.
                 const series = candleSeriesRef.current;
 
                 if (series) {
