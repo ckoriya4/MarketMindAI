@@ -36,6 +36,7 @@ interface MarketDefinition {
   name: string;
   aliases?: string[];
   selectable?: boolean;
+  category?: string;
 }
 
 interface LiveMarketStripProps {
@@ -44,7 +45,7 @@ interface LiveMarketStripProps {
   onMarketChange?: (symbol: string) => void;
 }
 
-// Existing Indian markets - do not duplicate these.
+// Existing Indian markets.
 const INDIAN_MARKETS: MarketDefinition[] = [
   { id: "NIFTY", name: "NIFTY 50", selectable: true },
   { id: "BANKNIFTY", name: "BANK NIFTY", selectable: true },
@@ -65,70 +66,72 @@ const GLOBAL_INDICES: MarketDefinition[] = [
   {
     id: "DOWJONES",
     name: "DOW JONES (DJIA)",
-    aliases: ["DJIA", "DOW"],
+    aliases: ["GLOBALDJIA", "DJIA", "DOW"],
   },
   {
     id: "NASDAQ100",
     name: "NASDAQ 100",
-    aliases: ["NDX", "NASDAQ"],
+    aliases: ["GLOBALNASDAQ100", "NDX", "NASDAQ"],
   },
   {
     id: "SP500",
     name: "S&P 500",
-    aliases: ["SPX", "SP500INDEX"],
+    aliases: ["GLOBALSP500", "SPX", "SP500INDEX"],
   },
   {
     id: "NIKKEI225",
     name: "NIKKEI 225",
-    aliases: ["NIKKEI"],
+    aliases: ["GLOBALNIKKEI", "NIKKEI"],
   },
   {
     id: "HANGSENG",
     name: "HANG SENG",
-    aliases: ["HSI"],
+    aliases: ["GLOBALHANGSENG", "HSI"],
   },
   {
     id: "SHANGHAI",
     name: "SHANGHAI COMPOSITE",
-    aliases: ["SSEC", "SHANGHAICOMPOSITE"],
+    aliases: ["GLOBALSHANGHAI", "SSEC", "SHANGHAICOMPOSITE"],
   },
   {
     id: "KOSPI",
     name: "KOSPI",
+    aliases: ["GLOBALKOSPI"],
   },
   {
     id: "STI",
     name: "STRAITS TIMES (STI)",
-    aliases: ["STRAITSTIMES"],
+    aliases: ["GLOBALSTI", "STRAITSTIMES"],
   },
   {
     id: "TAIEX",
     name: "TAIEX",
+    aliases: ["GLOBALTAIEX"],
   },
   {
     id: "ASX200",
     name: "ASX 200",
-    aliases: ["ASX"],
+    aliases: ["GLOBALASX200", "ASX"],
   },
   {
     id: "FTSE100",
     name: "FTSE 100",
-    aliases: ["FTSE"],
+    aliases: ["GLOBALFTSE", "FTSE"],
   },
   {
     id: "DAX",
     name: "DAX",
-    aliases: ["GER40"],
+    aliases: ["GLOBALDAX", "GER40"],
   },
   {
     id: "CAC40",
     name: "CAC 40",
-    aliases: ["CAC"],
+    aliases: ["GLOBALCAC40", "CAC"],
   },
   {
     id: "EUROSTOXX50",
     name: "EURO STOXX 50",
-    aliases: ["STOXX50", "SX5E"],
+    aliases: ["GLOBALEUROSTOXX50", "STOXX50", "SX5E"],
   },
 ];
 
@@ -137,81 +140,79 @@ const GLOBAL_INDICATORS: MarketDefinition[] = [
   {
     id: "GIFTNIFTY",
     name: "GIFT NIFTY",
-    aliases: ["GIFTSNIFTY", "SGXNIFTY"],
+    aliases: ["GLOBALGIFTNIFTY", "GIFTSNIFTY", "SGXNIFTY"],
   },
   {
     id: "DXY",
     name: "US DOLLAR INDEX",
-    aliases: ["USDX", "DOLLARINDEX"],
+    aliases: ["GLOBALDXY", "USDX", "DOLLARINDEX"],
   },
   {
     id: "USDINR",
     name: "USD/INR",
-    aliases: ["USDINRSPOT"],
+    aliases: ["GLOBALUSDINR", "USDINRSPOT"],
   },
   {
     id: "BRENTCRUDE",
     name: "BRENT CRUDE",
-    aliases: ["BRENT", "UKOIL"],
+    aliases: ["GLOBALBRENT", "BRENT", "UKOIL"],
   },
   {
     id: "WTICRUDE",
     name: "WTI CRUDE",
-    aliases: ["WTI", "USOIL"],
+    aliases: ["GLOBALWTI", "WTI", "USOIL"],
   },
   {
     id: "GOLD",
     name: "GOLD",
-    aliases: ["GOLDSPOT", "XAUUSD"],
+    aliases: ["GLOBALGOLD", "GOLDSPOT", "XAUUSD"],
   },
   {
     id: "SILVER",
     name: "SILVER",
-    aliases: ["SILVERSPOT", "XAGUSD"],
+    aliases: ["GLOBALSILVER", "SILVERSPOT", "XAGUSD"],
   },
   {
     id: "US10Y",
     name: "US 10Y YIELD",
-    aliases: ["US10YEAR", "TNX", "US10YIELD"],
+    aliases: ["GLOBALUS10Y", "US10YEAR", "TNX", "US10YIELD"],
   },
   {
     id: "USVIX",
     name: "US VIX",
-    aliases: ["VIX", "CBOEVIX"],
+    aliases: ["GLOBALUSVIX", "VIX", "CBOEVIX"],
   },
   {
     id: "INDIAVIX",
     name: "INDIA VIX",
-    aliases: ["INDIAVOLATILITY"],
+    aliases: ["GLOBALINDIAVIX", "INDIAVOLATILITY"],
   },
   {
     id: "FIIDII",
     name: "FII / DII",
-    aliases: ["FIIDATA", "DII", "FIIDIIDATA"],
+    aliases: ["GLOBALFIIDII", "FIIDATA", "DII", "FIIDIIDATA"],
   },
 ];
 
-// Global stock market futures.
+// Global futures.
 const GLOBAL_FUTURES: MarketDefinition[] = [
   {
     id: "DOWFUTURES",
     name: "DOW FUTURES",
-    aliases: ["YM", "DJIFUTURES"],
+    aliases: ["GLOBALDOWFUTURES", "YM", "DJIFUTURES"],
   },
   {
     id: "NASDAQFUTURES",
     name: "NASDAQ FUTURES",
-    aliases: ["NQ", "NASDAQ100FUTURES"],
+    aliases: ["GLOBALNASDAQFUTURES", "NQ", "NASDAQ100FUTURES"],
   },
   {
     id: "SP500FUTURES",
     name: "S&P 500 FUTURES",
-    aliases: ["ES", "SPXFUTURES"],
+    aliases: ["GLOBALSP500FUTURES", "ES", "SPXFUTURES"],
   },
 ];
 
-// Full display order.
-// ATM is rendered separately at the end.
 const MARKET_LIST: MarketDefinition[] = [
   ...INDIAN_MARKETS,
   ...GLOBAL_INDICES,
@@ -382,7 +383,6 @@ export default function LiveMarketStrip({
         now - received > 45000));
 
   // Match every requested market against backend data.
-  // Missing quotes are displayed as unavailable, never simulated.
   const cards: MarketCardData[] = MARKET_LIST.map(
     (market) => {
       const apiCard = findApiCard(
@@ -450,14 +450,16 @@ export default function LiveMarketStrip({
               : "UNAVAILABLE"
           : stale
             ? "STALE"
-            : "";
+            : card.status === "delayed"
+              ? "DELAYED"
+              : "";
 
         const title =
           error ||
           card.error ||
           `${card.source || "Market data"}${card.symbol ? ` · ${card.symbol}` : ""
           }${card.quote_time
-            ? ` · Exchange time ${new Date(
+            ? ` · Provider time ${new Date(
               card.quote_time * 1000
             ).toLocaleString("en-IN", {
               timeZone: "Asia/Kolkata",
