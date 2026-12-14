@@ -22,6 +22,7 @@ interface MarketCardData {
 interface MarketOverview {
   cards: MarketCardData[];
   fetched_at: string;
+  source?: string;
   atm: {
     strike: number | null;
     status: string;
@@ -30,45 +31,255 @@ interface MarketOverview {
   };
 }
 
-const MARKET_LIST = [
-  { id: "NIFTY", name: "NIFTY 50" },
-  { id: "BANKNIFTY", name: "BANK NIFTY" },
-  { id: "FINNIFTY", name: "FINNIFTY" },
-  { id: "MIDCPNIFTY", name: "MIDCPNIFTY" },
-  { id: "NIFTYNXT50", name: "NIFTY NEXT 50" },
-  { id: "SENSEX", name: "SENSEX" },
-  { id: "BANKEX", name: "BANKEX" },
-  { id: "CRUDE", name: "CRUDE OIL" },
-];
-
-// const EMPTY = MARKET_LIST.map((market) => ({
-//   ...market,
-//   price: null,
-//   status: "loading",
-//   history: [],
-// })) as MarketCardData[];
-
-const signed = (n: number) =>
-  `${n >= 0 ? "+" : ""}${n.toFixed(2)}`;
-
-const formatted = (card: MarketCardData) =>
-  card.price == null
-    ? "—"
-    : `${card.currency === "INR" ? "₹" : ""}${card.price.toLocaleString(
-      "en-IN",
-      {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      }
-    )}`;
-
-const normalizeSymbol = (value?: string) =>
-  (value || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+interface MarketDefinition {
+  id: string;
+  name: string;
+  aliases?: string[];
+  selectable?: boolean;
+}
 
 interface LiveMarketStripProps {
   symbol?: string;
   expiry?: string;
   onMarketChange?: (symbol: string) => void;
+}
+
+// Existing Indian markets - do not duplicate these.
+const INDIAN_MARKETS: MarketDefinition[] = [
+  { id: "NIFTY", name: "NIFTY 50", selectable: true },
+  { id: "BANKNIFTY", name: "BANK NIFTY", selectable: true },
+  { id: "FINNIFTY", name: "FINNIFTY", selectable: true },
+  { id: "MIDCPNIFTY", name: "MIDCPNIFTY", selectable: true },
+  { id: "NIFTYNXT50", name: "NIFTY NEXT 50", selectable: true },
+  { id: "SENSEX", name: "SENSEX", selectable: true },
+  { id: "BANKEX", name: "BANKEX", selectable: true },
+  {
+    id: "CRUDE",
+    name: "CRUDE OIL",
+    aliases: ["MCXCRUDE", "CRUDEOIL"],
+  },
+];
+
+// Global stock market indices.
+const GLOBAL_INDICES: MarketDefinition[] = [
+  {
+    id: "DOWJONES",
+    name: "DOW JONES (DJIA)",
+    aliases: ["DJIA", "DOW"],
+  },
+  {
+    id: "NASDAQ100",
+    name: "NASDAQ 100",
+    aliases: ["NDX", "NASDAQ"],
+  },
+  {
+    id: "SP500",
+    name: "S&P 500",
+    aliases: ["SPX", "SP500INDEX"],
+  },
+  {
+    id: "NIKKEI225",
+    name: "NIKKEI 225",
+    aliases: ["NIKKEI"],
+  },
+  {
+    id: "HANGSENG",
+    name: "HANG SENG",
+    aliases: ["HSI"],
+  },
+  {
+    id: "SHANGHAI",
+    name: "SHANGHAI COMPOSITE",
+    aliases: ["SSEC", "SHANGHAICOMPOSITE"],
+  },
+  {
+    id: "KOSPI",
+    name: "KOSPI",
+  },
+  {
+    id: "STI",
+    name: "STRAITS TIMES (STI)",
+    aliases: ["STRAITSTIMES"],
+  },
+  {
+    id: "TAIEX",
+    name: "TAIEX",
+  },
+  {
+    id: "ASX200",
+    name: "ASX 200",
+    aliases: ["ASX"],
+  },
+  {
+    id: "FTSE100",
+    name: "FTSE 100",
+    aliases: ["FTSE"],
+  },
+  {
+    id: "DAX",
+    name: "DAX",
+    aliases: ["GER40"],
+  },
+  {
+    id: "CAC40",
+    name: "CAC 40",
+    aliases: ["CAC"],
+  },
+  {
+    id: "EUROSTOXX50",
+    name: "EURO STOXX 50",
+    aliases: ["STOXX50", "SX5E"],
+  },
+];
+
+// Other important global market indicators.
+const GLOBAL_INDICATORS: MarketDefinition[] = [
+  {
+    id: "GIFTNIFTY",
+    name: "GIFT NIFTY",
+    aliases: ["GIFTSNIFTY", "SGXNIFTY"],
+  },
+  {
+    id: "DXY",
+    name: "US DOLLAR INDEX",
+    aliases: ["USDX", "DOLLARINDEX"],
+  },
+  {
+    id: "USDINR",
+    name: "USD/INR",
+    aliases: ["USDINRSPOT"],
+  },
+  {
+    id: "BRENTCRUDE",
+    name: "BRENT CRUDE",
+    aliases: ["BRENT", "UKOIL"],
+  },
+  {
+    id: "WTICRUDE",
+    name: "WTI CRUDE",
+    aliases: ["WTI", "USOIL"],
+  },
+  {
+    id: "GOLD",
+    name: "GOLD",
+    aliases: ["GOLDSPOT", "XAUUSD"],
+  },
+  {
+    id: "SILVER",
+    name: "SILVER",
+    aliases: ["SILVERSPOT", "XAGUSD"],
+  },
+  {
+    id: "US10Y",
+    name: "US 10Y YIELD",
+    aliases: ["US10YEAR", "TNX", "US10YIELD"],
+  },
+  {
+    id: "USVIX",
+    name: "US VIX",
+    aliases: ["VIX", "CBOEVIX"],
+  },
+  {
+    id: "INDIAVIX",
+    name: "INDIA VIX",
+    aliases: ["INDIAVOLATILITY"],
+  },
+  {
+    id: "FIIDII",
+    name: "FII / DII",
+    aliases: ["FIIDATA", "DII", "FIIDIIDATA"],
+  },
+];
+
+// Global stock market futures.
+const GLOBAL_FUTURES: MarketDefinition[] = [
+  {
+    id: "DOWFUTURES",
+    name: "DOW FUTURES",
+    aliases: ["YM", "DJIFUTURES"],
+  },
+  {
+    id: "NASDAQFUTURES",
+    name: "NASDAQ FUTURES",
+    aliases: ["NQ", "NASDAQ100FUTURES"],
+  },
+  {
+    id: "SP500FUTURES",
+    name: "S&P 500 FUTURES",
+    aliases: ["ES", "SPXFUTURES"],
+  },
+];
+
+// Full display order.
+// ATM is rendered separately at the end.
+const MARKET_LIST: MarketDefinition[] = [
+  ...INDIAN_MARKETS,
+  ...GLOBAL_INDICES,
+  ...GLOBAL_INDICATORS,
+  ...GLOBAL_FUTURES,
+];
+
+const signed = (n: number) =>
+  `${n >= 0 ? "+" : ""}${n.toFixed(2)}`;
+
+const normalizeSymbol = (value?: string) =>
+  (value || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "");
+
+const CURRENCY_SYMBOLS: Record<string, string> = {
+  INR: "₹",
+  USD: "$",
+  EUR: "€",
+  GBP: "£",
+  JPY: "¥",
+  HKD: "HK$",
+  CNY: "¥",
+  KRW: "₩",
+  SGD: "S$",
+  TWD: "NT$",
+  AUD: "A$",
+};
+
+const formatted = (card: MarketCardData) => {
+  if (
+    card.price == null ||
+    !Number.isFinite(card.price)
+  ) {
+    return "—";
+  }
+
+  const currency = card.currency
+    ? CURRENCY_SYMBOLS[card.currency.toUpperCase()] || ""
+    : "";
+
+  return `${currency}${card.price.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+};
+
+function findApiCard(
+  market: MarketDefinition,
+  apiCards: MarketCardData[]
+): MarketCardData | undefined {
+  const identifiers = [
+    market.id,
+    market.name,
+    ...(market.aliases || []),
+  ].map(normalizeSymbol);
+
+  return apiCards.find((card) => {
+    const cardIdentifiers = [
+      card.id,
+      card.symbol,
+      card.name,
+    ].map(normalizeSymbol);
+
+    return cardIdentifiers.some(
+      (value) => value && identifiers.includes(value)
+    );
+  });
 }
 
 export default function LiveMarketStrip({
@@ -80,6 +291,7 @@ export default function LiveMarketStrip({
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now());
 
+  // Fetch actual backend market quotes.
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -89,12 +301,16 @@ export default function LiveMarketStrip({
       const current = new AbortController();
       controller = current;
 
-      const timeout = setTimeout(() => current.abort(), 60000);
+      const timeout = setTimeout(
+        () => current.abort(),
+        60000
+      );
 
       try {
-        const response = await fetch(apiUrl("/api/market/overview"), {
-          signal: current.signal,
-        });
+        const response = await fetch(
+          apiUrl("/api/market/overview"),
+          { signal: current.signal }
+        );
 
         const result = await response.json();
 
@@ -107,11 +323,12 @@ export default function LiveMarketStrip({
         }
 
         if (
-          result.source !== "kite" ||
           !Array.isArray(result.cards) ||
           !result.atm
         ) {
-          throw new Error("Invalid market quote response");
+          throw new Error(
+            "Invalid market overview response"
+          );
         }
 
         if (active) {
@@ -146,8 +363,13 @@ export default function LiveMarketStrip({
     };
   }, []);
 
+  // Update stale status without refetching.
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(
+      () => setNow(Date.now()),
+      1000
+    );
+
     return () => clearInterval(timer);
   }, []);
 
@@ -155,43 +377,58 @@ export default function LiveMarketStrip({
 
   const requestStale =
     !!error ||
-    (!!data && (!Number.isFinite(received) || now - received > 45000));
+    (!!data &&
+      (!Number.isFinite(received) ||
+        now - received > 45000));
 
-  // Show exactly the seven markets available in the Option Chain buttons.
-  // Match API quotes by either card ID or instrument symbol.
-  const cards = MARKET_LIST.map((market) => {
-    const apiCard = data?.cards.find(
-      (card) =>
-        normalizeSymbol(card.id) === normalizeSymbol(market.id) ||
-        normalizeSymbol(card.symbol) === normalizeSymbol(market.id)
-    );
+  // Match every requested market against backend data.
+  // Missing quotes are displayed as unavailable, never simulated.
+  const cards: MarketCardData[] = MARKET_LIST.map(
+    (market) => {
+      const apiCard = findApiCard(
+        market,
+        data?.cards || []
+      );
 
-    return (
-      apiCard || {
+      if (apiCard) {
+        return {
+          ...apiCard,
+          id: market.id,
+          name: market.name,
+          history: apiCard.history || [],
+        };
+      }
+
+      return {
         ...market,
         price: null,
+        change: null,
+        change_pct: null,
         status: data ? "unavailable" : "loading",
         history: [],
         error: data
-          ? "This market quote is not available from the backend yet."
+          ? "Backend has not supplied this market quote."
           : undefined,
-      }
-    ) as MarketCardData;
-  });
+      };
+    }
+  );
 
-  // Find the selected market's quote for the ATM spot-change display.
   const selectedMarketCard = cards.find(
     (card) =>
-      normalizeSymbol(card.id) === normalizeSymbol(symbol) ||
-      normalizeSymbol(card.symbol) === normalizeSymbol(symbol)
+      normalizeSymbol(card.id) === normalizeSymbol(symbol)
   );
 
   const selectedSpotChange =
     selectedMarketCard?.change_pct ??
-    (symbol === "NIFTY" ? data?.atm?.spot_change_pct : null);
+    (symbol === "NIFTY"
+      ? data?.atm?.spot_change_pct
+      : null);
 
   return (
-    <section className="market-strip" aria-label="Live market overview">
+    <section
+      className="market-strip"
+      aria-label="Live global and Indian market overview"
+    >
       {cards.map((card) => {
         const stale =
           requestStale ||
@@ -200,7 +437,10 @@ export default function LiveMarketStrip({
             now / 1000 - card.quote_time > 90);
 
         const unavailable = card.price == null;
-        const down = card.change != null && card.change < 0;
+
+        const down =
+          card.change != null &&
+          card.change < 0;
 
         const status = unavailable
           ? error
@@ -215,42 +455,64 @@ export default function LiveMarketStrip({
         const title =
           error ||
           card.error ||
-          `${card.source || "Kite"}${card.symbol ? ` · ${card.symbol}` : ""
-          } · ${card.quote_time
-            ? `exchange time ${new Date(
+          `${card.source || "Market data"}${card.symbol ? ` · ${card.symbol}` : ""
+          }${card.quote_time
+            ? ` · Exchange time ${new Date(
               card.quote_time * 1000
             ).toLocaleString("en-IN", {
               timeZone: "Asia/Kolkata",
             })} IST`
-            : "exchange timestamp not supplied; received snapshot shown"
+            : ""
           }`;
 
         const isSelected =
-          normalizeSymbol(symbol) === normalizeSymbol(card.id);
+          normalizeSymbol(symbol) ===
+          normalizeSymbol(card.id);
+
+        const selectable =
+          Boolean(card.id) &&
+          Boolean(onMarketChange) &&
+          Boolean(
+            MARKET_LIST.find(
+              (market) =>
+                market.id === card.id &&
+                market.selectable
+            )
+          );
 
         return (
           <div
             className="market-card"
             key={card.id}
             title={title}
-            role={onMarketChange ? "button" : undefined}
-            tabIndex={onMarketChange ? 0 : undefined}
-            aria-pressed={onMarketChange ? isSelected : undefined}
-            onClick={() => onMarketChange?.(card.id)}
+            role={selectable ? "button" : undefined}
+            tabIndex={selectable ? 0 : undefined}
+            aria-pressed={
+              selectable ? isSelected : undefined
+            }
+            onClick={() => {
+              if (selectable) {
+                onMarketChange?.(card.id);
+              }
+            }}
             onKeyDown={(e) => {
               if (
-                onMarketChange &&
+                selectable &&
                 (e.key === "Enter" || e.key === " ")
               ) {
                 e.preventDefault();
-                onMarketChange(card.id);
+                onMarketChange?.(card.id);
               }
             }}
           >
             <div className="market-card-content">
               <div className="muted tiny">
                 {card.name}
-                {status && <span className="amber"> · {status}</span>}
+                {status && (
+                  <span className="amber">
+                    {" "}· {status}
+                  </span>
+                )}
               </div>
 
               <strong className="market-value">
@@ -259,7 +521,8 @@ export default function LiveMarketStrip({
 
               <div
                 className={
-                  card.change == null || card.change === 0
+                  card.change == null ||
+                    card.change === 0
                     ? "muted change"
                     : down
                       ? "negative change"
@@ -272,7 +535,7 @@ export default function LiveMarketStrip({
                     : ""
                   }`
                   : unavailable
-                    ? "Waiting for quote"
+                    ? "—"
                     : "Previous close unavailable"}
               </div>
             </div>
@@ -280,7 +543,7 @@ export default function LiveMarketStrip({
         );
       })}
 
-      {/* ATM card remains after all seven market cards */}
+      {/* ATM remains the final box. */}
       <AtmOiSummary
         symbol={symbol}
         expiry={expiry}
