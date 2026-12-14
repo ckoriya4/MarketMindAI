@@ -107,11 +107,15 @@ export default function OptionChainLiveChart({
     const targetPriceLinesRef =
         useRef<Map<number, any>>(new Map());
 
-    const nextTargetIdRef = useRef(1);
-
     const livePriceLineRef = useRef<any>(null);
 
+    const nextTargetIdRef = useRef(1);
+
     const targetLinesRef = useRef<TargetLine[]>([]);
+
+    const totalBarsRef = useRef(0);
+
+    const visibleBarsRef = useRef(80);
 
     const [timeframe, setTimeframe] = useState("5m");
     const [optionType, setOptionType] = useState<OptionType>("CE");
@@ -129,7 +133,11 @@ export default function OptionChainLiveChart({
 
     const [targetLines, setTargetLines] = useState<TargetLine[]>([]);
 
-    // Keep selected strike valid.
+    // Horizontal scrollbar state.
+    const [scrollPosition, setScrollPosition] = useState(0);
+    const [scrollMax, setScrollMax] = useState(0);
+
+    // Keep strike selection valid.
     useEffect(() => {
         if (!availableStrikes.length) {
             setStrike(null);
@@ -166,7 +174,7 @@ export default function OptionChainLiveChart({
             : "";
     }, []);
 
-    // Rebuild manual horizontal lines using their stored prices.
+    // Rebuild manual blue lines.
     const rebuildTargetLines = useCallback(() => {
         const series = candleSeriesRef.current;
 
@@ -192,7 +200,7 @@ export default function OptionChainLiveChart({
         });
     }, []);
 
-    // Remove a selected manual line.
+    // Remove a manual line.
     const removeTargetLine = useCallback((id: number) => {
         const series = candleSeriesRef.current;
         const line = targetPriceLinesRef.current.get(id);
@@ -247,13 +255,15 @@ export default function OptionChainLiveChart({
                 }
             },
 
+            // Mouse drag for horizontal scrolling.
             handleScroll: {
-                mouseWheel: true,
+                mouseWheel: false,
                 pressedMouseMove: true,
                 horzTouchDrag: true,
                 vertTouchDrag: false
             },
 
+            // Zoom controls.
             handleScale: {
                 axisPressedMouseMove: true,
                 mouseWheel: true,
@@ -264,11 +274,11 @@ export default function OptionChainLiveChart({
                 borderColor: "#20384e",
                 timeVisible: true,
                 secondsVisible: false,
-                rightOffset: 3,
+                rightOffset: 5,
                 barSpacing: 9,
                 minBarSpacing: 3,
                 shiftVisibleRangeOnNewBar: true,
-                rightBarStaysOnScroll: true,
+                rightBarStaysOnScroll: false,
 
                 tickMarkFormatter: (time: Time) =>
                     formatDisplayTime(time)
@@ -321,7 +331,7 @@ export default function OptionChainLiveChart({
         candleSeriesRef.current = candles;
         volumeSeriesRef.current = volume;
 
-        // Direct chart click creates a blue horizontal price line.
+        // Direct click creates a blue horizontal price line.
         const handleChartClick = (param: any) => {
             if (!param.point) return;
 
@@ -360,7 +370,7 @@ export default function OptionChainLiveChart({
 
         chart.subscribeClick(handleChartClick);
 
-        // Double-click near a blue line removes that line.
+        // Double-click near a line removes it.
         const handleNativeDoubleClick = (event: MouseEvent) => {
             const rect = container.getBoundingClientRect();
 
@@ -407,6 +417,38 @@ export default function OptionChainLiveChart({
             handleNativeDoubleClick
         );
 
+        // Synchronize visible chart range with scrollbar.
+        const handleVisibleRangeChange = () => {
+            const range = chart.timeScale().getVisibleLogicalRange();
+
+            if (!range) return;
+
+            const visibleBars = Math.max(
+                1,
+                range.to - range.from
+            );
+
+            visibleBarsRef.current = visibleBars;
+
+            const max = Math.max(
+                0,
+                totalBarsRef.current - visibleBars
+            );
+
+            setScrollMax(Math.ceil(max));
+
+            setScrollPosition(
+                Math.max(
+                    0,
+                    Math.min(max, range.from)
+                )
+            );
+        };
+
+        chart.timeScale().subscribeVisibleLogicalRangeChange(
+            handleVisibleRangeChange
+        );
+
         const resizeObserver = new ResizeObserver(entries => {
             const width = entries[0]?.contentRect.width;
 
@@ -421,6 +463,10 @@ export default function OptionChainLiveChart({
             resizeObserver.disconnect();
 
             chart.unsubscribeClick(handleChartClick);
+
+            chart.timeScale().unsubscribeVisibleLogicalRangeChange(
+                handleVisibleRangeChange
+            );
 
             container.removeEventListener(
                 "dblclick",
@@ -438,12 +484,27 @@ export default function OptionChainLiveChart({
         };
     }, [formatDisplayTime]);
 
-    // Rebuild lines when timeframe changes.
-    useEffect(() => {
-        rebuildTargetLines();
-    }, [timeframe, rebuildTargetLines]);
+    // Horizontal scrollbar movement.
+    const handleHorizontalScroll = (
+        event: React.ChangeEvent<HTMLInputElement>
+    ) => {
+        const chart = chartRef.current;
 
-    // Fetch actual Kite option candles and live quote.
+        if (!chart) return;
+
+        const nextPosition = Number(event.target.value);
+
+        const visibleBars = visibleBarsRef.current;
+
+        chart.timeScale().setVisibleLogicalRange({
+            from: nextPosition,
+            to: nextPosition + visibleBars
+        });
+
+        setScrollPosition(nextPosition);
+    };
+
+    // Fetch actual Kite candles and live quote.
     useEffect(() => {
         if (!expiry || strike === null || !symbol) {
             setStatus(
@@ -581,10 +642,20 @@ export default function OptionChainLiveChart({
 
                 displayToActualRef.current = displayToActual;
 
+                totalBarsRef.current = candleData.length;
+
                 candleSeriesRef.current?.setData(candleData);
                 volumeSeriesRef.current?.setData(volumeData);
 
-                // Restore manual lines after candle refresh.
+                // Initial fit only. Do not reset user's scroll position
+                // during subsequent 3-second refreshes.
+                const currentRange =
+                    chartRef.current?.timeScale().getVisibleLogicalRange();
+
+                if (!currentRange && chartRef.current) {
+                    chartRef.current.timeScale().fitContent();
+                }
+
                 rebuildTargetLines();
 
                 const liveLtp =
@@ -601,7 +672,7 @@ export default function OptionChainLiveChart({
                         : null
                 );
 
-                // LTP is a separate live quote line.
+                // Live quote is separate from actual candle OHLC.
                 const series = candleSeriesRef.current;
 
                 if (series) {
@@ -780,6 +851,24 @@ export default function OptionChainLiveChart({
                 className="option-live-chart-container"
                 ref={containerRef}
             />
+
+            {/* Visible horizontal scrollbar */}
+            <div className="option-chart-scrollbar">
+                <span>OLDER</span>
+
+                <input
+                    type="range"
+                    min={0}
+                    max={Math.max(scrollMax, 0)}
+                    step={1}
+                    value={Math.min(scrollPosition, scrollMax)}
+                    onChange={handleHorizontalScroll}
+                    disabled={scrollMax <= 0}
+                    aria-label="Scroll chart horizontally"
+                />
+
+                <span>NEWER</span>
+            </div>
 
             {targetLines.length > 0 && (
                 <div className="option-target-list">
