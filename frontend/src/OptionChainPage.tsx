@@ -1,7 +1,7 @@
 
 import { RefreshCw } from "lucide-react";
 import OptionChainLiveChart from "./OptionChainLiveChart";
-import "./OptionChainPage.css";
+// import "./OptionChainPage.css";
 export interface StrikeItem {
     strike: number;
     is_atm: boolean;
