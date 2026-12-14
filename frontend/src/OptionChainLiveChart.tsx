@@ -34,6 +34,11 @@ type ChartCandle = {
     close: number;
 };
 
+type TargetLine = {
+    id: number;
+    price: number;
+};
+
 const TIMEFRAMES = ["1m", "3m", "5m", "15m", "30m", "1H"];
 
 interface Props {
@@ -45,7 +50,9 @@ interface Props {
 
 function toEpoch(value: string | number): number {
     if (typeof value === "number") {
-        return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value);
+        return value > 1e12
+            ? Math.floor(value / 1000)
+            : Math.floor(value);
     }
 
     const parsed = Date.parse(value);
@@ -86,21 +93,44 @@ export default function OptionChainLiveChart({
 }: Props) {
     const containerRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
-    const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
-    const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
 
-    const displayToActualRef = useRef<Map<number, number>>(new Map());
-    const actualToDisplayRef = useRef<Map<number, number>>(new Map());
+    const candleSeriesRef =
+        useRef<ISeriesApi<"Candlestick"> | null>(null);
+
+    const volumeSeriesRef =
+        useRef<ISeriesApi<"Histogram"> | null>(null);
+
+    const displayToActualRef =
+        useRef<Map<number, number>>(new Map());
+
+    const targetPriceLinesRef =
+        useRef<Map<number, any>>(new Map());
+
+    const nextTargetIdRef = useRef(1);
+    const drawModeRef = useRef(false);
 
     const [timeframe, setTimeframe] = useState("5m");
     const [optionType, setOptionType] = useState<OptionType>("CE");
     const [strike, setStrike] = useState<number | null>(atmStrike);
+
     const [ltp, setLtp] = useState<number | null>(null);
     const [change, setChange] = useState<number | null>(null);
-    const [status, setStatus] = useState("Waiting for Kite data...");
+
+    const [status, setStatus] = useState(
+        "Waiting for Kite data..."
+    );
+
     const [lastUpdate, setLastUpdate] = useState("");
     const [loading, setLoading] = useState(false);
 
+    const [drawMode, setDrawMode] = useState(false);
+    const [targetLines, setTargetLines] = useState<TargetLine[]>([]);
+
+    useEffect(() => {
+        drawModeRef.current = drawMode;
+    }, [drawMode]);
+
+    // Keep selected strike valid.
     useEffect(() => {
         if (!availableStrikes.length) {
             setStrike(null);
@@ -108,11 +138,17 @@ export default function OptionChainLiveChart({
         }
 
         setStrike(current => {
-            if (current !== null && availableStrikes.includes(current)) {
+            if (
+                current !== null &&
+                availableStrikes.includes(current)
+            ) {
                 return current;
             }
 
-            if (atmStrike !== null && availableStrikes.includes(atmStrike)) {
+            if (
+                atmStrike !== null &&
+                availableStrikes.includes(atmStrike)
+            ) {
                 return atmStrike;
             }
 
@@ -123,13 +159,47 @@ export default function OptionChainLiveChart({
     const formatDisplayTime = useCallback((time: Time): string => {
         if (typeof time !== "number") return "";
 
-        const displayTime = Number(time);
-        const actualTime = displayToActualRef.current.get(displayTime);
+        const actualTime =
+            displayToActualRef.current.get(Number(time));
 
-        return actualTime ? formatActualTime(actualTime) : "";
+        return actualTime
+            ? formatActualTime(actualTime)
+            : "";
     }, []);
 
-    // Create chart once. Data refresh does not recreate chart.
+    // Remove one manual target line.
+    const removeTargetLine = useCallback((id: number) => {
+        const series = candleSeriesRef.current;
+        const line = targetPriceLinesRef.current.get(id);
+
+        if (series && line) {
+            series.removePriceLine(line);
+        }
+
+        targetPriceLinesRef.current.delete(id);
+
+        setTargetLines(current =>
+            current.filter(item => item.id !== id)
+        );
+    }, []);
+
+    // Remove all manual target lines.
+    const clearTargetLines = useCallback(() => {
+        const series = candleSeriesRef.current;
+
+        if (series) {
+            targetPriceLinesRef.current.forEach(line => {
+                series.removePriceLine(line);
+            });
+        }
+
+        targetPriceLinesRef.current.clear();
+
+        setTargetLines([]);
+        setDrawMode(false);
+    }, []);
+
+    // Create chart once.
     useEffect(() => {
         const container = containerRef.current;
 
@@ -138,6 +208,7 @@ export default function OptionChainLiveChart({
         const chart = createChart(container, {
             width: container.clientWidth,
             height: 310,
+
             layout: {
                 background: {
                     type: ColorType.Solid,
@@ -146,10 +217,16 @@ export default function OptionChainLiveChart({
                 textColor: "#8da6bd",
                 fontSize: 11
             },
+
             grid: {
-                vertLines: { color: "rgba(90,120,145,0.10)" },
-                horzLines: { color: "rgba(90,120,145,0.10)" }
+                vertLines: {
+                    color: "rgba(90,120,145,0.10)"
+                },
+                horzLines: {
+                    color: "rgba(90,120,145,0.10)"
+                }
             },
+
             rightPriceScale: {
                 borderColor: "#20384e",
                 scaleMargins: {
@@ -157,20 +234,42 @@ export default function OptionChainLiveChart({
                     bottom: 0.25
                 }
             },
+
+            // Horizontal scrolling and zoom controls.
+            handleScroll: {
+                mouseWheel: true,
+                pressedMouseMove: true,
+                horzTouchDrag: true,
+                vertTouchDrag: false
+            },
+
+            handleScale: {
+                axisPressedMouseMove: true,
+                mouseWheel: true,
+                pinch: true
+            },
+
             timeScale: {
                 borderColor: "#20384e",
                 timeVisible: true,
                 secondsVisible: false,
+
                 rightOffset: 3,
                 barSpacing: 9,
                 minBarSpacing: 3,
+
+                shiftVisibleRangeOnNewBar: true,
+                rightBarStaysOnScroll: true,
+
                 tickMarkFormatter: (time: Time) =>
                     formatDisplayTime(time)
             },
+
             localization: {
                 timeFormatter: (time: Time) =>
                     formatDisplayTime(time)
             },
+
             crosshair: {
                 vertLine: {
                     color: "#52718c",
@@ -213,6 +312,44 @@ export default function OptionChainLiveChart({
         candleSeriesRef.current = candles;
         volumeSeriesRef.current = volume;
 
+        // Click chart to draw manual horizontal target.
+        const handleChartClick = (param: any) => {
+            if (!drawModeRef.current) return;
+            if (!param.point) return;
+
+            const price = candles.coordinateToPrice(param.point.y);
+
+            if (price === null || !Number.isFinite(price)) {
+                return;
+            }
+
+            const id = nextTargetIdRef.current++;
+
+            const line = candles.createPriceLine({
+                price,
+                color: "#f5c451",
+                lineWidth: 2,
+                lineStyle: 2,
+                axisLabelVisible: true,
+                title: `TARGET ${id}`
+            });
+
+            targetPriceLinesRef.current.set(id, line);
+
+            setTargetLines(current => [
+                ...current,
+                {
+                    id,
+                    price
+                }
+            ]);
+
+            setDrawMode(false);
+        };
+
+        chart.subscribeClick(handleChartClick);
+
+        // Responsive chart width.
         const resizeObserver = new ResizeObserver(entries => {
             const width = entries[0]?.contentRect.width;
 
@@ -225,22 +362,39 @@ export default function OptionChainLiveChart({
 
         return () => {
             resizeObserver.disconnect();
+            chart.unsubscribeClick(handleChartClick);
             chart.remove();
 
             chartRef.current = null;
             candleSeriesRef.current = null;
             volumeSeriesRef.current = null;
+
+            targetPriceLinesRef.current.clear();
         };
     }, [formatDisplayTime]);
 
-    // Fetch actual Kite option candles and live quote.
+    // Clear target lines when contract changes.
+    useEffect(() => {
+        clearTargetLines();
+    }, [
+        symbol,
+        expiry,
+        strike,
+        optionType,
+        clearTargetLines
+    ]);
+
+    // Fetch actual Kite candles and quote.
     useEffect(() => {
         if (!expiry || strike === null || !symbol) {
-            setStatus("Select an expiry and strike to load Kite data.");
+            setStatus(
+                "Select an expiry and strike to load Kite data."
+            );
             return;
         }
 
         let active = true;
+
         let timer: ReturnType<typeof setTimeout> | undefined;
         let controller: AbortController | undefined;
 
@@ -251,7 +405,9 @@ export default function OptionChainLiveChart({
             try {
                 setLoading(true);
 
-                const url = new URL(apiUrl("/api/chart/option-candles"));
+                const url = new URL(
+                    apiUrl("/api/chart/option-candles")
+                );
 
                 url.searchParams.set("symbol", symbol);
                 url.searchParams.set("expiry", expiry);
@@ -275,7 +431,10 @@ export default function OptionChainLiveChart({
                     );
                 }
 
-                if (data.source !== "kite" || !Array.isArray(data.candles)) {
+                if (
+                    data.source !== "kite" ||
+                    !Array.isArray(data.candles)
+                ) {
                     throw new Error(
                         "Actual Kite option candle data is unavailable."
                     );
@@ -283,27 +442,31 @@ export default function OptionChainLiveChart({
 
                 if (!active) return;
 
-                const validCandles: (Candle & { epoch: number })[] =
-                    data.candles
-                        .map((candle: Candle) => ({
-                            ...candle,
-                            epoch: toEpoch(candle.time)
-                        }))
-                        .filter((candle: Candle & { epoch: number }) =>
-                            candle.epoch > 0 &&
-                            [
-                                candle.open,
-                                candle.high,
-                                candle.low,
-                                candle.close
-                            ].every(value =>
-                                typeof value === "number" &&
-                                Number.isFinite(value)
-                            )
+                const validCandles: (Candle & {
+                    epoch: number;
+                })[] = data.candles
+                    .map((candle: Candle) => ({
+                        ...candle,
+                        epoch: toEpoch(candle.time)
+                    }))
+                    .filter((candle: Candle & {
+                        epoch: number;
+                    }) =>
+                        candle.epoch > 0 &&
+                        [
+                            candle.open,
+                            candle.high,
+                            candle.low,
+                            candle.close
+                        ].every(value =>
+                            typeof value === "number" &&
+                            Number.isFinite(value)
                         )
-                        .sort((a: { epoch: number }, b: { epoch: number }) =>
-                            a.epoch - b.epoch
-                        );
+                    )
+                    .sort((
+                        a: { epoch: number },
+                        b: { epoch: number }
+                    ) => a.epoch - b.epoch);
 
                 if (!validCandles.length) {
                     throw new Error(
@@ -311,14 +474,14 @@ export default function OptionChainLiveChart({
                     );
                 }
 
-                // Compress chart X-axis gaps only.
-                // Actual Kite OHLCV values remain unchanged.
+                // Compress X-axis gaps only.
+                // Original Kite OHLCV values are unchanged.
                 const displayToActual = new Map<number, number>();
-                const actualToDisplay = new Map<number, number>();
 
                 const baseTime = Date.UTC(2020, 0, 1) / 1000;
 
                 const candleData: ChartCandle[] = [];
+
                 const volumeData: {
                     time: UTCTimestamp;
                     value: number;
@@ -326,11 +489,16 @@ export default function OptionChainLiveChart({
                 }[] = [];
 
                 validCandles.forEach((candle, index) => {
-                    const displayTime = Math.floor(baseTime + index * 60);
+                    const displayTime = Math.floor(
+                        baseTime + index * 60
+                    );
+
                     const actualTime = candle.epoch;
 
-                    displayToActual.set(displayTime, actualTime);
-                    actualToDisplay.set(actualTime, displayTime);
+                    displayToActual.set(
+                        displayTime,
+                        actualTime
+                    );
 
                     candleData.push({
                         time: displayTime as UTCTimestamp,
@@ -347,6 +515,7 @@ export default function OptionChainLiveChart({
                                 Number.isFinite(candle.volume)
                                 ? candle.volume
                                 : 0,
+
                         color:
                             candle.close >= candle.open
                                 ? "rgba(0,230,165,0.35)"
@@ -355,11 +524,11 @@ export default function OptionChainLiveChart({
                 });
 
                 displayToActualRef.current = displayToActual;
-                actualToDisplayRef.current = actualToDisplay;
 
                 candleSeriesRef.current?.setData(candleData);
                 volumeSeriesRef.current?.setData(volumeData);
 
+                // Actual live quote, separate from OHLC candles.
                 const liveLtp =
                     typeof data.indicators?.ltp === "number" &&
                         Number.isFinite(data.indicators.ltp)
@@ -374,7 +543,7 @@ export default function OptionChainLiveChart({
                         : null
                 );
 
-                // Display live LTP separately from historical OHLC candles.
+                // Update live LTP price line.
                 const series = candleSeriesRef.current;
 
                 if (series) {
@@ -411,7 +580,8 @@ export default function OptionChainLiveChart({
             } catch (error) {
                 if (
                     active &&
-                    !(error instanceof Error && error.name === "AbortError")
+                    !(error instanceof Error &&
+                        error.name === "AbortError")
                 ) {
                     const message =
                         error instanceof Error
@@ -435,14 +605,23 @@ export default function OptionChainLiveChart({
             clearTimeout(timer);
             controller?.abort();
         };
-    }, [symbol, expiry, strike, optionType, timeframe]);
+    }, [
+        symbol,
+        expiry,
+        strike,
+        optionType,
+        timeframe
+    ]);
 
     return (
         <section className="panel option-live-chart">
+
             <div className="option-live-chart-heading">
                 <div>
                     <strong>LIVE OPTION CONTRACT CHART</strong>
-                    <span>Actual Kite OHLCV · No simulated candles</span>
+                    <span>
+                        Actual Kite OHLCV · No simulated candles
+                    </span>
                 </div>
 
                 <span className="option-live-indicator">
@@ -452,12 +631,17 @@ export default function OptionChainLiveChart({
             </div>
 
             <div className="option-live-controls">
+
                 <div className="option-live-control-group">
                     <span>OPTION</span>
 
                     <button
                         type="button"
-                        className={optionType === "CE" ? "ce active" : "ce"}
+                        className={
+                            optionType === "CE"
+                                ? "ce active"
+                                : "ce"
+                        }
                         onClick={() => setOptionType("CE")}
                     >
                         CE
@@ -465,7 +649,11 @@ export default function OptionChainLiveChart({
 
                     <button
                         type="button"
-                        className={optionType === "PE" ? "pe active" : "pe"}
+                        className={
+                            optionType === "PE"
+                                ? "pe active"
+                                : "pe"
+                        }
                         onClick={() => setOptionType("PE")}
                     >
                         PE
@@ -500,16 +688,109 @@ export default function OptionChainLiveChart({
                         <button
                             key={value}
                             type="button"
-                            className={timeframe === value ? "active" : ""}
+                            className={
+                                timeframe === value ? "active" : ""
+                            }
                             onClick={() => setTimeframe(value)}
                         >
                             {value}
                         </button>
                     ))}
                 </div>
+
             </div>
 
+            {/* Manual target drawing controls */}
+            <div className="option-target-toolbar">
+
+                <div className="option-target-actions">
+
+                    <button
+                        type="button"
+                        className={
+                            drawMode
+                                ? "target-draw-btn drawing"
+                                : "target-draw-btn"
+                        }
+                        onClick={() =>
+                            setDrawMode(current => !current)
+                        }
+                        disabled={strike === null}
+                    >
+                        {drawMode
+                            ? "CANCEL DRAWING"
+                            : "+ DRAW TARGET"}
+                    </button>
+
+                    {targetLines.length > 0 && (
+                        <button
+                            type="button"
+                            className="target-clear-btn"
+                            onClick={clearTargetLines}
+                        >
+                            CLEAR ALL
+                        </button>
+                    )}
+
+                </div>
+
+                <span className="option-target-hint">
+                    {drawMode
+                        ? "Click anywhere on the chart to place your target line."
+                        : "Draw manual price levels for your targets."}
+                </span>
+
+            </div>
+
+            <div
+                className={
+                    drawMode
+                        ? "option-live-chart-container target-draw-active"
+                        : "option-live-chart-container"
+                }
+                ref={containerRef}
+            />
+
+            {/* Target levels list */}
+            {targetLines.length > 0 && (
+                <div className="option-target-list">
+
+                    <strong>YOUR TARGET LEVELS</strong>
+
+                    <div className="option-target-items">
+
+                        {targetLines.map(item => (
+                            <div
+                                className="option-target-item"
+                                key={item.id}
+                            >
+                                <span>
+                                    <i />
+                                    TARGET {item.id}
+                                </span>
+
+                                <strong>
+                                    {item.price.toFixed(2)}
+                                </strong>
+
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        removeTargetLine(item.id)
+                                    }
+                                    title="Remove target line"
+                                >
+                                    ×
+                                </button>
+                            </div>
+                        ))}
+
+                    </div>
+                </div>
+            )}
+
             <div className="option-live-chart-meta">
+
                 <strong>
                     {symbol} {expiry} · {strike ?? "—"} {optionType} · {timeframe}
                 </strong>
@@ -533,17 +814,17 @@ export default function OptionChainLiveChart({
                             : "Waiting for quote"}
                     </small>
                 </div>
-            </div>
 
-            <div
-                className="option-live-chart-container"
-                ref={containerRef}
-            />
+            </div>
 
             <div className="option-live-chart-status" role="status">
                 <span>{status}</span>
-                <span>{loading ? "Updating..." : "Refresh: 3 sec"}</span>
+
+                <span>
+                    {loading ? "Updating..." : "Refresh: 3 sec"}
+                </span>
             </div>
+
         </section>
     );
 }
