@@ -121,13 +121,15 @@ export default function OptionChainLiveChart({
     }, [availableStrikes, atmStrike]);
 
     const formatDisplayTime = useCallback((time: Time): string => {
+        if (typeof time !== "number") return "";
+
         const displayTime = Number(time);
         const actualTime = displayToActualRef.current.get(displayTime);
 
         return actualTime ? formatActualTime(actualTime) : "";
     }, []);
 
-    // Create the chart once. Data refresh does not recreate the chart.
+    // Create chart once. Data refresh does not recreate chart.
     useEffect(() => {
         const container = containerRef.current;
 
@@ -162,10 +164,12 @@ export default function OptionChainLiveChart({
                 rightOffset: 3,
                 barSpacing: 9,
                 minBarSpacing: 3,
-                tickMarkFormatter: (time) => formatDisplayTime(time)
+                tickMarkFormatter: (time: Time) =>
+                    formatDisplayTime(time)
             },
             localization: {
-                timeFormatter: (time) => formatDisplayTime(time)
+                timeFormatter: (time: Time) =>
+                    formatDisplayTime(time)
             },
             crosshair: {
                 vertLine: {
@@ -229,7 +233,7 @@ export default function OptionChainLiveChart({
         };
     }, [formatDisplayTime]);
 
-    // Fetch actual Kite option candles and refresh the live quote.
+    // Fetch actual Kite option candles and live quote.
     useEffect(() => {
         if (!expiry || strike === null || !symbol) {
             setStatus("Select an expiry and strike to load Kite data.");
@@ -272,7 +276,9 @@ export default function OptionChainLiveChart({
                 }
 
                 if (data.source !== "kite" || !Array.isArray(data.candles)) {
-                    throw new Error("Actual Kite option candle data is unavailable.");
+                    throw new Error(
+                        "Actual Kite option candle data is unavailable."
+                    );
                 }
 
                 if (!active) return;
@@ -285,21 +291,28 @@ export default function OptionChainLiveChart({
                         }))
                         .filter((candle: Candle & { epoch: number }) =>
                             candle.epoch > 0 &&
-                            [candle.open, candle.high, candle.low, candle.close]
-                                .every(value =>
-                                    typeof value === "number" && Number.isFinite(value)
-                                )
+                            [
+                                candle.open,
+                                candle.high,
+                                candle.low,
+                                candle.close
+                            ].every(value =>
+                                typeof value === "number" &&
+                                Number.isFinite(value)
+                            )
                         )
                         .sort((a: { epoch: number }, b: { epoch: number }) =>
                             a.epoch - b.epoch
                         );
 
                 if (!validCandles.length) {
-                    throw new Error("Kite returned no valid candles for this contract.");
+                    throw new Error(
+                        "Kite returned no valid candles for this contract."
+                    );
                 }
 
-                // Compress only the chart's X-axis coordinates.
-                // Original Kite timestamps and OHLCV values remain unchanged.
+                // Compress chart X-axis gaps only.
+                // Actual Kite OHLCV values remain unchanged.
                 const displayToActual = new Map<number, number>();
                 const actualToDisplay = new Map<number, number>();
 
@@ -361,8 +374,7 @@ export default function OptionChainLiveChart({
                         : null
                 );
 
-                // LTP is displayed as a separate live quote line.
-                // It is not inserted into actual Kite OHLC candles.
+                // Display live LTP separately from historical OHLC candles.
                 const series = candleSeriesRef.current;
 
                 if (series) {
@@ -397,7 +409,10 @@ export default function OptionChainLiveChart({
                     `Kite live · ${validCandles.length} actual candles · ${symbol} ${strike} ${optionType}`
                 );
             } catch (error) {
-                if (active && !(error instanceof Error && error.name === "AbortError")) {
+                if (
+                    active &&
+                    !(error instanceof Error && error.name === "AbortError")
+                ) {
                     const message =
                         error instanceof Error
                             ? error.message
@@ -459,11 +474,14 @@ export default function OptionChainLiveChart({
 
                 <label>
                     <span>STRIKE</span>
+
                     <select
                         value={strike ?? ""}
                         onChange={event =>
                             setStrike(
-                                event.target.value ? Number(event.target.value) : null
+                                event.target.value
+                                    ? Number(event.target.value)
+                                    : null
                             )
                         }
                     >
@@ -497,14 +515,30 @@ export default function OptionChainLiveChart({
                 </strong>
 
                 <div>
-                    <span className={change === null ? "" : change >= 0 ? "positive" : "negative"}>
+                    <span
+                        className={
+                            change === null
+                                ? ""
+                                : change >= 0
+                                    ? "positive"
+                                    : "negative"
+                        }
+                    >
                         LTP: {ltp === null ? "—" : ltp.toFixed(2)}
                     </span>
-                    <small>{lastUpdate ? `Updated ${lastUpdate} IST` : "Waiting for quote"}</small>
+
+                    <small>
+                        {lastUpdate
+                            ? `Updated ${lastUpdate} IST`
+                            : "Waiting for quote"}
+                    </small>
                 </div>
             </div>
 
-            <div className="option-live-chart-container" ref={containerRef} />
+            <div
+                className="option-live-chart-container"
+                ref={containerRef}
+            />
 
             <div className="option-live-chart-status" role="status">
                 <span>{status}</span>
