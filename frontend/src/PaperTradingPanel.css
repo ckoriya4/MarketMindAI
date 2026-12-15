@@ -1076,3 +1076,50 @@
         padding: 10px;
     }
 }
+
+/* =====================================================
+   MOBILE PAPER TRADING LAYOUT
+===================================================== */
+
+@media (max-width: 600px) {
+
+    /* 1. P&L Summary: 3 boxes vertically */
+    .paper-pnl-grid {
+        grid-template-columns: 1fr !important;
+    }
+
+    /* 2. BUY / SELL: side by side */
+    .paper-side-selector {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+
+    /* 3. Contract Selection: 2 boxes top + 2 bottom */
+    .paper-form-grid:not(.paper-risk-grid) {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+
+    /* 4. Quantity & Risk: 2 boxes top + 1 bottom */
+    .paper-risk-grid,
+    .paper-risk-heading+.paper-form-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+
+    .paper-risk-grid label:last-child,
+    .paper-risk-heading+.paper-form-grid label:last-child {
+        grid-column: 1;
+    }
+}
+
+@media (max-width: 380px) {
+    .paper-pnl-grid {
+        grid-template-columns: 1fr !important;
+    }
+
+    .paper-side-selector {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+
+    .paper-form-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+}
