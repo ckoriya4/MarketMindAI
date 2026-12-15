@@ -942,7 +942,7 @@ function DashboardApp() {
       />
 
       {active === "Option Chain" ? (
-        <main className="dashboard">
+        <main className="option-chain-main">
           <OptionChainPage
             selectedMarket={selectedMarket}
             selectedMarketLabel={selectedMarketLabel}
