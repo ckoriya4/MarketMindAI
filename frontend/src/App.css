@@ -2178,3 +2178,82 @@ footer span {
             minmax(300px, 1.1fr) minmax(420px, 1.7fr) minmax(330px, 1.1fr) minmax(300px, 1.1fr);
     }
 }
+
+
+/* =====================================================
+   OPTION CHAIN PAGE - FULL SCREEN WIDTH FIX
+   Dashboard design remains unchanged
+===================================================== */
+
+/* Dashboard parent */
+.dashboard {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+/* Option Chain page takes complete dashboard width */
+.dashboard>.option-chain-page {
+    grid-column: 1 / -1 !important;
+    grid-row: auto !important;
+    grid-area: auto !important;
+
+    display: grid !important;
+    grid-template-columns: minmax(300px, 0.85fr) minmax(0, 2.15fr);
+
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0;
+
+    gap: 12px;
+    align-items: start;
+    box-sizing: border-box;
+}
+
+/* Both panels */
+.dashboard>.option-chain-page>.panel {
+    grid-area: auto !important;
+    width: 100% !important;
+    max-width: 100%;
+    min-width: 0;
+    margin: 0;
+    box-sizing: border-box;
+}
+
+/* Chart */
+.option-chain-page>.chart-panel {
+    overflow: hidden;
+}
+
+/* Option Chain */
+.option-chain-page>.options {
+    overflow: hidden;
+}
+
+/* Table */
+.option-chain-page .table-scroll {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: auto;
+}
+
+/* Tablet */
+@media (max-width: 1000px) {
+    .dashboard>.option-chain-page {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* Mobile */
+@media (max-width: 600px) {
+    .dashboard>.option-chain-page {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+    }
+
+    .dashboard>.option-chain-page>.panel {
+        padding: 8px;
+    }
+}
