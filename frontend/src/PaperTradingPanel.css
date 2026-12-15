@@ -374,6 +374,14 @@
     opacity: .5;
 }
 
+/* Lots validation helper */
+
+.paper-form-grid label>small {
+    color: #718b9e;
+    font-size: 9px;
+    line-height: 1.4;
+}
+
 /* Contract information */
 
 .paper-contract-info {

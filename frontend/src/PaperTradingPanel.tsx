@@ -144,6 +144,17 @@ export default function PaperTradingPanel({
         return item?.[optionType] || null;
     }, [contracts, strike, optionType]);
 
+    // Maximum Lots = selected Kite contract's Lot Size.
+    // Example: Lot Size 65 => maximum 65 Lots.
+    const maxLots = selectedContract
+        ? Math.max(1, Number(selectedContract.lot_size) || 1)
+        : 1;
+
+    // If selected contract changes, keep Lots within its new limit.
+    useEffect(() => {
+        setLots((current) => Math.min(Math.max(1, current), maxLots));
+    }, [maxLots]);
+
     const loadContracts = useCallback(async (requestedExpiry = "") => {
         setLoadingContracts(true);
         setError("");
@@ -255,6 +266,26 @@ export default function PaperTradingPanel({
         return () => window.clearInterval(timer);
     }, [loadStatus]);
 
+    const handleLotsChange = (value: string) => {
+        if (value === "") {
+            setLots(1);
+            return;
+        }
+
+        const parsed = Number(value);
+
+        if (!Number.isFinite(parsed)) return;
+
+        const wholeLots = Math.floor(parsed);
+
+        if (wholeLots < 1) {
+            setLots(1);
+            return;
+        }
+
+        setLots(Math.min(wholeLots, maxLots));
+    };
+
     const submitTrade = async () => {
         if (!selectedContract) {
             setError("Please select a valid Kite CE/PE contract.");
@@ -263,6 +294,11 @@ export default function PaperTradingPanel({
 
         if (!Number.isInteger(lots) || lots < 1) {
             setError("Lots must be at least 1.");
+            return;
+        }
+
+        if (lots > maxLots) {
+            setError(`Maximum allowed lots for this contract is ${maxLots}.`);
             return;
         }
 
@@ -553,14 +589,19 @@ export default function PaperTradingPanel({
 
                 <div className="paper-form-grid paper-risk-grid">
                     <label>
-                        <span>Lots</span>
+                        <span>Lots <em>Max {maxLots}</em></span>
                         <input
                             type="number"
                             min={1}
-                            max={1000}
+                            max={maxLots}
+                            step={1}
                             value={lots}
-                            onChange={(e) => setLots(Math.max(1, Number(e.target.value) || 1))}
+                            onChange={(e) => handleLotsChange(e.target.value)}
+                            disabled={!selectedContract || submitting}
                         />
+                        <small>
+                            Maximum {maxLots} lots for this contract.
+                        </small>
                     </label>
 
                     <label>
@@ -606,6 +647,10 @@ export default function PaperTradingPanel({
                         </b>
                     </div>
                     <div>
+                        <span>Maximum Lots</span>
+                        <b>{selectedContract ? number(maxLots) : "—"}</b>
+                    </div>
+                    <div>
                         <span>Order Side</span>
                         <b className={positionSide === "BUY" ? "positive" : "negative"}>
                             {positionSide}
@@ -616,7 +661,13 @@ export default function PaperTradingPanel({
                 <button
                     className={`paper-submit-button ${positionSide === "BUY" ? "buy" : "sell"}`}
                     onClick={() => void submitTrade()}
-                    disabled={submitting || loadingContracts || !selectedContract}
+                    disabled={
+                        submitting ||
+                        loadingContracts ||
+                        !selectedContract ||
+                        lots < 1 ||
+                        lots > maxLots
+                    }
                 >
                     {positionSide === "BUY" ? (
                         <TrendingUp size={18} />

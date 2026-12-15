@@ -6,6 +6,9 @@ SELL entry : Kite best Bid
 BUY exit   : Kite best Bid
 SELL exit  : Kite best Ask
 
+Maximum Lots = selected Kite contract Lot Size.
+Example: lot_size 65 => maximum 65 lots.
+
 No real Zerodha orders are placed.
 One shared Google Sheets tab; records isolated by User ID.
 """
@@ -92,7 +95,6 @@ def _worksheet():
         if not current_headers:
             ws.update("A1", [HEADERS])
         elif current_headers == LEGACY_HEADERS:
-            # Migrate the existing worksheet without creating a new tab.
             ws.update_cell(1, len(HEADERS), "Position Side")
         elif current_headers != HEADERS:
             raise HTTPException(
@@ -201,13 +203,19 @@ def _quote(kite, exchange, trading_symbol, action):
         )
 
     depth = quote.get("depth") or {}
-    levels = depth.get("sell") or [] if action == "BUY" else depth.get("buy") or []
+
+    if action == "BUY":
+        levels = depth.get("sell") or []
+        depth_name = "Ask"
+    else:
+        levels = depth.get("buy") or []
+        depth_name = "Bid"
 
     if not levels:
         raise HTTPException(
             status_code=503,
             detail=(
-                f"Kite best {'Ask' if action == 'BUY' else 'Bid'} is unavailable. "
+                f"Kite best {depth_name} is unavailable. "
                 "No paper trade was recorded."
             ),
         )
@@ -246,6 +254,7 @@ def get_option_contracts(
     for instrument in instruments:
         if str(instrument.get("name", "")).upper() != index:
             continue
+
         if instrument.get("instrument_type") not in ("CE", "PE"):
             continue
 
@@ -264,6 +273,7 @@ def get_option_contracts(
         matching.append((instrument, exp_date, strike, lot_size))
 
     sorted_expiries = sorted(expiry_dates)
+
     if not sorted_expiries:
         raise HTTPException(
             status_code=404,
@@ -286,6 +296,7 @@ def get_option_contracts(
                 status_code=404,
                 detail="Selected expiry is not available in Kite.",
             )
+
         selected_expiry = requested_expiry
     else:
         selected_expiry = sorted_expiries[0]
@@ -309,6 +320,7 @@ def get_option_contracts(
     contracts = [by_strike[key] for key in sorted(by_strike)]
 
     atm_strike = None
+
     underlying_keys = {
         "NIFTY": "NSE:NIFTY 50",
         "BANKNIFTY": "NSE:NIFTY BANK",
@@ -325,13 +337,18 @@ def get_option_contracts(
         try:
             underlying_quote = kite.quote([underlying_key]).get(underlying_key) or {}
             spot = _number(underlying_quote.get("last_price"))
+
             if spot > 0:
                 atm_strike = min(
                     contracts,
                     key=lambda item: abs(item["strike"] - spot),
                 )["strike"]
+
         except Exception:
-            logger.warning("Unable to fetch underlying spot for ATM selection: %s", index)
+            logger.warning(
+                "Unable to fetch underlying spot for ATM selection: %s",
+                index,
+            )
 
     return {
         "success": True,
@@ -361,8 +378,10 @@ def _find_trade(trade_id, user_id):
             str(row.get("Trade ID")) == str(trade_id)
             and str(row.get("User ID")) == str(user_id)
         ):
-            # Older records without Position Side are BUY positions.
-            row["Position Side"] = str(row.get("Position Side") or "BUY").upper()
+            row["Position Side"] = str(
+                row.get("Position Side") or "BUY"
+            ).upper()
+
             return ws, row_number, row
 
     return None, None, None
@@ -372,7 +391,10 @@ def _append_trade(row):
     values = [row.get(header, "") for header in HEADERS]
 
     try:
-        _worksheet().append_row(values, value_input_option="USER_ENTERED")
+        _worksheet().append_row(
+            values,
+            value_input_option="USER_ENTERED",
+        )
     except HTTPException:
         raise
     except Exception:
@@ -391,7 +413,12 @@ def _update_trade_exit(ws, row_number, updates):
             Cell(row_number, HEADERS.index(header) + 1, value)
             for header, value in updates.items()
         ]
-        ws.update_cells(cells, value_input_option="USER_ENTERED")
+
+        ws.update_cells(
+            cells,
+            value_input_option="USER_ENTERED",
+        )
+
     except Exception:
         logger.exception("Paper trade exit update failed.")
         raise HTTPException(
@@ -426,22 +453,42 @@ def _open_paper_trade(data, user, position_side):
     )
 
     lot_size = int(contract.get("lot_size") or 0)
+
     if lot_size <= 0:
-        raise HTTPException(status_code=400, detail="Invalid Kite contract lot size.")
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid Kite contract lot size.",
+        )
+
+    # Contract-specific maximum Lots.
+    # If Kite Lot Size is 65, maximum Lots is 65.
+    if data.lots > lot_size:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Maximum allowed lots for this contract is {lot_size}. "
+                f"You entered {data.lots} lots."
+            ),
+        )
 
     quantity = lot_size * data.lots
 
     # BUY opens at Ask. SELL opens at Bid.
     entry_action = "BUY" if position_side == "BUY" else "SELL"
+
     price, quote, available_quantity = _quote(
-        kite, data.exchange, data.trading_symbol, entry_action
+        kite,
+        data.exchange,
+        data.trading_symbol,
+        entry_action,
     )
 
     if available_quantity < quantity:
         raise HTTPException(
             status_code=400,
             detail=(
-                f"Insufficient quantity at best {'Ask' if entry_action == 'BUY' else 'Bid'}. "
+                f"Insufficient quantity at best "
+                f"{'Ask' if entry_action == 'BUY' else 'Bid'}. "
                 f"Available: {available_quantity}, required: {quantity}. "
                 "No paper trade was recorded."
             ),
@@ -449,6 +496,7 @@ def _open_paper_trade(data, user, position_side):
 
     expiry = contract.get("expiry")
     expiry_text = _expiry_date(expiry).isoformat() if expiry else ""
+
     now = _now()
     trade_id = str(uuid.uuid4())
     entry_value = round(price * quantity, 2)
@@ -490,7 +538,15 @@ def _open_paper_trade(data, user, position_side):
         "trade": row,
         "position_side": position_side,
         "entry_price": price,
-        "fill_source": "Kite best Ask" if position_side == "BUY" else "Kite best Bid",
+        "entry_value": entry_value,
+        "lot_size": lot_size,
+        "lots": data.lots,
+        "quantity": quantity,
+        "fill_source": (
+            "Kite best Ask"
+            if position_side == "BUY"
+            else "Kite best Bid"
+        ),
         "quote_timestamp": str(quote.get("timestamp") or ""),
     }
 
@@ -507,10 +563,16 @@ def exit_paper_trade(data: PaperExitRequest, user):
     kite = _kite()
 
     with store.LOCK:
-        ws, row_number, row = _find_trade(data.trade_id, user["id"])
+        ws, row_number, row = _find_trade(
+            data.trade_id,
+            user["id"],
+        )
 
         if not row:
-            raise HTTPException(status_code=404, detail="Paper trade not found.")
+            raise HTTPException(
+                status_code=404,
+                detail="Paper trade not found.",
+            )
 
         if str(row.get("Status", "")).upper() != "OPEN":
             raise HTTPException(
@@ -520,10 +582,15 @@ def exit_paper_trade(data: PaperExitRequest, user):
 
         exchange = str(row.get("Exchange") or "")
         trading_symbol = str(row.get("Trading Symbol") or "")
-        position_side = str(row.get("Position Side") or "BUY").upper()
+        position_side = str(
+            row.get("Position Side") or "BUY"
+        ).upper()
 
         if position_side not in ("BUY", "SELL"):
-            raise HTTPException(status_code=400, detail="Invalid stored position side.")
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid stored position side.",
+            )
 
         if not exchange or not trading_symbol:
             raise HTTPException(
@@ -531,17 +598,24 @@ def exit_paper_trade(data: PaperExitRequest, user):
                 detail="Trade contract details are incomplete.",
             )
 
-        # Long BUY closes with SELL at Bid.
-        # Short SELL closes with BUY at Ask.
+        # BUY position exits at Bid.
+        # SELL position exits at Ask.
         exit_action = "SELL" if position_side == "BUY" else "BUY"
 
         price, quote, available_quantity = _quote(
-            kite, exchange, trading_symbol, exit_action
+            kite,
+            exchange,
+            trading_symbol,
+            exit_action,
         )
 
         quantity = int(_number(row.get("Quantity")))
+
         if quantity <= 0:
-            raise HTTPException(status_code=400, detail="Invalid paper trade quantity.")
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid paper trade quantity.",
+            )
 
         if available_quantity < quantity:
             raise HTTPException(
@@ -570,8 +644,16 @@ def exit_paper_trade(data: PaperExitRequest, user):
 
         updates = {
             "Exit Time": _time_text(),
-            "Buy Price": price if position_side == "SELL" else row.get("Buy Price", ""),
-            "Sell Price": price if position_side == "BUY" else row.get("Sell Price", ""),
+            "Buy Price": (
+                price
+                if position_side == "SELL"
+                else row.get("Buy Price", "")
+            ),
+            "Sell Price": (
+                price
+                if position_side == "BUY"
+                else row.get("Sell Price", "")
+            ),
             "Exit Value": exit_value,
             "Gross P&L": pnl,
             "Status": "CLOSED",
@@ -590,7 +672,11 @@ def exit_paper_trade(data: PaperExitRequest, user):
         "entry_value": entry_value,
         "exit_value": exit_value,
         "pnl": pnl,
-        "fill_source": "Kite best Bid" if exit_action == "SELL" else "Kite best Ask",
+        "fill_source": (
+            "Kite best Bid"
+            if exit_action == "SELL"
+            else "Kite best Ask"
+        ),
         "quote_timestamp": str(quote.get("timestamp") or ""),
     }
 
@@ -601,6 +687,7 @@ def get_paper_trades(user):
 
     with store.LOCK:
         ws = _worksheet()
+
         try:
             all_rows = ws.get_all_records()
         except Exception:
@@ -626,7 +713,9 @@ def get_paper_trades(user):
 
     for row in today_rows:
         status = str(row.get("Status") or "").upper()
-        position_side = str(row.get("Position Side") or "BUY").upper()
+        position_side = str(
+            row.get("Position Side") or "BUY"
+        ).upper()
 
         if status == "CLOSED":
             closed_pnl += _number(row.get("Gross P&L"))
@@ -650,11 +739,15 @@ def get_paper_trades(user):
                 raise ValueError("Kite LTP unavailable.")
 
             quantity = int(_number(row.get("Quantity")))
+
             entry_price = (
                 _number(row.get("Buy Price"))
                 if position_side == "BUY"
                 else _number(row.get("Sell Price"))
             )
+
+            entry_value = round(entry_price * quantity, 2)
+            current_value = round(ltp * quantity, 2)
 
             unrealized = (
                 round((ltp - entry_price) * quantity, 2)
@@ -668,12 +761,18 @@ def get_paper_trades(user):
                 **row,
                 "Position Side": position_side,
                 "entry_price": entry_price,
+                "entry_value": entry_value,
                 "ltp": ltp,
+                "current_value": current_value,
                 "unrealized_pnl": unrealized,
             })
 
         except Exception:
-            logger.exception("Open paper position quote failed: %s", symbol)
+            logger.exception(
+                "Open paper position quote failed: %s",
+                symbol,
+            )
+
             open_positions.append({
                 **row,
                 "Position Side": position_side,
@@ -682,7 +781,9 @@ def get_paper_trades(user):
                     if position_side == "BUY"
                     else _number(row.get("Sell Price"))
                 ),
+                "entry_value": _number(row.get("Entry Value")),
                 "ltp": None,
+                "current_value": None,
                 "unrealized_pnl": None,
             })
 
@@ -700,7 +801,9 @@ def get_paper_trades(user):
         "trades": [
             {
                 **row,
-                "Position Side": str(row.get("Position Side") or "BUY").upper(),
+                "Position Side": str(
+                    row.get("Position Side") or "BUY"
+                ).upper(),
             }
             for row in today_rows
         ],
@@ -713,15 +816,24 @@ def paper_status(user=Depends(current_user)):
 
 
 @router.post("/buy")
-def paper_buy(data: PaperTradeRequest, user=Depends(current_user)):
+def paper_buy(
+    data: PaperTradeRequest,
+    user=Depends(current_user),
+):
     return buy_paper_trade(data, user)
 
 
 @router.post("/sell")
-def paper_sell(data: PaperTradeRequest, user=Depends(current_user)):
+def paper_sell(
+    data: PaperTradeRequest,
+    user=Depends(current_user),
+):
     return sell_paper_trade(data, user)
 
 
 @router.post("/exit")
-def paper_exit(data: PaperExitRequest, user=Depends(current_user)):
+def paper_exit(
+    data: PaperExitRequest,
+    user=Depends(current_user),
+):
     return exit_paper_trade(data, user)
