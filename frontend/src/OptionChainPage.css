@@ -1,18 +1,20 @@
-/* OPTION CHAIN: LEFT CHART + RIGHT DATA */
+/* OPTION CHAIN: LEFT CHART + RIGHT OPTION CHAIN */
 
 .option-chain-page {
     display: grid;
-    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.25fr);
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
     gap: 12px;
-    align-items: start;
+    align-items: stretch;
     width: 100%;
     min-width: 0;
+    box-sizing: border-box;
 }
 
 .option-chain-page>.panel {
     min-width: 0;
     width: 100%;
     margin: 0;
+    box-sizing: border-box;
 }
 
 .option-chain-page .chart-panel {
@@ -33,17 +35,19 @@
 }
 
 .option-chain-page .option-table {
-    min-width: 480px;
     width: 100%;
+    min-width: 480px;
+    table-layout: auto;
 }
 
-/* Tablet and mobile */
+/* Tablet */
 @media (max-width: 1000px) {
     .option-chain-page {
         grid-template-columns: minmax(0, 1fr);
     }
 }
 
+/* Mobile */
 @media (max-width: 600px) {
     .option-chain-page {
         gap: 10px;
