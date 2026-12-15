@@ -1,3 +1,4 @@
+
 import KiteLoginButton from "./KiteLoginButton";
 import TradeSetupPanel from "./TradeSetupPanel";
 import PaperTradingPanel from "./PaperTradingPanel";
@@ -574,19 +575,6 @@ function DashboardApp() {
   const profileInitial =
     user?.full_name?.trim()?.charAt(0)?.toUpperCase() || "U";
 
-  const handlePaperModeChange = (mode: string) => {
-    if (mode === "Auto") {
-      setTradeMode("Auto (AI)");
-      setAuto(true);
-      return;
-    }
-
-    setTradeMode(mode);
-    if (mode === "Manual") {
-      setAuto(false);
-    }
-  };
-
   return (
     <div className="app">
       <header className="topbar">
@@ -973,16 +961,7 @@ function DashboardApp() {
       ) : (
         <main className="dashboard">
 
-          {active === "Dashboard" && tradeMode === "Paper" && (
-            <PaperTradingPanel
-              token={token || ""}
-              selectedMarket={selectedMarket}
-              onMarketChange={handleMarketChange}
-              onModeChange={handlePaperModeChange}
-            />
-          )}
-
-          {active === "Dashboard" && tradeMode !== "Paper" && (
+          {active === "Dashboard" && (
             <>
               <section className="panel scanner" style={{ gridArea: "options" }}>
                 <PanelTitle icon={<span className="live-dot" />}>
@@ -1509,7 +1488,14 @@ function DashboardApp() {
                       className={tradeMode === m ? "selected" : ""}
                       onClick={() => {
                         setTradeMode(m);
-                        if (m === "Auto (AI)") setAuto(false);
+
+                        if (m === "Auto (AI)") {
+                          setAuto(false);
+                        }
+
+                        if (m === "Manual") {
+                          setAuto(false);
+                        }
                       }}
                     >
                       {m}
@@ -1517,136 +1503,157 @@ function DashboardApp() {
                   ))}
                 </div>
 
-                <h3>Auto Trading Settings</h3>
-
-                <div className="setting-row">
-                  <span>Enable Auto Trade</span>
-                  <button
-                    className={`toggle ${auto ? "on" : ""}`}
-                    onClick={() => {
-                      setAuto(!auto);
-                      if (!auto) {
-                        notify("UI demo only: live auto-trading is not connected.");
-                      }
-                    }}
-                  >
-                    <i />
-                  </button>
-                </div>
-
-                {[
-                  "Confirmation|Strict Confirmation",
-                  "Risk per Trade|1%",
-                  "Risk / Reward|1:2",
-                  "Max Trades / Day|3",
-                  "Daily Loss Limit|₹2,000",
-                  "Order Authorization|Confirm before order",
-                  "Auto Exit|SL + Target + Trailing"
-                ].map(x => (
-                  <label className="setting-select" key={x}>
-                    {x.split("|")[0]}
-                    <select>
-                      <option>{x.split("|")[1]}</option>
-                    </select>
-                  </label>
-                ))}
-
-                <div className="switch-row">
-                  <button onClick={() => setAlerts(!alerts)}>
-                    <i className={alerts ? "switch on" : "switch"} />
-                    Alerts {alerts ? "ON" : "OFF"}
-                  </button>
-
-                  <button onClick={() => setSound(!sound)}>
-                    <i className={sound ? "switch on" : "switch"} />
-                    <Volume2 size={12} />
-                    Sound
-                  </button>
-                </div>
-
-                <div className="trade-buttons">
-                  <button
-                    className="buy"
-                    onClick={() => notify("Order preview created: BUY (CE)")}
-                  >
-                    BUY (CE)
-                  </button>
-
-                  <button
-                    className="sell"
-                    onClick={() => notify("Order preview created: SELL (PE)")}
-                  >
-                    SELL (PE)
-                  </button>
-                </div>
-
-                <h3>
-                  Quick Order <span className="amber tiny">DEMO</span>
-                </h3>
-
-                <div className="order-row">
-                  <select
-                    value={selectedMarket}
-                    onChange={e => handleMarketChange(e.target.value)}
-                  >
-                    {optionMarkets.map(m => (
-                      <option key={m.symbol} value={m.symbol}>{m.label}</option>
-                    ))}
-                  </select>
-
-                  <select>
-                    <option>{chainData?.selected_expiry ?? "Nearest expiry"}</option>
-                  </select>
-                </div>
-
-                <div className="order-row">
-                  <button
-                    className="order-choice selected"
-                    onClick={() => notify("CE selected")}
-                  >
-                    CE
-                  </button>
-
-                  <button
-                    className="order-choice"
-                    onClick={() => notify("PE selected")}
-                  >
-                    PE
-                  </button>
-                </div>
-
-                <div className="order-row">
-                  <select>
-                    <option>{chainData?.atm_strike ?? "ATM Strike"}</option>
-                    <option>{(chainData?.atm_strike ?? 0) + 50}</option>
-                  </select>
-
-                  <input
-                    type="number"
-                    defaultValue={1}
-                    min={1}
-                    aria-label="Quantity"
+                {tradeMode === "Paper" ? (
+                  <PaperTradingPanel
+                    token={token || ""}
+                    selectedMarket={selectedMarket}
+                    onMarketChange={handleMarketChange}
                   />
+                ) : (
+                  <>
+                    <h3>
+                      {tradeMode === "Auto (AI)"
+                        ? "Auto Trading Settings"
+                        : "Manual Trading Settings"}
+                    </h3>
 
-                  <select>
-                    <option>Market</option>
-                    <option>Limit</option>
-                  </select>
-                </div>
+                    <div className="setting-row">
+                      <span>Enable Auto Trade</span>
+                      <button
+                        className={`toggle ${auto ? "on" : ""}`}
+                        onClick={() => {
+                          setAuto(!auto);
 
-                <label className="checkbox">
-                  <input type="checkbox" defaultChecked />
-                  Set Stop Loss &amp; Target
-                </label>
+                          if (!auto) {
+                            notify("UI demo only: live auto-trading is not connected.");
+                          }
+                        }}
+                      >
+                        <i />
+                      </button>
+                    </div>
 
-                <button
-                  className="primary"
-                  onClick={() =>
-                    notify("Demo order preview created.")
-                  }
-                >
-                  Preview Order
-                </button>
+                    {[
+                      "Confirmation|Strict Confirmation",
+                      "Risk per Trade|1%",
+                      "Risk / Reward|1:2",
+                      "Max Trades / Day|3",
+                      "Daily Loss Limit|₹2,000",
+                      "Order Authorization|Confirm before order",
+                      "Auto Exit|SL + Target + Trailing"
+                    ].map(x => (
+                      <label className="setting-select" key={x}>
+                        {x.split("|")[0]}
+                        <select>
+                          <option>{x.split("|")[1]}</option>
+                        </select>
+                      </label>
+                    ))}
+
+                    <div className="switch-row">
+                      <button onClick={() => setAlerts(!alerts)}>
+                        <i className={alerts ? "switch on" : "switch"} />
+                        Alerts {alerts ? "ON" : "OFF"}
+                      </button>
+
+                      <button onClick={() => setSound(!sound)}>
+                        <i className={sound ? "switch on" : "switch"} />
+                        <Volume2 size={12} />
+                        Sound
+                      </button>
+                    </div>
+
+                    <div className="trade-buttons">
+                      <button
+                        className="buy"
+                        onClick={() => notify("Order preview created: BUY (CE)")}
+                      >
+                        BUY (CE)
+                      </button>
+
+                      <button
+                        className="sell"
+                        onClick={() => notify("Order preview created: SELL (PE)")}
+                      >
+                        SELL (PE)
+                      </button>
+                    </div>
+
+                    <h3>
+                      Quick Order <span className="amber tiny">DEMO</span>
+                    </h3>
+
+                    <div className="order-row">
+                      <select
+                        value={selectedMarket}
+                        onChange={e => handleMarketChange(e.target.value)}
+                      >
+                        {optionMarkets.map(m => (
+                          <option key={m.symbol} value={m.symbol}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select>
+                        <option>
+                          {chainData?.selected_expiry ?? "Nearest expiry"}
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="order-row">
+                      <button
+                        className="order-choice selected"
+                        onClick={() => notify("CE selected")}
+                      >
+                        CE
+                      </button>
+
+                      <button
+                        className="order-choice"
+                        onClick={() => notify("PE selected")}
+                      >
+                        PE
+                      </button>
+                    </div>
+
+                    <div className="order-row">
+                      <select>
+                        <option>
+                          {chainData?.atm_strike ?? "ATM Strike"}
+                        </option>
+                        <option>
+                          {(chainData?.atm_strike ?? 0) + 50}
+                        </option>
+                      </select>
+
+                      <input
+                        type="number"
+                        defaultValue={1}
+                        min={1}
+                        aria-label="Quantity"
+                      />
+
+                      <select>
+                        <option>Market</option>
+                        <option>Limit</option>
+                      </select>
+                    </div>
+
+                    <label className="checkbox">
+                      <input type="checkbox" defaultChecked />
+                      Set Stop Loss &amp; Target
+                    </label>
+
+                    <button
+                      className="primary"
+                      onClick={() => notify("Demo order preview created.")}
+                    >
+                      Preview Order
+                    </button>
+                  </>
+                )}
               </section>
 
               <LiveConfluencePanel
@@ -1837,7 +1844,10 @@ function DashboardApp() {
                     className={tradeMode === m ? "selected" : ""}
                     onClick={() => {
                       setTradeMode(m);
-                      if (m === "Auto (AI)") setAuto(false);
+
+                      if (m === "Auto (AI)" || m === "Manual") {
+                        setAuto(false);
+                      }
                     }}
                   >
                     {m}
@@ -1845,30 +1855,45 @@ function DashboardApp() {
                 ))}
               </div>
 
-              <h3>Auto Trading Settings</h3>
+              {tradeMode === "Paper" ? (
+                <PaperTradingPanel
+                  token={token || ""}
+                  selectedMarket={selectedMarket}
+                  onMarketChange={handleMarketChange}
+                />
+              ) : (
+                <>
+                  <h3>
+                    {tradeMode === "Auto (AI)"
+                      ? "Auto Trading Settings"
+                      : "Manual Trading Settings"}
+                  </h3>
 
-              <div className="setting-row">
-                <span>Enable Auto Trade</span>
-                <button
-                  className={`toggle ${auto ? "on" : ""}`}
-                  onClick={() => setAuto(!auto)}
-                >
-                  <i />
-                </button>
-              </div>
+                  <div className="setting-row">
+                    <span>Enable Auto Trade</span>
 
-              <div className="switch-row">
-                <button onClick={() => setAlerts(!alerts)}>
-                  <i className={alerts ? "switch on" : "switch"} />
-                  Alerts {alerts ? "ON" : "OFF"}
-                </button>
+                    <button
+                      className={`toggle ${auto ? "on" : ""}`}
+                      onClick={() => setAuto(!auto)}
+                    >
+                      <i />
+                    </button>
+                  </div>
 
-                <button onClick={() => setSound(!sound)}>
-                  <i className={sound ? "switch on" : "switch"} />
-                  <Volume2 size={12} />
-                  Sound
-                </button>
-              </div>
+                  <div className="switch-row">
+                    <button onClick={() => setAlerts(!alerts)}>
+                      <i className={alerts ? "switch on" : "switch"} />
+                      Alerts {alerts ? "ON" : "OFF"}
+                    </button>
+
+                    <button onClick={() => setSound(!sound)}>
+                      <i className={sound ? "switch on" : "switch"} />
+                      <Volume2 size={12} />
+                      Sound
+                    </button>
+                  </div>
+                </>
+              )}
             </section>
           )}
         </main>
