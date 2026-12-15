@@ -2157,3 +2157,24 @@ footer span {
         min-height: 70px !important;
     }
 }
+
+/* =====================================================
+   DASHBOARD PANEL WIDTH BALANCE
+   Scanner width = Last Trading panel width
+===================================================== */
+
+@media (min-width: 1251px) {
+    .dashboard {
+        grid-template-columns:
+            minmax(280px, 1.1fr) minmax(370px, 1.7fr) minmax(300px, 1.1fr) minmax(280px, 1.1fr);
+
+        gap: 8px;
+    }
+}
+
+@media (min-width: 1500px) {
+    .dashboard {
+        grid-template-columns:
+            minmax(300px, 1.1fr) minmax(420px, 1.7fr) minmax(330px, 1.1fr) minmax(300px, 1.1fr);
+    }
+}
