@@ -16,6 +16,7 @@ import { apiUrl } from "./config/api";
 import "./OptionChainLiveChart.css";
 
 type OptionType = "CE" | "PE";
+type LineGroup = 1 | 2;
 
 type Candle = {
     time: string | number;
@@ -37,9 +38,15 @@ type ChartCandle = {
 type TargetLine = {
     id: number;
     price: number;
+    group: LineGroup;
 };
 
 const TIMEFRAMES = ["1m", "3m", "5m", "15m", "30m", "1H"];
+
+const LINE_GROUP_COLORS = {
+    1: "#2196f3",
+    2: "#ffb74d"
+};
 
 interface Props {
     symbol: string;
@@ -117,6 +124,15 @@ export default function OptionChainLiveChart({
 
     const visibleBarsRef = useRef(80);
 
+    // Separate visibility for both line groups.
+    const groupVisibilityRef = useRef({
+        group1: true,
+        group2: true
+    });
+
+    const [group1Visible, setGroup1Visible] = useState(true);
+    const [group2Visible, setGroup2Visible] = useState(true);
+
     const [timeframe, setTimeframe] = useState("5m");
     const [optionType, setOptionType] = useState<OptionType>("CE");
     const [strike, setStrike] = useState<number | null>(atmStrike);
@@ -174,7 +190,14 @@ export default function OptionChainLiveChart({
             : "";
     }, []);
 
-    // Rebuild manual blue lines.
+    // Get visibility of a line group.
+    const isGroupVisible = useCallback((group: LineGroup) => {
+        return group === 1
+            ? groupVisibilityRef.current.group1
+            : groupVisibilityRef.current.group2;
+    }, []);
+
+    // Rebuild all manual lines with their group colors.
     const rebuildTargetLines = useCallback(() => {
         const series = candleSeriesRef.current;
 
@@ -187,9 +210,14 @@ export default function OptionChainLiveChart({
         targetPriceLinesRef.current.clear();
 
         targetLinesRef.current.forEach(item => {
+            // Do not draw hidden groups.
+            if (!isGroupVisible(item.group)) return;
+
+            const color = LINE_GROUP_COLORS[item.group];
+
             const line = series.createPriceLine({
                 price: item.price,
-                color: "#2196f3",
+                color,
                 lineWidth: 2,
                 lineStyle: 0,
                 axisLabelVisible: true,
@@ -198,7 +226,7 @@ export default function OptionChainLiveChart({
 
             targetPriceLinesRef.current.set(item.id, line);
         });
-    }, []);
+    }, [isGroupVisible]);
 
     // Remove a manual line.
     const removeTargetLine = useCallback((id: number) => {
@@ -218,6 +246,37 @@ export default function OptionChainLiveChart({
         targetLinesRef.current = updated;
         setTargetLines(updated);
     }, []);
+
+    // Toggle group 1 visibility.
+    const toggleGroup1 = useCallback(() => {
+        setGroup1Visible(current => {
+            const next = !current;
+
+            groupVisibilityRef.current.group1 = next;
+
+            return next;
+        });
+    }, []);
+
+    // Toggle group 2 visibility.
+    const toggleGroup2 = useCallback(() => {
+        setGroup2Visible(current => {
+            const next = !current;
+
+            groupVisibilityRef.current.group2 = next;
+
+            return next;
+        });
+    }, []);
+
+    // Rebuild chart lines whenever visibility changes.
+    useEffect(() => {
+        rebuildTargetLines();
+    }, [
+        group1Visible,
+        group2Visible,
+        rebuildTargetLines
+    ]);
 
     // Create chart once.
     useEffect(() => {
@@ -331,7 +390,7 @@ export default function OptionChainLiveChart({
         candleSeriesRef.current = candles;
         volumeSeriesRef.current = volume;
 
-        // Direct click creates a blue horizontal price line.
+        // Direct click creates a grouped horizontal price line.
         const handleChartClick = (param: any) => {
             if (!param.point) return;
 
@@ -341,31 +400,68 @@ export default function OptionChainLiveChart({
                 return;
             }
 
+            const currentLines = targetLinesRef.current;
+
+            // Maximum two lines per group, four total.
+            if (currentLines.length >= 4) {
+                setStatus(
+                    "Maximum 4 manual lines allowed. Remove a line to draw another."
+                );
+                return;
+            }
+
+            const group1Count = currentLines.filter(
+                item => item.group === 1
+            ).length;
+
+            const group2Count = currentLines.filter(
+                item => item.group === 2
+            ).length;
+
+            let group: LineGroup;
+
+            if (group1Count < 2) {
+                group = 1;
+            } else if (group2Count < 2) {
+                group = 2;
+            } else {
+                return;
+            }
+
             const id = nextTargetIdRef.current++;
 
             const item: TargetLine = {
                 id,
-                price
+                price,
+                group
             };
 
-            const line = candles.createPriceLine({
-                price,
-                color: "#2196f3",
-                lineWidth: 2,
-                lineStyle: 0,
-                axisLabelVisible: true,
-                title: `LINE ${id}`
-            });
+            const color = LINE_GROUP_COLORS[group];
 
-            targetPriceLinesRef.current.set(id, line);
+            if (isGroupVisible(group)) {
+                const line = candles.createPriceLine({
+                    price,
+                    color,
+                    lineWidth: 2,
+                    lineStyle: 0,
+                    axisLabelVisible: true,
+                    title: `LINE ${id}`
+                });
+
+                targetPriceLinesRef.current.set(id, line);
+            }
 
             const updated = [
-                ...targetLinesRef.current,
+                ...currentLines,
                 item
             ];
 
             targetLinesRef.current = updated;
             setTargetLines(updated);
+
+            setStatus(
+                `LINE ${id} added to GROUP ${group}. Price: ${price.toFixed(2)}`
+            );
         };
 
         chart.subscribeClick(handleChartClick);
@@ -394,21 +490,7 @@ export default function OptionChainLiveChart({
                 .sort((a, b) => a.distance - b.distance)[0];
 
             if (closest) {
-                const line =
-                    targetPriceLinesRef.current.get(closest.id);
-
-                if (line) {
-                    candles.removePriceLine(line);
-                }
-
-                targetPriceLinesRef.current.delete(closest.id);
-
-                const updated = targetLinesRef.current.filter(
-                    item => item.id !== closest.id
-                );
-
-                targetLinesRef.current = updated;
-                setTargetLines(updated);
+                removeTargetLine(closest.id);
             }
         };
 
@@ -482,7 +564,11 @@ export default function OptionChainLiveChart({
             targetPriceLinesRef.current.clear();
             livePriceLineRef.current = null;
         };
-    }, [formatDisplayTime]);
+    }, [
+        formatDisplayTime,
+        isGroupVisible,
+        removeTargetLine
+    ]);
 
     // Horizontal scrollbar movement.
     const handleHorizontalScroll = (
@@ -742,6 +828,14 @@ export default function OptionChainLiveChart({
         rebuildTargetLines
     ]);
 
+    const group1Count = targetLines.filter(
+        item => item.group === 1
+    ).length;
+
+    const group2Count = targetLines.filter(
+        item => item.group === 2
+    ).length;
+
     return (
         <section className="panel option-live-chart">
 
@@ -852,6 +946,111 @@ export default function OptionChainLiveChart({
                 ref={containerRef}
             />
 
+            {/* Separate line group visibility controls */}
+            {targetLines.length > 0 && (
+                <div className="option-line-groups">
+
+                    <div className="option-line-groups-heading">
+                        <strong>HORIZONTAL LINE GROUPS</strong>
+                        <span>
+                            {targetLines.length}/4 LINES
+                        </span>
+                    </div>
+
+                    <div className="option-line-group-controls">
+
+                        <button
+                            type="button"
+                            className={`option-line-group-btn group-one ${group1Visible ? "visible" : "hidden"
+                                }`}
+                            onClick={toggleGroup1}
+                        >
+                            <i />
+
+                            <span>
+                                <strong>GROUP 1</strong>
+                                <small>
+                                    LINE 1 & LINE 2 · {group1Count}/2
+                                </small>
+                            </span>
+
+                            <b>
+                                {group1Visible ? "ON" : "OFF"}
+                            </b>
+                        </button>
+
+                        <button
+                            type="button"
+                            className={`option-line-group-btn group-two ${group2Visible ? "visible" : "hidden"
+                                }`}
+                            onClick={toggleGroup2}
+                        >
+                            <i />
+
+                            <span>
+                                <strong>GROUP 2</strong>
+                                <small>
+                                    LINE 3 & LINE 4 · {group2Count}/2
+                                </small>
+                            </span>
+
+                            <b>
+                                {group2Visible ? "ON" : "OFF"}
+                            </b>
+                        </button>
+
+                    </div>
+
+                    {/* Individual line details */}
+                    <div className="option-target-items">
+                        {targetLines.map(item => (
+                            <div
+                                className="option-target-item"
+                                key={item.id}
+                            >
+                                <span>
+                                    <i
+                                        style={{
+                                            backgroundColor:
+                                                LINE_GROUP_COLORS[item.group]
+                                        }}
+                                    />
+
+                                    LINE {item.id}
+                                    <small>
+                                        GROUP {item.group}
+                                    </small>
+                                </span>
+
+                                <strong
+                                    style={{
+                                        color:
+                                            LINE_GROUP_COLORS[item.group]
+                                    }}
+                                >
+                                    {item.price.toFixed(2)}
+                                </strong>
+
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        removeTargetLine(item.id)
+                                    }
+                                    title="Remove line"
+                                >
+                                    ×
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+
+                    <small className="option-line-help">
+                        Click chart to draw a line · Double-click near a line to remove it.
+                    </small>
+
+                </div>
+            )}
+
             {/* Visible horizontal scrollbar */}
             <div className="option-chart-scrollbar">
                 <span>OLDER</span>
@@ -869,40 +1068,6 @@ export default function OptionChainLiveChart({
 
                 <span>NEWER</span>
             </div>
-
-            {targetLines.length > 0 && (
-                <div className="option-target-list">
-                    <strong>MANUAL HORIZONTAL LINES</strong>
-
-                    <div className="option-target-items">
-                        {targetLines.map(item => (
-                            <div
-                                className="option-target-item"
-                                key={item.id}
-                            >
-                                <span>
-                                    <i />
-                                    LINE {item.id}
-                                </span>
-
-                                <strong>
-                                    {item.price.toFixed(2)}
-                                </strong>
-
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        removeTargetLine(item.id)
-                                    }
-                                    title="Remove line"
-                                >
-                                    ×
-                                </button>
-                            </div>
-                        ))}
-                    </div>
-                </div>
-            )}
 
             <div className="option-live-chart-status" role="status">
                 <span>{status}</span>
