@@ -1,6 +1,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, RefreshCw, TrendingDown, TrendingUp, X } from "lucide-react";
+import { Activity, RefreshCw, TrendingUp, X } from "lucide-react";
 import { apiUrl } from "./config/api";
 import "./PaperTradingPanel.css";
 
