@@ -283,3 +283,155 @@
     cursor: not-allowed;
     opacity: 0.45;
 }
+
+/* Horizontal line groups */
+
+.option-line-groups {
+    margin-top: 12px;
+    padding: 12px;
+    background: #091a29;
+    border: 1px solid #20384e;
+    border-radius: 7px;
+}
+
+.option-line-groups-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    color: #d5e5f2;
+    font-size: 11px;
+}
+
+.option-line-groups-heading span {
+    color: #8da6bd;
+    font-size: 10px;
+}
+
+.option-line-group-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+}
+
+.option-line-group-btn {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px;
+    min-width: 0;
+    background: #0d2234;
+    border: 1px solid #294158;
+    border-radius: 6px;
+    cursor: pointer;
+    color: #dceaf5;
+    text-align: left;
+}
+
+.option-line-group-btn>i {
+    width: 4px;
+    min-width: 4px;
+    height: 30px;
+    border-radius: 4px;
+}
+
+.option-line-group-btn.group-one>i {
+    background: #2196f3;
+}
+
+.option-line-group-btn.group-two>i {
+    background: #ffb74d;
+}
+
+.option-line-group-btn>span {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.option-line-group-btn strong {
+    font-size: 11px;
+}
+
+.option-line-group-btn small {
+    font-size: 9px;
+    color: #8da6bd;
+    white-space: nowrap;
+}
+
+.option-line-group-btn>b {
+    font-size: 10px;
+    color: #00e6a5;
+}
+
+.option-line-group-btn.hidden {
+    opacity: 0.48;
+    background: #081522;
+}
+
+.option-line-group-btn.hidden>b {
+    color: #ff5575;
+}
+
+.option-target-items {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 10px;
+}
+
+.option-target-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 9px;
+    background: #0d2234;
+    border-radius: 4px;
+    font-size: 11px;
+}
+
+.option-target-item>span {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: #c7d8e7;
+}
+
+.option-target-item>span i {
+    width: 16px;
+    height: 3px;
+    border-radius: 3px;
+}
+
+.option-target-item>span small {
+    color: #8da6bd;
+    font-size: 9px;
+}
+
+.option-target-item>strong {
+    font-size: 12px;
+}
+
+.option-target-item>button {
+    border: none;
+    background: transparent;
+    color: #ff5575;
+    font-size: 19px;
+    cursor: pointer;
+}
+
+.option-line-help {
+    display: block;
+    margin-top: 9px;
+    color: #8198ac;
+    font-size: 10px;
+}
+
+@media (max-width: 480px) {
+    .option-line-group-controls {
+        grid-template-columns: 1fr;
+    }
+}
