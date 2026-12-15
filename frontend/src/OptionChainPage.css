@@ -87,3 +87,37 @@
         min-height: 300px;
     }
 }
+
+/* =====================================================
+   OPTION CHAIN - FULL WIDTH PAGE FIX
+===================================================== */
+
+.dashboard>.option-chain-page {
+    grid-column: 1 / -1 !important;
+    grid-row: auto !important;
+    grid-area: auto !important;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+}
+
+/* Ensure both panels use the available screen width */
+.option-chain-page {
+    display: grid;
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.25fr);
+    width: 100%;
+    min-width: 0;
+}
+
+.option-chain-page>.chart-panel,
+.option-chain-page>.options {
+    grid-area: auto !important;
+    width: 100%;
+    min-width: 0;
+}
+
+@media (max-width: 1000px) {
+    .option-chain-page {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
