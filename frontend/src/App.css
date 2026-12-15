@@ -2071,3 +2071,89 @@ footer span {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
+
+/* =====================================================
+   MARKET STRIP - GLOBAL + INDIAN MARKET SCROLL
+===================================================== */
+
+.market-strip {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: stretch;
+    gap: 8px !important;
+
+    width: 100%;
+    max-width: 100%;
+
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+
+    padding: 5px 3px 12px;
+    margin-bottom: 8px;
+
+    box-sizing: border-box;
+    scrollbar-width: auto;
+    scrollbar-color: #247d94 #061521;
+
+    -webkit-overflow-scrolling: touch;
+}
+
+.market-strip::-webkit-scrollbar {
+    height: 11px;
+}
+
+.market-strip::-webkit-scrollbar-track {
+    background: #061521;
+    border-radius: 6px;
+}
+
+.market-strip::-webkit-scrollbar-thumb {
+    background: #247d94;
+    border: 2px solid #061521;
+    border-radius: 6px;
+}
+
+.market-strip::-webkit-scrollbar-thumb:hover {
+    background: #00b89c;
+}
+
+.market-strip>.market-card {
+    flex: 0 0 175px !important;
+    width: 175px;
+    min-width: 175px !important;
+    height: 72px;
+    min-height: 72px !important;
+
+    box-sizing: border-box;
+}
+
+.market-strip>.market-card-content {
+    min-width: 0;
+}
+
+.market-strip>.market-card:hover {
+    border-color: #247d94;
+}
+
+.market-strip>.market-card[role="button"] {
+    cursor: pointer;
+}
+
+.market-strip>.market-card[role="button"]:focus-visible {
+    outline: 1px solid #00b89c;
+    outline-offset: 2px;
+}
+
+@media(max-width: 560px) {
+    .market-strip {
+        gap: 7px !important;
+    }
+
+    .market-strip>.market-card {
+        flex: 0 0 165px !important;
+        width: 165px;
+        min-width: 165px !important;
+        height: 70px;
+        min-height: 70px !important;
+    }
+}

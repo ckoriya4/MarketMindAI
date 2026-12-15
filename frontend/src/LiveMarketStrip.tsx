@@ -21,10 +21,12 @@ interface MarketCardData {
 
 interface MarketOverview {
   cards: MarketCardData[];
+  global_cards?: MarketCardData[];
   fetched_at: string;
   source?: string;
   atm: {
     strike: number | null;
+    spot: number | null;
     status: string;
     spot_change_pct: number | null;
     quote_time: number | null;
@@ -45,7 +47,10 @@ interface LiveMarketStripProps {
   onMarketChange?: (symbol: string) => void;
 }
 
-// Existing Indian markets.
+// ---------------------------------------------------------
+// INDIAN MARKETS
+// ---------------------------------------------------------
+
 const INDIAN_MARKETS: MarketDefinition[] = [
   { id: "NIFTY", name: "NIFTY 50", selectable: true },
   { id: "BANKNIFTY", name: "BANK NIFTY", selectable: true },
@@ -61,7 +66,10 @@ const INDIAN_MARKETS: MarketDefinition[] = [
   },
 ];
 
-// Global stock market indices.
+// ---------------------------------------------------------
+// GLOBAL INDICES
+// ---------------------------------------------------------
+
 const GLOBAL_INDICES: MarketDefinition[] = [
   {
     id: "DOWJONES",
@@ -135,7 +143,10 @@ const GLOBAL_INDICES: MarketDefinition[] = [
   },
 ];
 
-// Other important global market indicators.
+// ---------------------------------------------------------
+// GLOBAL INDICATORS
+// ---------------------------------------------------------
+
 const GLOBAL_INDICATORS: MarketDefinition[] = [
   {
     id: "GIFTNIFTY",
@@ -194,7 +205,10 @@ const GLOBAL_INDICATORS: MarketDefinition[] = [
   },
 ];
 
-// Global futures.
+// ---------------------------------------------------------
+// GLOBAL FUTURES
+// ---------------------------------------------------------
+
 const GLOBAL_FUTURES: MarketDefinition[] = [
   {
     id: "DOWFUTURES",
@@ -213,12 +227,20 @@ const GLOBAL_FUTURES: MarketDefinition[] = [
   },
 ];
 
+// ---------------------------------------------------------
+// COMPLETE MARKET LIST
+// ---------------------------------------------------------
+
 const MARKET_LIST: MarketDefinition[] = [
   ...INDIAN_MARKETS,
   ...GLOBAL_INDICES,
   ...GLOBAL_INDICATORS,
   ...GLOBAL_FUTURES,
 ];
+
+// ---------------------------------------------------------
+// HELPERS
+// ---------------------------------------------------------
 
 const signed = (n: number) =>
   `${n >= 0 ? "+" : ""}${n.toFixed(2)}`;
@@ -260,6 +282,59 @@ const formatted = (card: MarketCardData) => {
   })}`;
 };
 
+// ---------------------------------------------------------
+// MERGE API DATA
+// ---------------------------------------------------------
+
+function mergeApiCards(
+  result: MarketOverview
+): MarketCardData[] {
+  const combined = [
+    ...(Array.isArray(result.cards) ? result.cards : []),
+    ...(Array.isArray(result.global_cards)
+      ? result.global_cards
+      : []),
+  ];
+
+  const unique = new Map<string, MarketCardData>();
+
+  for (const card of combined) {
+    if (!card || typeof card !== "object") {
+      continue;
+    }
+
+    const key =
+      normalizeSymbol(card.id) ||
+      normalizeSymbol(card.symbol) ||
+      normalizeSymbol(card.name);
+
+    if (!key) {
+      continue;
+    }
+
+    const existing = unique.get(key);
+
+    // Prefer the entry containing an actual price.
+    if (
+      !existing ||
+      (existing.price == null && card.price != null)
+    ) {
+      unique.set(key, {
+        ...card,
+        history: Array.isArray(card.history)
+          ? card.history
+          : [],
+      });
+    }
+  }
+
+  return Array.from(unique.values());
+}
+
+// ---------------------------------------------------------
+// MATCH API CARD WITH FRONTEND MARKET
+// ---------------------------------------------------------
+
 function findApiCard(
   market: MarketDefinition,
   apiCards: MarketCardData[]
@@ -278,23 +353,37 @@ function findApiCard(
     ].map(normalizeSymbol);
 
     return cardIdentifiers.some(
-      (value) => value && identifiers.includes(value)
+      (value) =>
+        value && identifiers.includes(value)
     );
   });
 }
+
+// ---------------------------------------------------------
+// LIVE MARKET STRIP
+// ---------------------------------------------------------
 
 export default function LiveMarketStrip({
   symbol = "NIFTY",
   expiry = "",
   onMarketChange,
 }: LiveMarketStripProps) {
-  const [data, setData] = useState<MarketOverview | null>(null);
+  const [data, setData] =
+    useState<MarketOverview | null>(null);
+
+  const [apiCards, setApiCards] =
+    useState<MarketCardData[]>([]);
+
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now());
 
-  // Fetch actual backend market quotes.
+  // -------------------------------------------------------
+  // FETCH LIVE MARKET DATA
+  // -------------------------------------------------------
+
   useEffect(() => {
     let active = true;
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
 
@@ -310,7 +399,10 @@ export default function LiveMarketStrip({
       try {
         const response = await fetch(
           apiUrl("/api/market/overview"),
-          { signal: current.signal }
+          {
+            signal: current.signal,
+            cache: "no-store",
+          }
         );
 
         const result = await response.json();
@@ -332,14 +424,20 @@ export default function LiveMarketStrip({
           );
         }
 
+        const overview = result as MarketOverview;
+
+        const mergedCards = mergeApiCards(overview);
+
         if (active) {
-          setData(result);
+          setData(overview);
+          setApiCards(mergedCards);
           setError("");
         }
       } catch (e) {
         if (active) {
           setError(
-            e instanceof Error && e.name === "AbortError"
+            e instanceof Error &&
+              e.name === "AbortError"
               ? "Market quote request timed out"
               : e instanceof Error
                 ? e.message
@@ -359,12 +457,16 @@ export default function LiveMarketStrip({
 
     return () => {
       active = false;
+
       clearTimeout(timer);
       controller?.abort();
     };
   }, []);
 
-  // Update stale status without refetching.
+  // -------------------------------------------------------
+  // UPDATE STALE STATUS
+  // -------------------------------------------------------
+
   useEffect(() => {
     const timer = setInterval(
       () => setNow(Date.now()),
@@ -374,7 +476,9 @@ export default function LiveMarketStrip({
     return () => clearInterval(timer);
   }, []);
 
-  const received = Date.parse(data?.fetched_at || "");
+  const received = Date.parse(
+    data?.fetched_at || ""
+  );
 
   const requestStale =
     !!error ||
@@ -382,12 +486,15 @@ export default function LiveMarketStrip({
       (!Number.isFinite(received) ||
         now - received > 45000));
 
-  // Match every requested market against backend data.
+  // -------------------------------------------------------
+  // BUILD ALL MARKET CARDS
+  // -------------------------------------------------------
+
   const cards: MarketCardData[] = MARKET_LIST.map(
     (market) => {
       const apiCard = findApiCard(
         market,
-        data?.cards || []
+        apiCards
       );
 
       if (apiCard) {
@@ -404,6 +511,7 @@ export default function LiveMarketStrip({
         price: null,
         change: null,
         change_pct: null,
+        currency: null,
         status: data ? "unavailable" : "loading",
         history: [],
         error: data
@@ -413,9 +521,14 @@ export default function LiveMarketStrip({
     }
   );
 
+  // -------------------------------------------------------
+  // SELECTED MARKET
+  // -------------------------------------------------------
+
   const selectedMarketCard = cards.find(
     (card) =>
-      normalizeSymbol(card.id) === normalizeSymbol(symbol)
+      normalizeSymbol(card.id) ===
+      normalizeSymbol(symbol)
   );
 
   const selectedSpotChange =
@@ -424,10 +537,15 @@ export default function LiveMarketStrip({
       ? data?.atm?.spot_change_pct
       : null);
 
+  // -------------------------------------------------------
+  // RENDER
+  // -------------------------------------------------------
+
   return (
     <section
       className="market-strip"
       aria-label="Live global and Indian market overview"
+      data-market-count={cards.length}
     >
       {cards.map((card) => {
         const stale =
@@ -510,6 +628,7 @@ export default function LiveMarketStrip({
             <div className="market-card-content">
               <div className="muted tiny">
                 {card.name}
+
                 {status && (
                   <span className="amber">
                     {" "}· {status}
