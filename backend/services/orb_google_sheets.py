@@ -56,6 +56,14 @@ STATE_HEADERS = [
     "Last Notified Signal",
     "CE Last LTP",
     "PE Last LTP",
+    "CE Cycle State",
+    "PE Cycle State",
+    "CE Last Breakout Candle",
+    "PE Last Breakout Candle",
+    "CE Last Range Return Candle",
+    "PE Last Range Return Candle",
+    "CE Last Breakout Side",
+    "PE Last Breakout Side",
     "State",
     "Updated At",
     "Opening Range Notification Sent",
@@ -85,8 +93,10 @@ ORB_HISTORY_HEADERS = [
     "Trading Symbol",
     "Opening High",
     "Opening Low",
+    "Breakout Side",
     "Breakout Candle Time",
     "Breakout Candle Close",
+    "Buy Price",
     "Option LTP",
     "NIFTY Spot",
 ]
@@ -136,8 +146,7 @@ def _ensure_headers(tab, headers, clear_legacy_events=False):
         return ws
 
     if clear_legacy_events and "Telegram Chat ID" in current:
-        # Old event rows contain personal Telegram IDs.
-        # Clear them rather than retaining IDs in the new global queue.
+        # Remove legacy personal Telegram IDs from the old event queue.
         ws.clear()
         ws.update(
             values=[headers],
@@ -206,13 +215,14 @@ def _upsert(tab, headers, key, value, payload):
         if "Updated At" in headers:
             data["Updated At"] = _now_ist()
 
+        actual_headers = ws.row_values(1)
+
         if row_number is None:
             ws.append_row(
-                [data.get(h, "") for h in ws.row_values(1)],
+                [data.get(h, "") for h in actual_headers],
                 value_input_option="RAW",
             )
         else:
-            actual_headers = ws.row_values(1)
             old = ws.row_values(row_number)
             old += [""] * max(0, len(actual_headers) - len(old))
 
@@ -302,7 +312,6 @@ def queue_event(event_id, payload):
         existing_number, _ = _find_event(event_id)
 
         if existing_number is not None:
-            # Existing pending/sent event must not be duplicated.
             return 1
 
         message = str(payload.get("message") or "").strip()
@@ -373,7 +382,6 @@ def _save_history_once(tab, headers, event_id, payload):
 
         data = dict(payload)
         data["Event ID"] = event_id
-
         actual_headers = ws.row_values(1)
 
         ws.append_row(
@@ -403,15 +411,13 @@ def _save_delivered_history(event_id, payload):
             payload.get("history", payload),
         )
 
-    # Opening-range notification is not a breakout signal.
+    # Opening-range and return-to-range events are not BUY signals.
     return False
 
 
 def deliver_pending_events(limit=20):
     """Broadcast pending events to current verified Telegram users.
 
-    If only some recipients succeed, the event is retried globally.
-    This can duplicate a message to recipients who already received it.
     Recipient IDs are deliberately not persisted.
     """
     delivered = 0
@@ -440,7 +446,6 @@ def deliver_pending_events(limit=20):
                 raise ValueError("Missing event ID or message.")
 
             users = get_all_telegram_users() or []
-
             recipients = []
 
             for user in users:
@@ -486,7 +491,6 @@ def deliver_pending_events(limit=20):
                     + " | ".join(failures[:3])
                 )
 
-            # History is saved only after the full broadcast succeeds.
             _save_delivered_history(event_id, payload)
 
             _update_event(

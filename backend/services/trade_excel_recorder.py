@@ -1,4 +1,3 @@
-
 """MarketMind AI ORB + WMA completed-candle signal monitor.
 
 Legacy TradeExcelRecorder name retained for main.py compatibility.
@@ -11,8 +10,11 @@ ORB:
 - Actual 09:15-09:30 option opening candles.
 - One daily opening-range notification.
 - Completed 5-minute option candles only.
-- CE close > CE opening high => CALL BUY.
-- PE close > PE opening high => PUT BUY.
+- CE and PE independently track breakout/return cycles.
+- A close above opening high OR below opening low is a breakout.
+- CE breakout => CALL BUY; PE breakout => PUT BUY.
+- A later completed candle closing inside the opening range sends RETURN TO RANGE.
+- Further breakouts after a return can trigger fresh signals.
 
 WMA:
 - Actual NIFTY front-month futures.
@@ -89,18 +91,13 @@ def _date_key(now=None):
 
 
 def _format_option_name(underlying, expiry, strike, option_type):
-    """Return a readable option name for Telegram messages and sheet history.
-
-    Keep the original Kite tradingsymbol in strategy state for all broker API
-    requests. This helper is only for human-readable output.
-    """
+    """Return a readable option name for Telegram messages and sheet history."""
     expiry_text = str(expiry).strip()
     try:
         expiry_date = datetime.fromisoformat(
             expiry_text.replace("Z", "+00:00")
         )
     except ValueError:
-        # Accept a date object/string already in DD-MM-YYYY form as well.
         expiry_date = datetime.strptime(expiry_text[:10], "%d-%m-%Y")
 
     option_label = {
@@ -371,7 +368,6 @@ def _ensure_daily_state(kite, now):
     if now.time() < OPEN_TIME:
         return None
 
-    # Never replace the 09:15 opening spot with a later spot.
     opening_spot = _get_opening_spot(kite, now)
 
     contracts = _select_atm_contracts(
@@ -468,7 +464,6 @@ def _ensure_opening_boundaries(kite, now, state):
             **updates,
         }
 
-    # One global opening-range event per trading date.
     sent_flag = str(
         updated_state.get("Opening Range Notification Sent") or ""
     ).strip().upper()
@@ -574,18 +569,45 @@ def _make_orb_message(
         "🚨 MARKETMIND AI — ATM OPTION ORB\n\n"
         f"Signal: {action}\n"
         f"Underlying: {SYMBOL}\n"
-        f"ATM Strike: {state['ATM Strike']}\n"
+        f"Buy Strike: {state['ATM Strike']}\n"
         f"Option: {_format_option_name(SYMBOL, state['Expiry'], state['ATM Strike'], option_type)}\n"
         f"Type: {'CALL' if option_type == 'CE' else 'PUT'}\n"
         f"Expiry: {state['Expiry']}\n\n"
         f"Opening 15m High: {opening_high:.2f}\n"
         f"Opening 15m Low: {opening_low:.2f}\n"
         f"Breakout 5m Close: {candle['close']:.2f}\n"
-        f"Option LTP: {option_ltp:.2f}\n"
+        f"Buy Price: {option_ltp:.2f}\n"
         f"NIFTY Spot: {spot:.2f}\n"
-        f"Candle Time: {candle['time_ist'].strftime('%d-%m-%Y %H:%M:%S IST')}\n\n"
-        "Source: Actual Kite option candles and live quote.\n"
-        "Signal is a breakout alert, not a guaranteed trade."
+        f"Candle Time: {candle['time_ist'].strftime('%d-%m-%Y %H:%M:%S IST')}"
+    )
+
+
+def _make_range_return_message(
+    option_type,
+    state,
+    candle,
+    opening_high,
+    opening_low,
+):
+    option_name = _format_option_name(
+        SYMBOL,
+        state["Expiry"],
+        state["ATM Strike"],
+        option_type,
+    )
+
+    return (
+        "🔄 MARKETMIND AI — RETURN TO RANGE\n\n"
+        "Signal: RETURN TO RANGE\n"
+        "Underlying: NIFTY\n"
+        f"Buy Strike: {state['ATM Strike']}\n"
+        f"Option: {option_name}\n"
+        f"Type: {'CALL' if option_type == 'CE' else 'PUT'}\n"
+        f"Expiry: {state['Expiry']}\n\n"
+        f"Morning Opening High: {opening_high:.2f}\n"
+        f"Morning Opening Low: {opening_low:.2f}\n"
+        f"5m Candle Close: {candle['close']:.2f}\n\n"
+        "Market has returned to the morning opening range."
     )
 
 
@@ -596,15 +618,36 @@ def _process_option(kite, state, option_type, now):
     opening_high = float(state[f"{prefix} Opening High"])
     opening_low = float(state[f"{prefix} Opening Low"])
 
+    if opening_high <= opening_low:
+        raise RuntimeError(
+            f"Invalid {option_type} opening range."
+        )
+
     candles = _completed_5m_candles(kite, token, now)
 
     last_key = f"{prefix} Last Processed 5m Candle"
+    cycle_key = f"{prefix} Cycle State"
+    breakout_key = f"{prefix} Last Breakout Candle"
+    return_key = f"{prefix} Last Range Return Candle"
+    side_key = f"{prefix} Last Breakout Side"
+    ltp_key = f"{prefix} Last LTP"
+
     last_processed = state.get(last_key)
 
     try:
         last_processed = int(float(last_processed))
     except (TypeError, ValueError):
         last_processed = 0
+
+    cycle_state = str(
+        state.get(cycle_key) or "WAITING_FOR_BREAKOUT"
+    ).strip().upper()
+
+    if cycle_state not in (
+        "WAITING_FOR_BREAKOUT",
+        "BREAKOUT_ACTIVE",
+    ):
+        cycle_state = "WAITING_FOR_BREAKOUT"
 
     trading_date = _date_key(now)
 
@@ -614,31 +657,93 @@ def _process_option(kite, state, option_type, now):
         if candle_epoch <= last_processed:
             continue
 
-        action = None
+        close = candle["close"]
 
-        if candle["close"] > opening_high:
-            action = "CALL BUY" if option_type == "CE" else "PUT BUY"
+        updates = {
+            last_key: candle_epoch,
+        }
 
-        updates = {last_key: candle_epoch}
-
-        if action:
-            option_ltp, _ = _option_quote(
-                kite,
-                state,
-                option_type,
+        if cycle_state == "BREAKOUT_ACTIVE":
+            returned_inside = (
+                opening_low <= close <= opening_high
             )
 
-            spot, _ = _get_live_spot(kite)
+            if returned_inside:
+                event_id = (
+                    f"NIFTY-ATM-ORB-RETURN-"
+                    f"{trading_date}-{option_type}-{candle_epoch}"
+                )
 
-            previous_signal = str(
-                state.get("Last Notified Signal") or ""
-            ).strip().upper()
+                message = _make_range_return_message(
+                    option_type,
+                    state,
+                    candle,
+                    opening_high,
+                    opening_low,
+                )
 
-            if previous_signal != action:
+                payload = {
+                    "event_type": "ORB_RANGE_RETURN",
+                    "trading_date": trading_date,
+                    "message": message,
+                    "history": {
+                        "Event ID": event_id,
+                        "Trading Date": trading_date,
+                        "Option Type": option_type,
+                        "ATM Strike": state["ATM Strike"],
+                        "Expiry": state["Expiry"],
+                        "Return Candle Time": (
+                            candle["time_ist"].isoformat()
+                        ),
+                        "Return Candle Close": close,
+                        "Opening High": opening_high,
+                        "Opening Low": opening_low,
+                    },
+                }
+
+                orb_sheet.queue_event(
+                    event_id,
+                    payload,
+                )
+
+                cycle_state = "WAITING_FOR_BREAKOUT"
+
+                updates[cycle_key] = cycle_state
+                updates[return_key] = candle_epoch
+
+                log.info(
+                    "ORB returned to range. Option=%s Candle=%s",
+                    option_type,
+                    candle_epoch,
+                )
+
+        else:
+            breakout_side = None
+
+            if close > opening_high:
+                breakout_side = "MORNING_HIGH"
+            elif close < opening_low:
+                breakout_side = "MORNING_LOW"
+
+            if breakout_side:
+                action = (
+                    "CALL BUY"
+                    if option_type == "CE"
+                    else "PUT BUY"
+                )
+
+                option_ltp, _ = _option_quote(
+                    kite,
+                    state,
+                    option_type,
+                )
+
+                spot, _ = _get_live_spot(kite)
+
                 event_id = (
                     f"NIFTY-ATM-ORB-{trading_date}-"
                     f"{option_type}-{candle_epoch}-"
-                    f"{action.replace(' ', '-')}"
+                    f"{breakout_side}-{action.replace(' ', '-')}"
                 )
 
                 message = _make_orb_message(
@@ -652,6 +757,13 @@ def _process_option(kite, state, option_type, now):
                     spot,
                 )
 
+                option_name = _format_option_name(
+                    SYMBOL,
+                    state["Expiry"],
+                    state["ATM Strike"],
+                    option_type,
+                )
+
                 history = {
                     "Event ID": event_id,
                     "Trading Date": trading_date,
@@ -660,16 +772,13 @@ def _process_option(kite, state, option_type, now):
                     "Option Type": option_type,
                     "ATM Strike": state["ATM Strike"],
                     "Expiry": state["Expiry"],
-                    "Trading Symbol": _format_option_name(
-                        SYMBOL,
-                        state["Expiry"],
-                        state["ATM Strike"],
-                        option_type,
-                    ),
+                    "Trading Symbol": option_name,
                     "Opening High": opening_high,
                     "Opening Low": opening_low,
+                    "Breakout Side": breakout_side,
                     "Breakout Candle Time": candle["time_ist"].isoformat(),
-                    "Breakout Candle Close": candle["close"],
+                    "Breakout Candle Close": close,
+                    "Buy Price": option_ltp,
                     "Option LTP": option_ltp,
                     "NIFTY Spot": spot,
                 }
@@ -683,22 +792,33 @@ def _process_option(kite, state, option_type, now):
 
                 orb_sheet.queue_event(event_id, payload)
 
-                updates["Last Notified Signal"] = action
+                cycle_state = "BREAKOUT_ACTIVE"
+
+                updates.update({
+                    cycle_key: cycle_state,
+                    breakout_key: candle_epoch,
+                    side_key: breakout_side,
+                    ltp_key: option_ltp,
+                    "Last Notified Signal": action,
+                })
 
                 log.info(
-                    "ORB signal event created. Action=%s Option=%s Candle=%s",
+                    "ORB breakout event created. Action=%s Option=%s "
+                    "Side=%s Candle=%s",
                     action,
                     option_type,
+                    breakout_side,
                     candle_epoch,
                 )
 
-            updates[
-                "CE Last LTP" if option_type == "CE" else "PE Last LTP"
-            ] = option_ltp
+        updates[cycle_key] = cycle_state
 
-        orb_sheet.save_state(trading_date, updates)
+        orb_sheet.save_state(
+            trading_date,
+            updates,
+        )
+
         state.update(updates)
-
         last_processed = candle_epoch
 
     return True
@@ -916,7 +1036,6 @@ def _process_wma(now):
 
     candles, instrument_token, instrument = _completed_15m_candles(now)
 
-    # MACD(6,26,9) requires adequate warm-up history.
     if len(candles) < 34:
         log.info(
             "WMA waiting for indicator warm-up. Completed candles=%s",
@@ -939,7 +1058,6 @@ def _process_wma(now):
 
     processed = False
 
-    # Evaluate each newly completed candle using only candles up to it.
     for index, candle in enumerate(candles):
         candle_epoch = candle["time"]
 
@@ -1075,6 +1193,10 @@ def get_orb_status():
         "ce_opening_low": state.get("CE Opening Low"),
         "pe_opening_high": state.get("PE Opening High"),
         "pe_opening_low": state.get("PE Opening Low"),
+        "ce_cycle_state": state.get("CE Cycle State"),
+        "pe_cycle_state": state.get("PE Cycle State"),
+        "ce_last_breakout_side": state.get("CE Last Breakout Side"),
+        "pe_last_breakout_side": state.get("PE Last Breakout Side"),
         "opening_range_notification_sent": (
             state.get("Opening Range Notification Sent")
         ),
@@ -1256,7 +1378,6 @@ class TradeExcelRecorder:
 
         worked = False
 
-        # ORB and WMA are isolated so an error in one does not stop the other.
         try:
             worked = self._run_orb(now) or worked
             self._last_error_log.pop("orb", None)
@@ -1279,7 +1400,6 @@ class TradeExcelRecorder:
                 log.exception("NIFTY futures WMA cycle failed.")
                 self._last_error_log["wma"] = error_key
 
-        # Deliver opening-range, ORB and WMA events from the global queue.
         try:
             orb_sheet.deliver_pending_events(limit=20)
             self._last_error_log.pop("delivery", None)
