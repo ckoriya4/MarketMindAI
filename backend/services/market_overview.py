@@ -20,7 +20,8 @@ import requests
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from threading import Lock
+# from threading import Lock
+from threading import RLock
 
 from fastapi import APIRouter, HTTPException
 from kiteconnect.exceptions import TokenException
@@ -31,7 +32,8 @@ from .energy_service import mcx_quote
 
 router = APIRouter()
 
-_lock = Lock()
+# _lock = Lock()
+_lock = RLock()
 
 _cache = None
 _cache_at = 0.0
@@ -42,8 +44,8 @@ _global_cache_at = 0.0
 _history = {}
 
 GLOBAL_CACHE_SECONDS = 60
-GLOBAL_REQUEST_TIMEOUT = 10
-GLOBAL_MAX_WORKERS = 8
+GLOBAL_REQUEST_TIMEOUT = 4
+GLOBAL_MAX_WORKERS = 12
 
 YAHOO_CHART_URL = (
     "https://query1.finance.yahoo.com/v8/finance/chart/{}"
