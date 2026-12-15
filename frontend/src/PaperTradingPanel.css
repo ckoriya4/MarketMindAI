@@ -1123,3 +1123,87 @@
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     }
 }
+
+/* =====================================================
+   PAPER TRADING - PHONE STYLE LAYOUT ON ALL SCREENS
+   Desktop + Tablet + Mobile
+===================================================== */
+
+/* Keep Paper Trading full width inside Trading panel */
+.trading>.paper-trading {
+    grid-column: 1 / -1;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+}
+
+/* P&L cards vertically */
+.paper-pnl-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 10px;
+}
+
+/* BUY / SELL side by side */
+.paper-side-selector {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
+/* Contract selection - 2 columns */
+.paper-form-grid:not(.paper-risk-grid) {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
+/* Quantity, Stop Loss and Target - 2 columns */
+.paper-risk-grid,
+.paper-risk-heading+.paper-form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
+.paper-risk-grid label:last-child,
+.paper-risk-heading+.paper-form-grid label:last-child {
+    grid-column: 1;
+}
+
+/* Selected contract information - 2 columns */
+.paper-contract-info {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
+/* Keep headings clean */
+.trading>.paper-trading h3 {
+    margin: 0;
+    padding-top: 0;
+    border-top: 0;
+}
+
+/* Prevent overflow */
+.paper-trading,
+.paper-order-panel,
+.paper-section {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.paper-table-wrap {
+    overflow-x: auto;
+}
+
+/* Small screen spacing */
+@media (max-width: 600px) {
+    .paper-trading {
+        gap: 11px;
+    }
+
+    .paper-order-panel,
+    .paper-section {
+        padding: 16px;
+    }
+}
+
+@media (max-width: 380px) {
+
+    .paper-order-panel,
+    .paper-section {
+        padding: 12px;
+    }
+}
