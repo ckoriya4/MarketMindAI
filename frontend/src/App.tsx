@@ -1,7 +1,9 @@
-
 import KiteLoginButton from "./KiteLoginButton";
 import TradeSetupPanel from "./TradeSetupPanel";
+import PaperTradingPanel from "./PaperTradingPanel";
+
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+
 import {
   Activity,
   Bell,
@@ -20,6 +22,7 @@ import {
 } from "lucide-react";
 
 import "./App.css";
+
 import OISignalChart, { type OILiveSnapshot } from "./OISignalChart";
 import SectorSummary from "./SectorSummary";
 import LiveMarketStrip from "./LiveMarketStrip";
@@ -126,6 +129,7 @@ function PanelTitle({
 function DashboardApp() {
   const {
     user,
+    token,
     openProfile,
     openChangePassword,
     logout
@@ -570,6 +574,19 @@ function DashboardApp() {
   const profileInitial =
     user?.full_name?.trim()?.charAt(0)?.toUpperCase() || "U";
 
+  const handlePaperModeChange = (mode: string) => {
+    if (mode === "Auto") {
+      setTradeMode("Auto (AI)");
+      setAuto(true);
+      return;
+    }
+
+    setTradeMode(mode);
+    if (mode === "Manual") {
+      setAuto(false);
+    }
+  };
+
   return (
     <div className="app">
       <header className="topbar">
@@ -838,10 +855,10 @@ function DashboardApp() {
             <div className="oi-signal-lines" role="status" aria-live="polite">
               <div
                 className={`oi-single-line ${oiSignal.oiType === "CALL BUY"
-                    ? "call-alert"
-                    : oiSignal.oiType === "PUT BUY"
-                      ? "put-alert"
-                      : "hold-alert"
+                  ? "call-alert"
+                  : oiSignal.oiType === "PUT BUY"
+                    ? "put-alert"
+                    : "hold-alert"
                   }`}
               >
                 <Activity size={14} />
@@ -876,12 +893,12 @@ function DashboardApp() {
 
               <div
                 className={`oi-single-line ${oiSignal.maType === "CALL BUY"
-                    ? "call-alert"
-                    : oiSignal.maType === "PUT BUY"
-                      ? "put-alert"
-                      : oiSignal.maType === "EQUAL"
-                        ? "equal-alert"
-                        : "hold-alert"
+                  ? "call-alert"
+                  : oiSignal.maType === "PUT BUY"
+                    ? "put-alert"
+                    : oiSignal.maType === "EQUAL"
+                      ? "equal-alert"
+                      : "hold-alert"
                   }`}
               >
                 <Activity size={14} />
@@ -955,7 +972,17 @@ function DashboardApp() {
         </main>
       ) : (
         <main className="dashboard">
-          {active === "Dashboard" && (
+
+          {active === "Dashboard" && tradeMode === "Paper" && (
+            <PaperTradingPanel
+              token={token || ""}
+              selectedMarket={selectedMarket}
+              onMarketChange={handleMarketChange}
+              onModeChange={handlePaperModeChange}
+            />
+          )}
+
+          {active === "Dashboard" && tradeMode !== "Paper" && (
             <>
               <section className="panel scanner" style={{ gridArea: "options" }}>
                 <PanelTitle icon={<span className="live-dot" />}>
@@ -1269,12 +1296,12 @@ function DashboardApp() {
                             return (
                               <tr key={s.strike} className={rowClass}>
                                 <td className={`oi-cell ${s.call_oi_chg == null
-                                    ? "muted"
-                                    : s.call_oi_chg > 0
-                                      ? "positive"
-                                      : s.call_oi_chg < 0
-                                        ? "negative"
-                                        : "muted"
+                                  ? "muted"
+                                  : s.call_oi_chg > 0
+                                    ? "positive"
+                                    : s.call_oi_chg < 0
+                                      ? "negative"
+                                      : "muted"
                                   }`}>
                                   <span>
                                     {s.call_oi_formatted}{" "}
@@ -1314,12 +1341,12 @@ function DashboardApp() {
                                 <td>{s.put_ltp?.toFixed(2) ?? "—"}</td>
 
                                 <td className={`oi-cell ${s.put_oi_chg == null
-                                    ? "muted"
-                                    : s.put_oi_chg > 0
-                                      ? "positive"
-                                      : s.put_oi_chg < 0
-                                        ? "negative"
-                                        : "muted"
+                                  ? "muted"
+                                  : s.put_oi_chg > 0
+                                    ? "positive"
+                                    : s.put_oi_chg < 0
+                                      ? "negative"
+                                      : "muted"
                                   }`}>
                                   <span>
                                     {s.put_oi_formatted}{" "}
@@ -1615,11 +1642,7 @@ function DashboardApp() {
                 <button
                   className="primary"
                   onClick={() =>
-                    notify(
-                      tradeMode === "Paper"
-                        ? "Demo paper-order preview created."
-                        : "Demo order preview created."
-                    )
+                    notify("Demo order preview created.")
                   }
                 >
                   Preview Order
