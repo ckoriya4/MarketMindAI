@@ -1,11 +1,12 @@
 
-"""Google Sheets storage for MarketMind AI ORB and WMA strategies.
+"""Google Sheets storage for MarketMind AI Index ORB and WMA strategies.
 
-No PostgreSQL is used by this module.
-Telegram IDs are never stored in event or signal-history sheets.
-
-Events are stored globally and broadcast to the current verified
-Telegram recipients at delivery time.
+- No PostgreSQL is used by this module.
+- Telegram IDs are never stored in event or history sheets.
+- ORB breakout is based on NIFTY Index LTP, not CE/PE candles.
+- Opening range, breakout, and return events are stored in Google Sheets.
+- Events are broadcast to currently verified Telegram recipients.
+- WMA storage and delivery compatibility is preserved.
 """
 
 import json
@@ -29,9 +30,14 @@ IST = ZoneInfo("Asia/Kolkata")
 STATE_TAB = "NIFTY ATM ORB"
 EVENT_TAB = "NIFTY ATM ORB Events"
 ORB_HISTORY_TAB = "ORB Signal History"
+ORB_EVENT_HISTORY_TAB = "ORB Event History"
 WMA_HISTORY_TAB = "WMA Signal History"
 WMA_STATE_TAB = "WMA Signal State"
 
+
+# ---------------------------------------------------------------------
+# ORB DAILY STATE
+# ---------------------------------------------------------------------
 
 STATE_HEADERS = [
     "Trading Date",
@@ -45,6 +51,8 @@ STATE_HEADERS = [
     "PE Symbol",
     "PE Token",
     "PE Exchange",
+
+    # Original fields retained for compatibility.
     "Opening Candle Start",
     "Opening Candle End",
     "CE Opening High",
@@ -64,10 +72,34 @@ STATE_HEADERS = [
     "PE Last Range Return Candle",
     "CE Last Breakout Side",
     "PE Last Breakout Side",
+
+    # New NIFTY Index ORB fields.
+    "Index Instrument",
+    "Index Token",
+    "Index Exchange",
+    "NIFTY Opening High",
+    "NIFTY Opening Low",
+    "Opening Range Candle Time",
+    "Last Index LTP",
+    "Last Index Quote Time",
+    "ORB Cycle State",
+    "Last Breakout Side",
+    "Last Breakout Time",
+    "Last Breakout LTP",
+    "Last Range Return Time",
+    "Last Range Return LTP",
+    "Last Processed Index Quote Time",
+    "Last ORB Event ID",
+
     "State",
     "Updated At",
     "Opening Range Notification Sent",
 ]
+
+
+# ---------------------------------------------------------------------
+# GLOBAL TELEGRAM EVENT QUEUE
+# ---------------------------------------------------------------------
 
 EVENT_HEADERS = [
     "Event ID",
@@ -81,6 +113,11 @@ EVENT_HEADERS = [
     "Created At",
     "Updated At",
 ]
+
+
+# ---------------------------------------------------------------------
+# ORB BUY SIGNAL HISTORY
+# ---------------------------------------------------------------------
 
 ORB_HISTORY_HEADERS = [
     "Event ID",
@@ -101,6 +138,38 @@ ORB_HISTORY_HEADERS = [
     "NIFTY Spot",
 ]
 
+
+# ---------------------------------------------------------------------
+# ALL ORB EVENTS HISTORY
+# Opening range, breakout and return-to-range events.
+# ---------------------------------------------------------------------
+
+ORB_EVENT_HISTORY_HEADERS = [
+    "Event ID",
+    "Event Type",
+    "Trading Date",
+    "Event Time",
+    "Action",
+    "Previous Signal",
+    "Underlying",
+    "Index Instrument",
+    "NIFTY Spot",
+    "Opening High",
+    "Opening Low",
+    "Breakout Side",
+    "ATM Strike",
+    "Expiry",
+    "Option Type",
+    "Trading Symbol",
+    "Option LTP",
+    "Message",
+]
+
+
+# ---------------------------------------------------------------------
+# WMA HISTORY - EXISTING STRUCTURE RETAINED
+# ---------------------------------------------------------------------
+
 WMA_HISTORY_HEADERS = [
     "Event ID",
     "Trading Date",
@@ -120,6 +189,7 @@ WMA_HISTORY_HEADERS = [
     "Volume",
 ]
 
+
 WMA_STATE_HEADERS = [
     "Trading Date",
     "Last Processed 15m Candle",
@@ -128,12 +198,52 @@ WMA_STATE_HEADERS = [
 ]
 
 
+# ---------------------------------------------------------------------
+# TIME
+# ---------------------------------------------------------------------
+
 def _now_ist():
     return datetime.now(IST).isoformat(timespec="seconds")
 
 
+def _normalise_event_time(value):
+    """Convert a datetime or timestamp string to IST ISO format."""
+    if value is None or value == "":
+        return _now_ist()
+
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=IST)
+        else:
+            value = value.astimezone(IST)
+
+        return value.isoformat(timespec="seconds")
+
+    value = str(value).strip()
+
+    if not value:
+        return _now_ist()
+
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=IST)
+        else:
+            parsed = parsed.astimezone(IST)
+
+        return parsed.isoformat(timespec="seconds")
+
+    except (TypeError, ValueError):
+        return value
+
+
+# ---------------------------------------------------------------------
+# WORKSHEET HEADER MANAGEMENT
+# ---------------------------------------------------------------------
+
 def _ensure_headers(tab, headers, clear_legacy_events=False):
-    """Create or safely extend worksheet headers."""
+    """Create a worksheet or safely append missing headers."""
     ws = _ws(tab)
     current = ws.row_values(1)
 
@@ -146,22 +256,29 @@ def _ensure_headers(tab, headers, clear_legacy_events=False):
         return ws
 
     if clear_legacy_events and "Telegram Chat ID" in current:
-        # Remove legacy personal Telegram IDs from the old event queue.
+        # Remove old recipient-specific event data.
         ws.clear()
+
         ws.update(
             values=[headers],
             range_name="A1",
             value_input_option="RAW",
         )
+
         log.warning(
-            "Legacy ORB event queue cleared to remove stored Telegram IDs."
+            "Legacy event queue cleared to remove stored Telegram IDs."
         )
         return ws
 
-    missing = [header for header in headers if header not in current]
+    missing = [
+        header
+        for header in headers
+        if header not in current
+    ]
 
     if missing:
         updated = current + missing
+
         ws.update(
             values=[updated],
             range_name="A1",
@@ -171,42 +288,56 @@ def _ensure_headers(tab, headers, clear_legacy_events=False):
     return ws
 
 
+# ---------------------------------------------------------------------
+# INITIALIZATION
+# ---------------------------------------------------------------------
+
 def initialize():
-    """Register and initialize all strategy worksheets."""
+    """Register and initialize all Google Sheets worksheets."""
     with LOCK:
         SHEETS[STATE_TAB] = STATE_HEADERS
         SHEETS[EVENT_TAB] = EVENT_HEADERS
         SHEETS[ORB_HISTORY_TAB] = ORB_HISTORY_HEADERS
+        SHEETS[ORB_EVENT_HISTORY_TAB] = ORB_EVENT_HISTORY_HEADERS
         SHEETS[WMA_HISTORY_TAB] = WMA_HISTORY_HEADERS
         SHEETS[WMA_STATE_TAB] = WMA_STATE_HEADERS
 
         _ensure_headers(STATE_TAB, STATE_HEADERS)
+
         _ensure_headers(
             EVENT_TAB,
             EVENT_HEADERS,
             clear_legacy_events=True,
         )
+
         _ensure_headers(ORB_HISTORY_TAB, ORB_HISTORY_HEADERS)
+        _ensure_headers(
+            ORB_EVENT_HISTORY_TAB,
+            ORB_EVENT_HISTORY_HEADERS,
+        )
         _ensure_headers(WMA_HISTORY_TAB, WMA_HISTORY_HEADERS)
         _ensure_headers(WMA_STATE_TAB, WMA_STATE_HEADERS)
 
-    log.info("ORB and WMA Google Sheets tabs are ready.")
+    log.info("Index ORB and WMA Google Sheets tabs are ready.")
 
+
+# ---------------------------------------------------------------------
+# GENERAL SHEET HELPERS
+# ---------------------------------------------------------------------
 
 def _row_number(records, key, value):
-    found = None
-
     for number, row in enumerate(records, start=2):
         if str(row.get(key, "")).strip() == str(value).strip():
-            found = number
+            return number
 
-    return found
+    return None
 
 
 def _upsert(tab, headers, key, value, payload):
     with LOCK:
         ws = _ensure_headers(tab, headers)
         records = _records(tab)
+
         row_number = _row_number(records, key, value)
 
         data = dict(payload)
@@ -219,12 +350,17 @@ def _upsert(tab, headers, key, value, payload):
 
         if row_number is None:
             ws.append_row(
-                [data.get(h, "") for h in actual_headers],
+                [data.get(header, "") for header in actual_headers],
                 value_input_option="RAW",
             )
+
         else:
             old = ws.row_values(row_number)
-            old += [""] * max(0, len(actual_headers) - len(old))
+
+            old += [""] * max(
+                0,
+                len(actual_headers) - len(old),
+            )
 
             for name, item in data.items():
                 if name in actual_headers:
@@ -241,12 +377,19 @@ def _upsert(tab, headers, key, value, payload):
     return True
 
 
+# ---------------------------------------------------------------------
+# ORB STATE
+# ---------------------------------------------------------------------
+
 def get_state(trading_date):
     with LOCK:
         records = _records(STATE_TAB)
 
         for row in reversed(records):
-            if str(row.get("Trading Date", "")).strip() == str(trading_date):
+            if (
+                str(row.get("Trading Date", "")).strip()
+                == str(trading_date).strip()
+            ):
                 return dict(row)
 
     return None
@@ -265,12 +408,19 @@ def save_state(trading_date, values):
     )
 
 
+# ---------------------------------------------------------------------
+# WMA STATE
+# ---------------------------------------------------------------------
+
 def get_wma_state(trading_date):
     with LOCK:
         records = _records(WMA_STATE_TAB)
 
         for row in reversed(records):
-            if str(row.get("Trading Date", "")).strip() == str(trading_date):
+            if (
+                str(row.get("Trading Date", "")).strip()
+                == str(trading_date).strip()
+            ):
                 return dict(row)
 
     return None
@@ -289,16 +439,26 @@ def save_wma_state(trading_date, values):
     )
 
 
+# ---------------------------------------------------------------------
+# EVENT QUEUE
+# ---------------------------------------------------------------------
+
 def _find_event(event_id):
-    for number, row in enumerate(_records(EVENT_TAB), start=2):
-        if str(row.get("Event ID", "")).strip() == str(event_id):
+    for number, row in enumerate(
+        _records(EVENT_TAB),
+        start=2,
+    ):
+        if (
+            str(row.get("Event ID", "")).strip()
+            == str(event_id).strip()
+        ):
             return number, row
 
     return None, None
 
 
 def queue_event(event_id, payload):
-    """Insert one global event. No recipient IDs are stored."""
+    """Insert one global event without storing recipient IDs."""
     if not isinstance(payload, dict):
         raise ValueError("Event payload must be a dictionary.")
 
@@ -309,17 +469,24 @@ def queue_event(event_id, payload):
 
     with LOCK:
         ws = _ensure_headers(EVENT_TAB, EVENT_HEADERS)
+
         existing_number, _ = _find_event(event_id)
 
         if existing_number is not None:
             return 1
 
-        message = str(payload.get("message") or "").strip()
+        message = str(
+            payload.get("message") or ""
+        ).strip()
 
         if not message:
             raise ValueError("Telegram event message is empty.")
 
-        event_type = str(payload.get("event_type") or "ORB_SIGNAL")
+        event_type = str(
+            payload.get("event_type") or "ORB_SIGNAL"
+        ).upper()
+
+        now = _now_ist()
 
         row = {
             "Event ID": event_id,
@@ -334,11 +501,12 @@ def queue_event(event_id, payload):
             "Status": "pending",
             "Attempts": 0,
             "Last Error": "",
-            "Created At": _now_ist(),
-            "Updated At": _now_ist(),
+            "Created At": now,
+            "Updated At": now,
         }
 
         headers = ws.row_values(1)
+
         ws.append_row(
             [row.get(header, "") for header in headers],
             value_input_option="RAW",
@@ -347,12 +515,21 @@ def queue_event(event_id, payload):
     return 1
 
 
+# ---------------------------------------------------------------------
+# EVENT UPDATE
+# ---------------------------------------------------------------------
+
 def _update_event(row_number, values):
     with LOCK:
         ws = _ensure_headers(EVENT_TAB, EVENT_HEADERS)
+
         headers = ws.row_values(1)
         old = ws.row_values(row_number)
-        old += [""] * max(0, len(headers) - len(old))
+
+        old += [""] * max(
+            0,
+            len(headers) - len(old),
+        )
 
         data = dict(values)
         data["Updated At"] = _now_ist()
@@ -370,18 +547,31 @@ def _update_event(row_number, values):
         )
 
 
+# ---------------------------------------------------------------------
+# HISTORY HELPERS
+# ---------------------------------------------------------------------
+
 def _save_history_once(tab, headers, event_id, payload):
-    """Append history only once per event ID."""
+    """Append a history row only once for each Event ID."""
+    event_id = str(event_id).strip()
+
+    if not event_id:
+        raise ValueError("History Event ID cannot be empty.")
+
     with LOCK:
         ws = _ensure_headers(tab, headers)
         records = _records(tab)
 
         for row in records:
-            if str(row.get("Event ID", "")).strip() == str(event_id):
+            if (
+                str(row.get("Event ID", "")).strip()
+                == event_id
+            ):
                 return False
 
         data = dict(payload)
         data["Event ID"] = event_id
+
         actual_headers = ws.row_values(1)
 
         ws.append_row(
@@ -392,16 +582,106 @@ def _save_history_once(tab, headers, event_id, payload):
     return True
 
 
-def _save_delivered_history(event_id, payload):
-    event_type = str(payload.get("event_type") or "").upper()
+def _event_history_payload(event_id, payload):
+    """Map ORB event payload fields to the event-history columns."""
+    history = payload.get("history")
 
-    if event_type == "ORB_SIGNAL":
-        return _save_history_once(
-            ORB_HISTORY_TAB,
-            ORB_HISTORY_HEADERS,
-            event_id,
-            payload.get("history", payload),
-        )
+    if not isinstance(history, dict):
+        history = {}
+
+    merged = dict(payload)
+    merged.update(history)
+
+    event_type = str(
+        payload.get("event_type") or ""
+    ).upper()
+
+    event_time = (
+        merged.get("event_time")
+        or merged.get("return_time")
+        or merged.get("signal_time")
+        or merged.get("breakout_time")
+        or merged.get("opening_range_time")
+        or merged.get("signal_at")
+    )
+
+    return {
+        "Event ID": event_id,
+        "Event Type": event_type,
+        "Trading Date": merged.get("trading_date", ""),
+        "Event Time": _normalise_event_time(event_time),
+        "Action": merged.get("action", ""),
+        "Previous Signal": merged.get(
+            "previous_signal",
+            merged.get("last_notified_signal", ""),
+        ),
+        "Underlying": merged.get(
+            "underlying",
+            merged.get("symbol", "NIFTY"),
+        ),
+        "Index Instrument": merged.get(
+            "index_instrument",
+            "NSE:NIFTY 50",
+        ),
+        "NIFTY Spot": merged.get(
+            "nifty_spot",
+            merged.get(
+                "index_ltp",
+                merged.get("breakout_ltp", ""),
+            ),
+        ),
+        "Opening High": merged.get(
+            "opening_high",
+            merged.get("nifty_opening_high", ""),
+        ),
+        "Opening Low": merged.get(
+            "opening_low",
+            merged.get("nifty_opening_low", ""),
+        ),
+        "Breakout Side": merged.get(
+            "breakout_side",
+            merged.get("side", ""),
+        ),
+        "ATM Strike": merged.get(
+            "atm_strike",
+            merged.get("strike", ""),
+        ),
+        "Expiry": merged.get("expiry", ""),
+        "Option Type": merged.get(
+            "option_type",
+            merged.get("instrument_type", ""),
+        ),
+        "Trading Symbol": merged.get(
+            "trading_symbol",
+            merged.get("option_symbol", ""),
+        ),
+        "Option LTP": merged.get(
+            "option_ltp",
+            merged.get("buy_price", ""),
+        ),
+        "Message": payload.get("message", ""),
+    }
+
+
+def _save_orb_event_history(event_id, payload):
+    row = _event_history_payload(event_id, payload)
+
+    return _save_history_once(
+        ORB_EVENT_HISTORY_TAB,
+        ORB_EVENT_HISTORY_HEADERS,
+        event_id,
+        row,
+    )
+
+
+# ---------------------------------------------------------------------
+# DELIVERED HISTORY
+# ---------------------------------------------------------------------
+
+def _save_delivered_history(event_id, payload):
+    event_type = str(
+        payload.get("event_type") or ""
+    ).upper()
 
     if event_type == "WMA_SIGNAL":
         return _save_history_once(
@@ -411,41 +691,84 @@ def _save_delivered_history(event_id, payload):
             payload.get("history", payload),
         )
 
-    # Opening-range and return-to-range events are not BUY signals.
+    if event_type == "ORB_SIGNAL":
+        # Existing BUY signal history.
+        saved = _save_history_once(
+            ORB_HISTORY_TAB,
+            ORB_HISTORY_HEADERS,
+            event_id,
+            payload.get("history", payload),
+        )
+
+        # Also save a complete ORB event record.
+        _save_orb_event_history(event_id, payload)
+
+        return saved
+
+    if event_type in (
+        "RETURN_TO_RANGE",
+        "ORB_RETURN_TO_RANGE",
+        "OPENING_RANGE",
+        "ORB_OPENING_RANGE",
+        "OPENING_RANGE_NOTIFICATION",
+    ):
+        # Return and opening-range events are not BUY signals.
+        return _save_orb_event_history(event_id, payload)
+
     return False
 
+
+# ---------------------------------------------------------------------
+# TELEGRAM BROADCAST
+# ---------------------------------------------------------------------
 
 def deliver_pending_events(limit=20):
     """Broadcast pending events to current verified Telegram users.
 
-    Recipient IDs are deliberately not persisted.
+    Telegram recipient IDs are never persisted in event or history rows.
+    An event is marked sent only after all recipients receive it.
     """
     delivered = 0
 
     with LOCK:
         _ensure_headers(EVENT_TAB, EVENT_HEADERS)
+
         records = _records(EVENT_TAB)
 
         pending = [
             (number, dict(row))
             for number, row in enumerate(records, start=2)
-            if str(row.get("Status", "")).lower() in ("pending", "retry")
+            if str(
+                row.get("Status", "")
+            ).lower() in ("pending", "retry")
         ][:max(1, int(limit))]
 
     for row_number, row in pending:
-        event_id = str(row.get("Event ID") or "").strip()
-        message = str(row.get("Message") or "").strip()
+        event_id = str(
+            row.get("Event ID") or ""
+        ).strip()
+
+        message = str(
+            row.get("Message") or ""
+        ).strip()
 
         try:
-            payload = json.loads(row.get("Payload JSON") or "{}")
+            payload = json.loads(
+                row.get("Payload JSON") or "{}"
+            )
 
             if not isinstance(payload, dict):
-                raise ValueError("Invalid event payload JSON.")
+                raise ValueError(
+                    "Invalid event payload JSON."
+                )
 
             if not event_id or not message:
-                raise ValueError("Missing event ID or message.")
+                raise ValueError(
+                    "Missing event ID or message."
+                )
 
             users = get_all_telegram_users() or []
+
             recipients = []
 
             for user in users:
@@ -456,12 +779,19 @@ def deliver_pending_events(limit=20):
                 if chat_id:
                     recipients.append(chat_id)
 
+            # Avoid duplicate deliveries if the same chat ID appears
+            # more than once in the user worksheet.
+            recipients = list(dict.fromkeys(recipients))
+
             if not recipients:
                 raise RuntimeError(
                     "No verified Telegram recipients are currently available."
                 )
 
-            attempts = int(float(row.get("Attempts") or 0)) + 1
+            attempts = int(
+                float(row.get("Attempts") or 0)
+            ) + 1
+
             failures = []
 
             for chat_id in recipients:
@@ -480,6 +810,7 @@ def deliver_pending_events(limit=20):
                     failures.append(
                         f"Recipient delivery failed: {str(exc)[:250]}"
                     )
+
                     log.exception(
                         "Telegram broadcast failed for event %s.",
                         event_id,
@@ -487,10 +818,12 @@ def deliver_pending_events(limit=20):
 
             if failures:
                 raise RuntimeError(
-                    f"{len(failures)} of {len(recipients)} recipient deliveries failed. "
+                    f"{len(failures)} of {len(recipients)} recipient "
+                    f"deliveries failed. "
                     + " | ".join(failures[:3])
                 )
 
+            # Save history only after successful broadcast.
             _save_delivered_history(event_id, payload)
 
             _update_event(
@@ -505,14 +838,18 @@ def deliver_pending_events(limit=20):
             delivered += 1
 
             log.info(
-                "Telegram broadcast completed. EventID=%s Recipients=%s",
+                "Telegram broadcast completed. "
+                "EventID=%s Recipients=%s",
                 event_id,
                 len(recipients),
             )
 
         except Exception as exc:
             try:
-                attempts = int(float(row.get("Attempts") or 0)) + 1
+                attempts = int(
+                    float(row.get("Attempts") or 0)
+                ) + 1
+
             except (TypeError, ValueError):
                 attempts = 1
 
