@@ -4,7 +4,8 @@
 - No PostgreSQL is used by this module.
 - Telegram IDs are never stored in event or history sheets.
 - ORB breakout is based on NIFTY Index LTP, not CE/PE candles.
-- Opening range, breakout, and return events are stored in Google Sheets.
+- Opening range, breakout, and return events are stored in Google Sheets
+  immediately when queued, before Telegram delivery.
 - Events are broadcast to currently verified Telegram recipients.
 - WMA storage and delivery compatibility is preserved.
 """
@@ -33,6 +34,15 @@ ORB_HISTORY_TAB = "ORB Signal History"
 ORB_EVENT_HISTORY_TAB = "ORB Event History"
 WMA_HISTORY_TAB = "WMA Signal History"
 WMA_STATE_TAB = "WMA Signal State"
+
+ORB_EVENT_TYPES = {
+    "ORB_SIGNAL",
+    "RETURN_TO_RANGE",
+    "ORB_RETURN_TO_RANGE",
+    "OPENING_RANGE",
+    "ORB_OPENING_RANGE",
+    "OPENING_RANGE_NOTIFICATION",
+}
 
 
 # ---------------------------------------------------------------------
@@ -73,7 +83,7 @@ STATE_HEADERS = [
     "CE Last Breakout Side",
     "PE Last Breakout Side",
 
-    # New NIFTY Index ORB fields.
+    # NIFTY Index ORB fields.
     "Index Instrument",
     "Index Token",
     "Index Exchange",
@@ -141,7 +151,6 @@ ORB_HISTORY_HEADERS = [
 
 # ---------------------------------------------------------------------
 # ALL ORB EVENTS HISTORY
-# Opening range, breakout and return-to-range events.
 # ---------------------------------------------------------------------
 
 ORB_EVENT_HISTORY_HEADERS = [
@@ -167,7 +176,7 @@ ORB_EVENT_HISTORY_HEADERS = [
 
 
 # ---------------------------------------------------------------------
-# WMA HISTORY - EXISTING STRUCTURE RETAINED
+# WMA HISTORY
 # ---------------------------------------------------------------------
 
 WMA_HISTORY_HEADERS = [
@@ -225,7 +234,9 @@ def _normalise_event_time(value):
         return _now_ist()
 
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
 
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=IST)
@@ -311,10 +322,12 @@ def initialize():
         )
 
         _ensure_headers(ORB_HISTORY_TAB, ORB_HISTORY_HEADERS)
+
         _ensure_headers(
             ORB_EVENT_HISTORY_TAB,
             ORB_EVENT_HISTORY_HEADERS,
         )
+
         _ensure_headers(WMA_HISTORY_TAB, WMA_HISTORY_HEADERS)
         _ensure_headers(WMA_STATE_TAB, WMA_STATE_HEADERS)
 
@@ -327,7 +340,10 @@ def initialize():
 
 def _row_number(records, key, value):
     for number, row in enumerate(records, start=2):
-        if str(row.get(key, "")).strip() == str(value).strip():
+        if (
+            str(row.get(key, "")).strip()
+            == str(value).strip()
+        ):
             return number
 
     return None
@@ -350,7 +366,10 @@ def _upsert(tab, headers, key, value, payload):
 
         if row_number is None:
             ws.append_row(
-                [data.get(header, "") for header in actual_headers],
+                [
+                    data.get(header, "")
+                    for header in actual_headers
+                ],
                 value_input_option="RAW",
             )
 
@@ -458,7 +477,14 @@ def _find_event(event_id):
 
 
 def queue_event(event_id, payload):
-    """Insert one global event without storing recipient IDs."""
+    """Queue one event and save ORB event history immediately.
+
+    ORB history is written before Telegram delivery. This means an
+    event remains visible in Google Sheets even if Telegram delivery
+    fails or must be retried.
+
+    Duplicate queue calls also attempt to repair missing ORB history.
+    """
     if not isinstance(payload, dict):
         raise ValueError("Event payload must be a dictionary.")
 
@@ -467,50 +493,67 @@ def queue_event(event_id, payload):
     if not event_id:
         raise ValueError("Event ID cannot be empty.")
 
+    message = str(
+        payload.get("message") or ""
+    ).strip()
+
+    if not message:
+        raise ValueError("Telegram event message is empty.")
+
+    event_type = str(
+        payload.get("event_type") or "ORB_SIGNAL"
+    ).strip().upper()
+
+    now = _now_ist()
+
+    # Queue insertion and duplicate detection.
     with LOCK:
         ws = _ensure_headers(EVENT_TAB, EVENT_HEADERS)
 
         existing_number, _ = _find_event(event_id)
 
-        if existing_number is not None:
-            return 1
+        if existing_number is None:
+            row = {
+                "Event ID": event_id,
+                "Event Type": event_type,
+                "Trading Date": payload.get("trading_date", ""),
+                "Message": message,
+                "Payload JSON": json.dumps(
+                    payload,
+                    ensure_ascii=False,
+                    default=str,
+                ),
+                "Status": "pending",
+                "Attempts": 0,
+                "Last Error": "",
+                "Created At": now,
+                "Updated At": now,
+            }
 
-        message = str(
-            payload.get("message") or ""
-        ).strip()
+            headers = ws.row_values(1)
 
-        if not message:
-            raise ValueError("Telegram event message is empty.")
+            ws.append_row(
+                [
+                    row.get(header, "")
+                    for header in headers
+                ],
+                value_input_option="RAW",
+            )
 
-        event_type = str(
-            payload.get("event_type") or "ORB_SIGNAL"
-        ).upper()
+    # Save ORB event history outside the queue lock.
+    # _save_history_once acquires LOCK itself.
+    if event_type in ORB_EVENT_TYPES:
+        try:
+            _save_orb_event_history(event_id, payload)
 
-        now = _now_ist()
-
-        row = {
-            "Event ID": event_id,
-            "Event Type": event_type,
-            "Trading Date": payload.get("trading_date", ""),
-            "Message": message,
-            "Payload JSON": json.dumps(
-                payload,
-                ensure_ascii=False,
-                default=str,
-            ),
-            "Status": "pending",
-            "Attempts": 0,
-            "Last Error": "",
-            "Created At": now,
-            "Updated At": now,
-        }
-
-        headers = ws.row_values(1)
-
-        ws.append_row(
-            [row.get(header, "") for header in headers],
-            value_input_option="RAW",
-        )
+        except Exception:
+            log.exception(
+                "Could not save ORB event history immediately. "
+                "EventID=%s EventType=%s",
+                event_id,
+                event_type,
+            )
+            raise
 
     return 1
 
@@ -575,7 +618,10 @@ def _save_history_once(tab, headers, event_id, payload):
         actual_headers = ws.row_values(1)
 
         ws.append_row(
-            [data.get(header, "") for header in actual_headers],
+            [
+                data.get(header, "")
+                for header in actual_headers
+            ],
             value_input_option="RAW",
         )
 
@@ -583,7 +629,7 @@ def _save_history_once(tab, headers, event_id, payload):
 
 
 def _event_history_payload(event_id, payload):
-    """Map ORB event payload fields to the event-history columns."""
+    """Map ORB event payload fields to event-history columns."""
     history = payload.get("history")
 
     if not isinstance(history, dict):
@@ -594,7 +640,7 @@ def _event_history_payload(event_id, payload):
 
     event_type = str(
         payload.get("event_type") or ""
-    ).upper()
+    ).strip().upper()
 
     event_time = (
         merged.get("event_time")
@@ -605,12 +651,29 @@ def _event_history_payload(event_id, payload):
         or merged.get("signal_at")
     )
 
+    action = str(
+        merged.get("action") or ""
+    ).strip()
+
+    if event_type in (
+        "RETURN_TO_RANGE",
+        "ORB_RETURN_TO_RANGE",
+    ) and not action:
+        action = "RETURN TO RANGE"
+
+    if event_type in (
+        "OPENING_RANGE",
+        "ORB_OPENING_RANGE",
+        "OPENING_RANGE_NOTIFICATION",
+    ) and not action:
+        action = "OPENING RANGE"
+
     return {
         "Event ID": event_id,
         "Event Type": event_type,
         "Trading Date": merged.get("trading_date", ""),
         "Event Time": _normalise_event_time(event_time),
-        "Action": merged.get("action", ""),
+        "Action": action,
         "Previous Signal": merged.get(
             "previous_signal",
             merged.get("last_notified_signal", ""),
@@ -675,13 +738,64 @@ def _save_orb_event_history(event_id, payload):
 
 
 # ---------------------------------------------------------------------
+# LATEST ORB EVENT
+# ---------------------------------------------------------------------
+
+def get_latest_orb_event(trading_date):
+    """Return the latest ORB event for a trading date.
+
+    Returned keys are lowercase and suitable for the API response.
+    Telegram recipient IDs are never read from or returned by this
+    function.
+    """
+    target_date = str(trading_date).strip()
+
+    if not target_date:
+        return None
+
+    with LOCK:
+        records = _records(ORB_EVENT_HISTORY_TAB)
+
+        for row in reversed(records):
+            row_date = str(
+                row.get("Trading Date", "")
+            ).strip()
+
+            if row_date != target_date:
+                continue
+
+            return {
+                "event_id": row.get("Event ID", ""),
+                "event_type": row.get("Event Type", ""),
+                "trading_date": row.get("Trading Date", ""),
+                "event_time": row.get("Event Time", ""),
+                "action": row.get("Action", ""),
+                "previous_signal": row.get("Previous Signal", ""),
+                "underlying": row.get("Underlying", ""),
+                "index_instrument": row.get("Index Instrument", ""),
+                "nifty_spot": row.get("NIFTY Spot", ""),
+                "opening_high": row.get("Opening High", ""),
+                "opening_low": row.get("Opening Low", ""),
+                "breakout_side": row.get("Breakout Side", ""),
+                "atm_strike": row.get("ATM Strike", ""),
+                "expiry": row.get("Expiry", ""),
+                "option_type": row.get("Option Type", ""),
+                "trading_symbol": row.get("Trading Symbol", ""),
+                "option_ltp": row.get("Option LTP", ""),
+                "message": row.get("Message", ""),
+            }
+
+    return None
+
+
+# ---------------------------------------------------------------------
 # DELIVERED HISTORY
 # ---------------------------------------------------------------------
 
 def _save_delivered_history(event_id, payload):
     event_type = str(
         payload.get("event_type") or ""
-    ).upper()
+    ).strip().upper()
 
     if event_type == "WMA_SIGNAL":
         return _save_history_once(
@@ -692,7 +806,7 @@ def _save_delivered_history(event_id, payload):
         )
 
     if event_type == "ORB_SIGNAL":
-        # Existing BUY signal history.
+        # Existing BUY signal history remains delivery-based.
         saved = _save_history_once(
             ORB_HISTORY_TAB,
             ORB_HISTORY_HEADERS,
@@ -700,7 +814,8 @@ def _save_delivered_history(event_id, payload):
             payload.get("history", payload),
         )
 
-        # Also save a complete ORB event record.
+        # ORB Event History was already saved when queued.
+        # Calling again is safe because Event ID is unique.
         _save_orb_event_history(event_id, payload)
 
         return saved
@@ -712,7 +827,7 @@ def _save_delivered_history(event_id, payload):
         "ORB_OPENING_RANGE",
         "OPENING_RANGE_NOTIFICATION",
     ):
-        # Return and opening-range events are not BUY signals.
+        # Repair missing history if necessary.
         return _save_orb_event_history(event_id, payload)
 
     return False
@@ -808,7 +923,8 @@ def deliver_pending_events(limit=20):
 
                 except Exception as exc:
                     failures.append(
-                        f"Recipient delivery failed: {str(exc)[:250]}"
+                        "Recipient delivery failed: "
+                        + str(exc)[:250]
                     )
 
                     log.exception(
@@ -823,7 +939,9 @@ def deliver_pending_events(limit=20):
                     + " | ".join(failures[:3])
                 )
 
-            # Save history only after successful broadcast.
+            # WMA history and existing ORB BUY history are saved
+            # after successful broadcast. ORB Event History is also
+            # checked here to repair any missing record.
             _save_delivered_history(event_id, payload)
 
             _update_event(

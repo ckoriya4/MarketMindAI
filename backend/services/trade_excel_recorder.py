@@ -495,7 +495,7 @@ def _make_opening_range_message(state, now):
         f"Date: {now.strftime('%d-%m-%Y')}\n"
         f"Underlying: {SYMBOL}\n"
         f"Index: {state.get('Index Instrument', SPOT_KEY)}\n"
-        f"NIFTY Spot at 09:15: {float(state['ATM Spot']):.2f}\n\n"
+        f"NIFTY Spot at setup: {float(state['ATM Spot']):.2f}\n\n"
         f"ATM Strike: {state['ATM Strike']}\n"
         f"Expiry: {state['Expiry']}\n\n"
         f"Opening 15m High: {float(state['NIFTY Opening High']):.2f}\n"
@@ -750,6 +750,7 @@ def _process_index_ltp(kite, state, now):
                 "ORB Cycle State": "WAITING_FOR_BREAKOUT",
                 "Last Range Return Time": event_time_iso,
                 "Last Range Return LTP": spot,
+                "Last Notified Signal": "RETURN TO RANGE",
                 "Last ORB Event ID": event_id,
                 "State": "READY",
             })
@@ -1281,7 +1282,8 @@ def _process_wma(now):
 
 def get_orb_status():
     now = _now()
-    state = orb_sheet.get_state(_date_key(now))
+    trading_date = _date_key(now)
+    state = orb_sheet.get_state(trading_date)
 
     if not state:
         return {
@@ -1291,11 +1293,24 @@ def get_orb_status():
                 if now.time() < OPENING_END
                 else "WAITING_FOR_SETUP"
             ),
-            "trading_date": _date_key(now),
+            "trading_date": trading_date,
+            "underlying": SYMBOL,
+            "opening_high": None,
+            "opening_low": None,
+            "last_index_ltp": None,
+            "last_notified_signal": None,
+            "last_breakout_side": None,
+            "last_breakout_time": None,
+            "last_range_return_time": None,
+            "latest_event": None,
             "source": "actual Kite NIFTY 50 Index",
             "breakout_source": "NIFTY Index live LTP",
             "storage": "Google Sheets",
         }
+
+    # Latest ORB event is read from the separate Google Sheets event history.
+    # This includes OPENING_RANGE_NOTIFICATION, ORB_SIGNAL and RETURN_TO_RANGE.
+    latest_event = orb_sheet.get_latest_orb_event(trading_date)
 
     return {
         "strategy": "NIFTY_INDEX_ORB",
@@ -1312,28 +1327,37 @@ def get_orb_status():
         "expiry": state.get("Expiry"),
         "ce_symbol": state.get("CE Symbol"),
         "pe_symbol": state.get("PE Symbol"),
+
         "opening_high": state.get("NIFTY Opening High"),
         "opening_low": state.get("NIFTY Opening Low"),
+
         "last_index_ltp": state.get("Last Index LTP"),
         "last_index_quote_time": state.get(
             "Last Index Quote Time"
         ),
+
         "cycle_state": state.get("ORB Cycle State"),
         "last_breakout_side": state.get("Last Breakout Side"),
         "last_breakout_time": state.get("Last Breakout Time"),
         "last_breakout_ltp": state.get("Last Breakout LTP"),
+
         "last_range_return_time": state.get(
             "Last Range Return Time"
         ),
         "last_range_return_ltp": state.get(
             "Last Range Return LTP"
         ),
+
         "last_notified_signal": state.get(
             "Last Notified Signal"
         ),
+
         "opening_range_notification_sent": state.get(
             "Opening Range Notification Sent"
         ),
+
+        "latest_event": latest_event,
+
         "source": "actual Kite NIFTY 50 Index",
         "breakout_source": "NIFTY Index live LTP",
         "storage": "Google Sheets",
