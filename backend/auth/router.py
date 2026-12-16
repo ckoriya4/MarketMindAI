@@ -1,4 +1,3 @@
-
 """MarketMind AI - Google Sheets-backed authentication API."""
 
 import hashlib
@@ -9,6 +8,7 @@ import secrets
 
 from datetime import datetime, timedelta, timezone
 from threading import RLock
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -30,6 +30,8 @@ from ..services.user_excel_store import (
 )
 
 from ..services.telegram_service import send_telegram_message
+
+from ..services.orb_login_replay import replay_today_orb_events
 
 from .schemas import (
     RegisterRequest,
@@ -55,6 +57,8 @@ router = APIRouter(
 )
 
 AUTH_LOCK = RLock()
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 # =====================================================
@@ -414,7 +418,7 @@ def verify_registration(data: VerifyRegistrationRequest):
 
 
 # =====================================================
-# LOGIN
+# LOGIN + TODAY'S MISSED ORB SIGNAL REPLAY
 # =====================================================
 
 @router.post("/login")
@@ -507,8 +511,56 @@ def login(data: LoginRequest):
             ),
         ) from None
 
+    # Capture the successful login time in Indian Standard Time.
+    # This timestamp is used as the upper limit for event replay.
+    login_time = datetime.now(IST)
+
+    # Create the access token before attempting Telegram replay.
+    # A Telegram delivery problem must never block a successful login.
+    access_token = create_access_token(user["id"])
+
+    # -------------------------------------------------
+    # REPLAY TODAY'S MISSED ORB EVENTS TO THIS USER ONLY
+    # -------------------------------------------------
+
+    try:
+        telegram_account = get_telegram_user_by_phone(phone)
+
+        chat_id = (
+            telegram_account.get("telegram_chat_id")
+            if telegram_account
+            else None
+        )
+
+        if chat_id:
+            replayed = replay_today_orb_events(
+                chat_id=chat_id,
+                login_time=login_time,
+            )
+
+            logger.info(
+                "Login ORB replay completed. "
+                "UserID=%s Date=%s LoginTime=%s Delivered=%s",
+                user["id"],
+                login_time.date().isoformat(),
+                login_time.strftime("%H:%M:%S"),
+                replayed,
+            )
+
+        else:
+            logger.warning(
+                "ORB replay skipped: no Telegram chat ID. UserID=%s",
+                user["id"],
+            )
+
+    except Exception:
+        logger.exception(
+            "ORB replay failed after successful login. UserID=%s",
+            user["id"],
+        )
+
     return {
-        "access_token": create_access_token(user["id"]),
+        "access_token": access_token,
         "token_type": "bearer",
         "user": _public_user(user),
     }
