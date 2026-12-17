@@ -1,6 +1,5 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ChangeEvent } from "react";
 import {
     createChart,
     ColorType,
@@ -13,6 +12,7 @@ import type {
     UTCTimestamp,
 } from "lightweight-charts";
 import { apiUrl } from "./config/api";
+import { attachChartScrollbar } from "./chartScrollbar.js";
 import "./OptionChainLiveChart.css";
 
 type LineGroup = 1 | 2;
@@ -88,6 +88,8 @@ const LINE_GROUP_COLORS: Record<LineGroup, string> = {
 };
 
 const POLL_MS = 3000;
+const CHART_CANDLE_COUNT = 10000;
+const INITIAL_VISIBLE_BARS = 60;
 
 interface Props {
     symbol: string;
@@ -201,8 +203,14 @@ export default function OptionChainLiveChart(props: Props) {
     void props;
 
     const containerRef = useRef<HTMLDivElement>(null);
+    const scrollHostRef = useRef<HTMLDivElement>(null);
+
     const chartRef = useRef<IChartApi | null>(null);
     const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+
+    const scrollbarRef = useRef<
+        ReturnType<typeof attachChartScrollbar> | null
+    >(null);
 
     const displayToActualRef = useRef<Map<number, number>>(new Map());
     const targetPriceLinesRef = useRef<Map<number, any>>(new Map());
@@ -215,14 +223,12 @@ export default function OptionChainLiveChart(props: Props) {
     const targetLinesRef = useRef<TargetLine[]>([]);
 
     const totalBarsRef = useRef(0);
-    const visibleBarsRef = useRef(80);
+    const hasInitialWindowRef = useRef(false);
 
     const groupVisibilityRef = useRef({
         group1: true,
         group2: true,
     });
-
-    const hasInitialFitRef = useRef(false);
 
     const [group1Visible, setGroup1Visible] = useState(true);
     const [group2Visible, setGroup2Visible] = useState(true);
@@ -241,8 +247,6 @@ export default function OptionChainLiveChart(props: Props) {
     const [loading, setLoading] = useState(false);
 
     const [targetLines, setTargetLines] = useState<TargetLine[]>([]);
-    const [scrollPosition, setScrollPosition] = useState(0);
-    const [scrollMax, setScrollMax] = useState(0);
 
     const [orbStatus, setOrbStatus] =
         useState<OrbStatusResponse | null>(null);
@@ -373,10 +377,12 @@ export default function OptionChainLiveChart(props: Props) {
         rebuildOrbLines();
     }, [rebuildOrbLines]);
 
-    // Create chart only once.
+    // Create chart and shared scrollbar only once.
     useEffect(() => {
         const container = containerRef.current;
-        if (!container) return;
+        const scrollHost = scrollHostRef.current;
+
+        if (!container || !scrollHost) return;
 
         const chart = createChart(container, {
             width: container.clientWidth,
@@ -465,6 +471,11 @@ export default function OptionChainLiveChart(props: Props) {
 
         chartRef.current = chart;
         candleSeriesRef.current = candles;
+
+        scrollbarRef.current = attachChartScrollbar(
+            chart,
+            scrollHost
+        );
 
         const handleChartClick = (param: any) => {
             if (!param.point) return;
@@ -564,34 +575,6 @@ export default function OptionChainLiveChart(props: Props) {
             handleNativeDoubleClick
         );
 
-        const handleVisibleRangeChange = () => {
-            const range = chart.timeScale().getVisibleLogicalRange();
-
-            if (!range) return;
-
-            const visibleBars = Math.max(
-                1,
-                range.to - range.from
-            );
-
-            visibleBarsRef.current = visibleBars;
-
-            const max = Math.max(
-                0,
-                totalBarsRef.current - visibleBars
-            );
-
-            setScrollMax(Math.ceil(max));
-
-            setScrollPosition(
-                Math.max(0, Math.min(max, range.from))
-            );
-        };
-
-        chart.timeScale().subscribeVisibleLogicalRangeChange(
-            handleVisibleRangeChange
-        );
-
         const resizeObserver = new ResizeObserver((entries) => {
             const width = entries[0]?.contentRect.width;
 
@@ -607,14 +590,13 @@ export default function OptionChainLiveChart(props: Props) {
 
             chart.unsubscribeClick(handleChartClick);
 
-            chart.timeScale().unsubscribeVisibleLogicalRangeChange(
-                handleVisibleRangeChange
-            );
-
             container.removeEventListener(
                 "dblclick",
                 handleNativeDoubleClick
             );
+
+            scrollbarRef.current?.destroy();
+            scrollbarRef.current = null;
 
             chart.remove();
 
@@ -627,30 +609,14 @@ export default function OptionChainLiveChart(props: Props) {
             orbHighLineRef.current = null;
             orbLowLineRef.current = null;
 
-            hasInitialFitRef.current = false;
+            totalBarsRef.current = 0;
+            hasInitialWindowRef.current = false;
         };
     }, [
         formatDisplayTime,
         isGroupVisible,
         removeTargetLine,
     ]);
-
-    const handleHorizontalScroll = (
-        event: ChangeEvent<HTMLInputElement>
-    ) => {
-        const chart = chartRef.current;
-        if (!chart) return;
-
-        const nextPosition = Number(event.target.value);
-        const visibleBars = visibleBarsRef.current;
-
-        chart.timeScale().setVisibleLogicalRange({
-            from: nextPosition,
-            to: nextPosition + visibleBars,
-        });
-
-        setScrollPosition(nextPosition);
-    };
 
     // Actual Kite NIFTY Index chart data.
     useEffect(() => {
@@ -672,8 +638,8 @@ export default function OptionChainLiveChart(props: Props) {
 
                 url.searchParams.set("symbol", "NIFTY");
                 url.searchParams.set("timeframe", timeframe);
-                url.searchParams.set("count", "1000");
-                url.searchParams.set("session", "true");
+                url.searchParams.set("count", String(CHART_CANDLE_COUNT));
+                url.searchParams.set("session", "false");
 
                 const response = await fetch(url.toString(), {
                     signal: requestController.signal,
@@ -765,14 +731,21 @@ export default function OptionChainLiveChart(props: Props) {
                     : true;
 
                 displayToActualRef.current = displayToActual;
-                totalBarsRef.current = candleData.length;
 
                 candleSeriesRef.current?.setData(candleData);
 
+                totalBarsRef.current = candleData.length;
+
+                scrollbarRef.current?.setExtent(candleData.length);
+
                 if (chart) {
-                    if (!hasInitialFitRef.current) {
-                        chart.timeScale().fitContent();
-                        hasInitialFitRef.current = true;
+                    if (!hasInitialWindowRef.current) {
+                        scrollbarRef.current?.showWindow(
+                            candleData.length - 1,
+                            INITIAL_VISIBLE_BARS
+                        );
+
+                        hasInitialWindowRef.current = true;
                     } else if (oldRange) {
                         const addedBars = Math.max(
                             0,
@@ -908,8 +881,6 @@ export default function OptionChainLiveChart(props: Props) {
 
                 if (!active) return;
 
-                // Keep the previous valid status if the API returns
-                // an incomplete response during a temporary issue.
                 if (
                     data &&
                     typeof data === "object" &&
@@ -930,7 +901,7 @@ export default function OptionChainLiveChart(props: Props) {
                         error.name === "AbortError"
                     )
                 ) {
-                    // Do not clear the last valid ORB status.
+                    // Keep the last valid ORB status.
                 }
             } finally {
                 if (active) {
@@ -1139,6 +1110,14 @@ export default function OptionChainLiveChart(props: Props) {
                 ref={containerRef}
             />
 
+            {/* Same native scrollbar used by IndicatorCandleChart */}
+            <div
+                className="chart-horizontal-scroll"
+                ref={scrollHostRef}
+                tabIndex={0}
+                aria-label="Scroll candles and chart horizontally"
+            />
+
             {targetLines.length > 0 && (
                 <div className="option-line-groups">
                     <div className="option-line-groups-heading">
@@ -1149,8 +1128,7 @@ export default function OptionChainLiveChart(props: Props) {
                     <div className="option-line-group-controls">
                         <button
                             type="button"
-                            className={`option-line-group-btn group-one ${group1Visible ? "visible" : "hidden"
-                                }`}
+                            className={`option-line-group-btn group-one ${group1Visible ? "visible" : "hidden"}`}
                             onClick={toggleGroup1}
                         >
                             <i />
@@ -1169,8 +1147,7 @@ export default function OptionChainLiveChart(props: Props) {
 
                         <button
                             type="button"
-                            className={`option-line-group-btn group-two ${group2Visible ? "visible" : "hidden"
-                                }`}
+                            className={`option-line-group-btn group-two ${group2Visible ? "visible" : "hidden"}`}
                             onClick={toggleGroup2}
                         >
                             <i />
@@ -1236,23 +1213,6 @@ export default function OptionChainLiveChart(props: Props) {
                     </small>
                 </div>
             )}
-
-            <div className="option-chart-scrollbar">
-                <span>OLDER</span>
-
-                <input
-                    type="range"
-                    min={0}
-                    max={Math.max(scrollMax, 0)}
-                    step={1}
-                    value={Math.min(scrollPosition, scrollMax)}
-                    onChange={handleHorizontalScroll}
-                    disabled={scrollMax <= 0}
-                    aria-label="Scroll chart horizontally"
-                />
-
-                <span>NEWER</span>
-            </div>
 
             <div
                 className="option-live-chart-status"

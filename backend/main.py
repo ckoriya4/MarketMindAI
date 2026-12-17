@@ -319,7 +319,7 @@ async def lifespan(app: FastAPI):
             )
 
             print(
-                "[MarketMind] NIFTY option snapshot recorder stopped."
+                "[MarketMind] NIFTY option recorder stopped."
             )
 
         except Exception as exc:
@@ -424,8 +424,8 @@ app.include_router(trade_excel_router)
 # NIFTY option snapshot recorder status API.
 app.include_router(nifty_option_recorder_router)
 
-
 app.include_router(paper_trading_router)
+
 
 # ---------------------------------------------------------
 # DIRECT ALERTS
@@ -722,7 +722,7 @@ def chart_candles(
     count: int = Query(
         60,
         ge=20,
-        le=1000,
+        le=10000,
     ),
 
     session: bool = Query(False),
@@ -755,8 +755,8 @@ def option_chart_candles(
     strike: float = Query(..., gt=0),
     option_type: str = Query("CE"),
     timeframe: str = Query("15m"),
-    count: int = Query(1000, ge=20, le=1000),
-    session: bool = Query(True),
+    count: int = Query(10000, ge=20, le=10000),
+    session: bool = Query(False),
 ):
 
     return get_option_chart_data(

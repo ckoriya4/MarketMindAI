@@ -30,32 +30,22 @@ export interface ChartStats {
   rsi14: number | null;
   mfi14?: number | null;
   pvt?: number | null;
-
-  // Previous PVT values for trend confirmation.
   pvt_previous?: number | null;
   pvt_signal_line?: number | null;
   pvt_signal_line_previous?: number | null;
-
-  // Previous and current plotted MA8/WMA8 values.
   ma8_previous?: number | null;
   wma8_previous?: number | null;
   crossover_direction?: "BULLISH" | "BEARISH" | "NONE";
   crossover_confirmed?: boolean;
-
-  // Feed and candle quality used by the crossover entry gate.
   quote_status?: string;
   quote_time?: number | null;
   last_candle_closed?: boolean;
   chart_timeframe?: string;
-
-  // Separate 15-minute trend values.
   trend15_ema9?: number | null;
   trend15_ema21?: number | null;
-
   macd: string;
   ma8: number | null;
   wma8: number | null;
-
   [key: string]: number | string | boolean | null | undefined;
 }
 
@@ -160,8 +150,6 @@ const getNumber = (value: unknown): number | null => {
   return value;
 };
 
-// Read MA8/WMA8 from the exact data points plotted by the chart,
-// matching the timestamp of the latest candle.
 const getIndicatorValueAtTime = (
   points: unknown,
   candleTime: number
@@ -306,7 +294,6 @@ export default function IndicatorCandleChart({
     return () => clearInterval(id);
   }, []);
 
-  // Reset chart data when the selected contract changes.
   useEffect(() => {
     range.current = null;
     setStats(null);
@@ -416,14 +403,12 @@ export default function IndicatorCandleChart({
       return series;
     };
 
-    // MA8 and WMA8.
     for (const name of ["MA8", "WMA8"]) {
       if (enabled.includes(name)) {
         addLine(fields[name]);
       }
     }
 
-    // EMA and VWAP overlays.
     for (const name of [
       "EMA9",
       "EMA21",
@@ -436,7 +421,6 @@ export default function IndicatorCandleChart({
       }
     }
 
-    // Bollinger bands.
     if (enabled.includes("Bollinger")) {
       for (const key of [
         "bb_upper",
@@ -449,7 +433,6 @@ export default function IndicatorCandleChart({
 
     let pane = 1;
 
-    // RSI.
     if (enabled.includes("RSI")) {
       const rsi = addLine("rsi14", pane++);
 
@@ -474,7 +457,6 @@ export default function IndicatorCandleChart({
       });
     }
 
-    // MACD.
     let macdHistogram: ISeriesApi<"Histogram"> | undefined;
 
     if (enabled.includes("MACD")) {
@@ -491,12 +473,10 @@ export default function IndicatorCandleChart({
       );
     }
 
-    // ATR.
     if (enabled.includes("ATR")) {
       addLine("atr14", pane++);
     }
 
-    // MFI.
     if (enabled.includes("MFI")) {
       const mfi = addLine("mfi14", pane++);
 
@@ -521,12 +501,10 @@ export default function IndicatorCandleChart({
       });
     }
 
-    // PVT.
     if (enabled.includes("PVT")) {
       addLine("pvt", pane++);
     }
 
-    // Volume.
     const volume = enabled.includes("Volume")
       ? chart.addSeries(
         HistogramSeries,
@@ -577,12 +555,13 @@ export default function IndicatorCandleChart({
       );
 
       try {
-        // Build request for the selected instrument.
+        // Request up to 10,000 actual Kite candles.
+        // session=false includes the full available trading-session history.
         const params = new URLSearchParams({
           symbol: isOptionChart ? marketSymbol : effectiveInstrument,
           timeframe: selectedTimeframe,
-          count: "1000",
-          session: "true"
+          count: "10000",
+          session: "false"
         });
 
         let endpoint = "/api/chart/candles";
@@ -622,7 +601,6 @@ export default function IndicatorCandleChart({
           throw new Error("Actual Kite candles required");
         }
 
-        // Verify returned underlying.
         if (
           data.symbol &&
           String(data.symbol).toUpperCase() !==
@@ -635,7 +613,6 @@ export default function IndicatorCandleChart({
           );
         }
 
-        // Verify exact returned option contract.
         if (isOptionChart) {
           const returnedStrike =
             Number(data.option_contract?.strike ?? data.selected_strike);
@@ -669,7 +646,6 @@ export default function IndicatorCandleChart({
           closed: !!data.last_candle_closed
         });
 
-        // Live Kite LTP line.
         if (typeof data.indicators?.ltp === "number") {
           const options = {
             price: data.indicators.ltp,
@@ -692,14 +668,10 @@ export default function IndicatorCandleChart({
         }
 
         const withSession = (points: Point[]) => {
-          const typed = (points || []).map(p => ({
+          return (points || []).map(p => ({
             ...p,
             time: p.time as UTCTimestamp
           }));
-
-          // Plot only timestamps returned by Kite.
-          // Do not insert empty minute slots between higher-timeframe candles.
-          return typed;
         };
 
         const bars = data.candles.map(
@@ -715,18 +687,14 @@ export default function IndicatorCandleChart({
           })
         );
 
-        // Plot only actual Kite candles. This keeps 1m, 5m, 15m, etc.
-        // equally spaced by candle index instead of elapsed wall-clock minutes.
         candles.setData(bars);
 
-        // Indicator lines.
         for (const [lineKey, series] of Object.entries(lines)) {
           series.setData(
             withSession(data[lineKey] || [])
           );
         }
 
-        // MACD histogram.
         macdHistogram?.setData(
           withSession(
             (data.macd_histogram || []).map((p: Point) => ({
@@ -736,7 +704,6 @@ export default function IndicatorCandleChart({
           )
         );
 
-        // Volume histogram.
         volume?.setData(
           withSession(
             (data.volume || []).map((p: Point) => ({
@@ -746,7 +713,6 @@ export default function IndicatorCandleChart({
           )
         );
 
-        // Scrollbar extent is based on real candles, not session minutes.
         const total = bars.length;
 
         scroll.setExtent(total);
@@ -761,11 +727,7 @@ export default function IndicatorCandleChart({
           loaded = true;
         }
 
-        // --------------------------------------------------
-        // PVT PREVIOUS VALUES
-        // Extract the last two actual PVT and PVT EMA9 points.
-        // --------------------------------------------------
-
+        // PVT previous values.
         const pvtPoints = getLastTwoValues(data.pvt);
         const pvtSignalPoints = getLastTwoValues(
           data.pvt_signal_line
@@ -779,12 +741,7 @@ export default function IndicatorCandleChart({
           getNumber(data.indicators?.pvt_signal_line_previous) ??
           pvtSignalPoints.previous;
 
-        // --------------------------------------------------
-        // SEPARATE 15-MINUTE TREND
-        // Use the selected chart response if it is already 15m.
-        // Otherwise fetch the same contract at 15m.
-        // --------------------------------------------------
-
+        // Separate 15-minute trend.
         let trend15Ema9: number | null = null;
         let trend15Ema21: number | null = null;
 
@@ -850,8 +807,6 @@ export default function IndicatorCandleChart({
               }
             }
           } catch (trendError) {
-            // The main chart remains usable if the separate
-            // 15-minute request is unavailable.
             if (
               trendError instanceof Error &&
               trendError.name === "AbortError"
@@ -866,9 +821,6 @@ export default function IndicatorCandleChart({
 
         if (!active) return;
 
-        // Read the exact MA8/WMA8 points drawn on the chart and match
-        // them to the latest candle timestamp. No separate calculation
-        // or LTP value is used for the signal.
         const latestCandleTime = Number(
           bars[bars.length - 1]?.time
         );
@@ -883,8 +835,6 @@ export default function IndicatorCandleChart({
           latestCandleTime
         );
 
-        // Previous values are read from the same plotted indicator
-        // series, aligned to the immediately preceding candle.
         const previousCandleTime = Number(
           bars[bars.length - 2]?.time
         );
@@ -923,6 +873,7 @@ export default function IndicatorCandleChart({
           quoteStatus === "fresh" &&
           quoteTime !== null &&
           Date.now() / 1000 - quoteTime <= 90;
+
         const lastCandleClosed = data.last_candle_closed === true;
         const isFifteenMinuteChart =
           selectedTimeframe.toLowerCase() === "15m";
@@ -935,33 +886,22 @@ export default function IndicatorCandleChart({
 
         const value: ChartStats = {
           ...data.indicators,
-
-          // These are exactly the values plotted by the chart overlays.
           ma8: chartMa8,
           wma8: chartWma8,
           ma8_previous: previousChartMa8,
           wma8_previous: previousChartWma8,
           crossover_direction: crossoverDirection,
           crossover_confirmed: crossoverConfirmed,
-
-          // Verified Kite feed/candle state for signal eligibility.
           quote_status: String(quoteStatus || "unknown"),
           quote_time: quoteTime,
           last_candle_closed: lastCandleClosed,
           chart_timeframe: selectedTimeframe,
-
           instrument: data.instrument,
-
-          // Previous PVT values for trend confirmation.
           pvt_previous: pvtPrevious,
           pvt_signal_line_previous: pvtSignalLinePrevious,
-
-          // Current PVT EMA9 value.
           pvt_signal_line:
             getNumber(data.indicators?.pvt_signal_line) ??
             pvtSignalPoints.current,
-
-          // Separate actual 15-minute EMA trend.
           trend15_ema9: trend15Ema9,
           trend15_ema21: trend15Ema21
         };
@@ -990,8 +930,7 @@ export default function IndicatorCandleChart({
           onIndicatorsUpdate(null);
 
           onStatusUpdate(
-            `UNAVAILABLE / STALE · ${e instanceof Error ? e.message : "Chart failed"
-            }`
+            `UNAVAILABLE / STALE · ${e instanceof Error ? e.message : "Chart failed"}`
           );
         }
 
@@ -1045,7 +984,6 @@ export default function IndicatorCandleChart({
     <>
       <div className="candle-indicator-controls">
 
-        {/* Instrument selector remains unchanged. */}
         <select
           aria-label="Chart instrument"
           value={effectiveInstrument}
@@ -1065,7 +1003,6 @@ export default function IndicatorCandleChart({
           )}
         </select>
 
-        {/* Strike selector. */}
         <select
           aria-label="Option strike price"
           value={chartStrike ?? ""}
@@ -1093,7 +1030,6 @@ export default function IndicatorCandleChart({
           )}
         </select>
 
-        {/* Option type selector. */}
         <select
           aria-label="Option type"
           value={optionType}
@@ -1107,7 +1043,6 @@ export default function IndicatorCandleChart({
           <option value="PE">PE</option>
         </select>
 
-        {/* Indicator visibility. */}
         <details>
           <summary>Indicators</summary>
 
@@ -1148,7 +1083,6 @@ export default function IndicatorCandleChart({
         </details>
       </div>
 
-      {/* Kite feed status. */}
       <div
         className="oi-caption"
         role="status"
@@ -1178,7 +1112,6 @@ export default function IndicatorCandleChart({
         )}
       </div>
 
-      {/* Main chart. */}
       <div
         className="indicator-candle-host"
         ref={host}
@@ -1187,7 +1120,6 @@ export default function IndicatorCandleChart({
         }}
       />
 
-      {/* Horizontal chart scrollbar. */}
       <div
         className="chart-horizontal-scroll"
         ref={scrollHost}
@@ -1195,7 +1127,6 @@ export default function IndicatorCandleChart({
         aria-label="Scroll candles and all indicator panes"
       />
 
-      {/* Indicator values. */}
       <div className="candle-indicator-values">
         {[
           "ltp",
