@@ -54,6 +54,37 @@ export function useAuth() {
 }
 
 const TOKEN_KEY = "marketmind_access_token";
+const USER_KEY = "marketmind_cached_user";
+
+class ApiError extends Error {
+    status: number;
+
+    constructor(message: string, status: number) {
+        super(message);
+        this.name = "ApiError";
+        this.status = status;
+    }
+}
+
+function readCachedUser(accessToken: string): User | null {
+    try {
+        const raw = localStorage.getItem(USER_KEY);
+        if (!raw) return null;
+
+        const cached = JSON.parse(raw) as {
+            access_token?: string;
+            user?: User;
+        };
+
+        if (cached.access_token !== accessToken || !cached.user) {
+            return null;
+        }
+
+        return cached.user;
+    } catch {
+        return null;
+    }
+}
 
 type Page = "dashboard" | "profile" | "change-password";
 
@@ -94,7 +125,7 @@ async function api(
             errorMessage = data.message;
         }
 
-        throw new Error(errorMessage);
+        throw new ApiError(errorMessage, response.status);
     }
 
     return data;
@@ -229,7 +260,22 @@ export default function AuthGate({
         () => localStorage.getItem(TOKEN_KEY) || ""
     );
 
-    const [user, setUser] = useState<User | null>(null);
+    // Restore the last known user immediately while the server is checked.
+    // The cached user is accepted only when it belongs to this exact token.
+    const [user, setUser] = useState<User | null>(
+        () => {
+            const savedToken = localStorage.getItem(TOKEN_KEY) || "";
+            return savedToken ? readCachedUser(savedToken) : null;
+        }
+    );
+    const [sessionChecking, setSessionChecking] = useState(
+        () => Boolean(
+            localStorage.getItem(TOKEN_KEY) &&
+            !readCachedUser(localStorage.getItem(TOKEN_KEY) || "")
+        )
+    );
+    const [sessionError, setSessionError] = useState("");
+    const [sessionRetry, setSessionRetry] = useState(0);
     const [page, setPage] = useState<Page>("dashboard");
 
     const [busy, setBusy] = useState(false);
@@ -257,38 +303,78 @@ export default function AuthGate({
     const [showResetPassword, setShowResetPassword] = useState(false);
     const [showResetConfirmPassword, setShowResetConfirmPassword] = useState(false);
 
-    // Restore authenticated session
+    // Restore and validate the session.
+    // A temporary 503/network failure must never erase a valid stored token.
     useEffect(() => {
         if (!token) {
             setUser(null);
+            setSessionChecking(false);
+            setSessionError("");
             return;
         }
 
         let cancelled = false;
 
+        setSessionChecking(true);
+        setSessionError("");
+
         api("/api/auth/me", undefined, token)
             .then((data) => {
                 if (!cancelled) {
                     setUser(data.user);
+                    localStorage.setItem(
+                        USER_KEY,
+                        JSON.stringify({
+                            access_token: token,
+                            user: data.user,
+                        })
+                    );
+                    setSessionError("");
                 }
             })
-            .catch(() => {
-                if (!cancelled) {
+            .catch((exception: unknown) => {
+                if (cancelled) return;
+
+                // Only an explicit authentication rejection means that the
+                // token is invalid/expired. 503, 5xx and network errors retain it.
+                const status =
+                    exception instanceof ApiError ? exception.status : 0;
+
+                if (status === 401 || status === 403) {
                     localStorage.removeItem(TOKEN_KEY);
+                    localStorage.removeItem(USER_KEY);
                     setToken("");
                     setUser(null);
+                    setSessionError("");
+                } else {
+                    setSessionError(
+                        "Server is temporarily unavailable. Your login is being kept. Please retry."
+                    );
+                }
+            })
+            .finally(() => {
+                if (!cancelled) {
+                    setSessionChecking(false);
                 }
             });
 
         return () => {
             cancelled = true;
         };
-    }, [token]);
+    }, [token, sessionRetry]);
 
     const saveSession = (data: AuthResponse) => {
         localStorage.setItem(TOKEN_KEY, data.access_token);
+        localStorage.setItem(
+            USER_KEY,
+            JSON.stringify({
+                access_token: data.access_token,
+                user: data.user,
+            })
+        );
         setToken(data.access_token);
         setUser(data.user);
+        setSessionError("");
         setPage("dashboard");
         setMode("login");
         setError("");
@@ -342,6 +428,7 @@ export default function AuthGate({
         }
 
         localStorage.removeItem(TOKEN_KEY);
+        localStorage.removeItem(USER_KEY);
 
         setToken("");
         setUser(null);
@@ -611,11 +698,39 @@ export default function AuthGate({
         clearResetFields();
     };
 
-    // Loading session
+    // No cached profile is available yet. Keep the token and offer retry
+    // instead of sending the user to the login screen on temporary API errors.
     if (token && !user) {
         return (
             <div className="mm-auth-loading">
-                Checking your session…
+                {sessionChecking ? (
+                    "Checking your session…"
+                ) : (
+                    <>
+                        <p>
+                            {sessionError ||
+                                "Unable to verify your session right now."}
+                        </p>
+                        <button
+                            type="button"
+                            className="mm-auth-submit"
+                            onClick={() => {
+                                setSessionError("");
+                                setSessionChecking(true);
+                                setSessionRetry((value) => value + 1);
+                            }}
+                        >
+                            Retry
+                        </button>
+                        <button
+                            type="button"
+                            className="mm-auth-link"
+                            onClick={() => void logout()}
+                        >
+                            Logout
+                        </button>
+                    </>
+                )}
             </div>
         );
     }
