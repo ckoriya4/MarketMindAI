@@ -37,15 +37,29 @@ def parse_expiry(value):
     if not value:
         return None
 
-    try:
-        return date.fromisoformat(value).isoformat()
-    except ValueError:
-        pass
+    if isinstance(value, datetime):
+        return value.date().isoformat()
 
-    try:
-        return datetime.strptime(value, "%d-%b-%Y").date().isoformat()
-    except ValueError:
-        raise HTTPException(422, "Invalid expiry.") from None
+    if isinstance(value, date):
+        return value.isoformat()
+
+    value = str(value).strip()
+
+    formats = (
+        "%Y-%m-%d",
+        "%d-%b-%Y",
+        "%d-%B-%Y",
+        "%d-%m-%Y",
+        "%d/%m/%Y",
+    )
+
+    for fmt in formats:
+        try:
+            return datetime.strptime(value, fmt).date().isoformat()
+        except ValueError:
+            continue
+
+    raise HTTPException(422, "Invalid expiry.")
 
 
 def minute_map(records, day, now, require_oi=False):
@@ -56,7 +70,9 @@ def minute_map(records, day, now, require_oi=False):
             dt = record["date"]
 
             if isinstance(dt, str):
-                dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+                dt = datetime.fromisoformat(
+                    dt.replace("Z", "+00:00")
+                )
 
             if not isinstance(dt, datetime):
                 continue
@@ -73,7 +89,11 @@ def minute_map(records, day, now, require_oi=False):
             if ts + 60 > now:
                 continue
 
-            value = record.get("oi") if require_oi else record.get("close")
+            value = (
+                record.get("oi")
+                if require_oi
+                else record.get("close")
+            )
 
             if not isinstance(value, (int, float)):
                 continue
@@ -86,7 +106,12 @@ def minute_map(records, day, now, require_oi=False):
 
             result[ts] = value
 
-        except (KeyError, TypeError, ValueError, OverflowError):
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError,
+        ):
             continue
 
     return result
@@ -270,11 +295,27 @@ class SessionRecorder:
                 ).fetchall()
 
                 for key, config, scope, error in saved_targets:
-                    self.targets[key] = {
-                        "profile": json.loads(config),
-                        "scope": scope,
-                        "error": error,
-                    }
+                    try:
+                        profile = json.loads(config)
+
+                        profile["expiry"] = parse_expiry(
+                            profile.get("expiry")
+                        )
+
+                        profile["side"] = 3
+                        profile["itm"] = 0
+
+                        self.targets[key] = {
+                            "profile": profile,
+                            "scope": scope,
+                            "error": error,
+                        }
+
+                    except Exception:
+                        logger.exception(
+                            "Unable to load saved OI target: %s",
+                            key,
+                        )
 
             finally:
                 db.close()
@@ -284,6 +325,8 @@ class SessionRecorder:
                 thread_name_prefix="oi-backfill",
             )
 
+            # Register default target. It automatically uses
+            # the nearest available current Kite expiry.
             self.register("NIFTY", None, 3, 0)
 
             self.thread = threading.Thread(
@@ -320,10 +363,8 @@ class SessionRecorder:
 
     def register(self, symbol, expiry, side, itm):
 
-        # Keep the current direct-sum configuration consistent
-        # with dynamic_oi_signals().
         profile = {
-            "symbol": symbol,
+            "symbol": str(symbol).upper().strip(),
             "expiry": parse_expiry(expiry),
             "side": 3,
             "itm": 0,
@@ -349,7 +390,12 @@ class SessionRecorder:
                         INSERT OR IGNORE INTO oi_recorder_targets
                         VALUES (?, ?, ?, ?)
                         """,
-                        (key, json.dumps(profile), None, None),
+                        (
+                            key,
+                            json.dumps(profile),
+                            None,
+                            None,
+                        ),
                     )
 
                     db.commit()
@@ -402,34 +448,93 @@ class SessionRecorder:
     # Expiry resolution
     # ---------------------------------------------------------
 
-    def resolve(self, profile, day):
+    def available_expiries(self, symbol, day):
 
         with shared.lock:
 
             kite = shared.kite_client()
 
-            available = sorted(
-                {
-                    shared.expiry_date(instrument["expiry"])
-                    for instrument in shared.instruments(kite, day)
-                    if instrument.get("name") == profile["symbol"]
-                    and instrument.get("instrument_type") in ("CE", "PE")
-                    and shared.expiry_date(instrument["expiry"]) >= day
-                }
+            instruments = shared.instruments(
+                kite,
+                day,
             )
 
-        selected = (
-            date.fromisoformat(profile["expiry"])
-            if profile["expiry"]
-            else available[0] if available else None
+            available = set()
+
+            for instrument in instruments:
+
+                if instrument.get("name") != symbol:
+                    continue
+
+                if instrument.get("instrument_type") not in (
+                    "CE",
+                    "PE",
+                ):
+                    continue
+
+                raw_expiry = instrument.get("expiry")
+
+                if not raw_expiry:
+                    continue
+
+                try:
+                    expiry = shared.expiry_date(raw_expiry)
+                except Exception:
+                    continue
+
+                if expiry >= day:
+                    available.add(expiry)
+
+        return sorted(available)
+
+    def resolve(self, profile, day):
+
+        available = self.available_expiries(
+            profile["symbol"],
+            day,
         )
 
-        if selected is None or selected not in available:
-            raise ValueError(
-                "No valid current expiry for recording target."
+        requested = profile.get("expiry")
+
+        if requested:
+            selected = date.fromisoformat(
+                parse_expiry(requested)
             )
 
-        return scope_for(day, profile, selected), selected
+            if selected < day:
+                raise ValueError(
+                    f"Requested expiry {selected} has already expired."
+                )
+
+            if selected not in available:
+                available_text = ", ".join(
+                    item.isoformat()
+                    for item in available
+                )
+
+                raise ValueError(
+                    f"Requested expiry {selected} is not available "
+                    f"in the current Kite instrument list. "
+                    f"Available expiries: {available_text or 'none'}"
+                )
+
+        else:
+            selected = (
+                available[0]
+                if available
+                else None
+            )
+
+        if selected is None:
+            raise ValueError(
+                f"No current Kite expiry available for "
+                f"{profile['symbol']}."
+            )
+
+        return (
+            scope_for(day, profile, selected),
+            selected,
+        )
 
     # ---------------------------------------------------------
     # Backfill queue
@@ -438,7 +543,8 @@ class SessionRecorder:
     def queue_backfill(self, scope, profile):
 
         if os.getenv(
-            "OI_BACKFILL_ENABLED", "true"
+            "OI_BACKFILL_ENABLED",
+            "true",
         ).lower() not in ("1", "true", "yes"):
             return
 
@@ -456,7 +562,10 @@ class SessionRecorder:
             if previous.get("status") == "complete":
                 return
 
-            last_attempt = previous.get("attempted_at", 0)
+            last_attempt = previous.get(
+                "attempted_at",
+                0,
+            )
 
             if time.time() - last_attempt < 900:
                 return
@@ -521,6 +630,25 @@ class SessionRecorder:
                             break
 
                         try:
+                            requested_expiry = profile.get("expiry")
+
+                            # Old saved targets are retained in SQLite,
+                            # but are not repeatedly processed.
+                            if (
+                                requested_expiry
+                                and date.fromisoformat(
+                                    requested_expiry
+                                ) < day
+                            ):
+                                self.state(
+                                    key,
+                                    error=(
+                                        "Expired target skipped. "
+                                        "Historical records are retained."
+                                    ),
+                                )
+                                continue
+
                             scope, selected = self.resolve(
                                 profile,
                                 day,
@@ -558,11 +686,7 @@ class SessionRecorder:
                             if isinstance(exc, HTTPException):
                                 message = str(exc.detail)
                             else:
-                                message = (
-                                    "Recorder cannot resolve/collect this "
-                                    "target. Check Kite token and quote "
-                                    "permissions."
-                                )
+                                message = str(exc)
 
                             logger.exception(
                                 "OI collection failed for target %s",
@@ -679,8 +803,13 @@ class SessionRecorder:
                     instrument
                     for instrument in shared.instruments(kite, day)
                     if instrument.get("name") == symbol
-                    and instrument.get("instrument_type") in ("PE", "CE")
-                    and shared.expiry_date(instrument["expiry"]) == expiry
+                    and instrument.get("instrument_type") in (
+                        "PE",
+                        "CE",
+                    )
+                    and shared.expiry_date(
+                        instrument["expiry"]
+                    ) == expiry
                 ]
 
             if not options:
@@ -690,15 +819,21 @@ class SessionRecorder:
 
             underlying = shared.INDEX[symbol][0]
 
-            underlying_quote = kite.quote([underlying]).get(
+            underlying_quote = kite.quote(
+                [underlying]
+            ).get(
                 underlying,
                 {},
             )
 
-            token = underlying_quote.get("instrument_token")
+            token = underlying_quote.get(
+                "instrument_token"
+            )
 
             if token is None:
-                raise ValueError("Index instrument token missing.")
+                raise ValueError(
+                    "Index instrument token missing."
+                )
 
             spot_records = self.historical_call(
                 kite,
@@ -716,7 +851,11 @@ class SessionRecorder:
             spots = {
                 timestamp: value
                 for timestamp, value in spots.items()
-                if bounds["open"] <= timestamp < bounds["close"]
+                if (
+                    bounds["open"]
+                    <= timestamp
+                    < bounds["close"]
+                )
             }
 
             by_contract = {
@@ -730,14 +869,16 @@ class SessionRecorder:
             windows = {}
             required = set()
 
+            listed_strikes = [
+                instrument["strike"]
+                for instrument in options
+            ]
+
             for timestamp, spot in spots.items():
 
                 selection = strike_selection(
                     spot,
-                    [
-                        instrument["strike"]
-                        for instrument in options
-                    ],
+                    listed_strikes,
                     profile["side"],
                     profile["itm"],
                 )
@@ -785,7 +926,9 @@ class SessionRecorder:
             ):
 
                 if self.stop_event.is_set():
-                    raise RuntimeError("Backfill stopped.")
+                    raise RuntimeError(
+                        "Backfill stopped."
+                    )
 
                 instrument = by_contract[contract_key]
 
@@ -821,21 +964,18 @@ class SessionRecorder:
                 windows.items()
             ):
 
-                # Every selected option contract must have OI
+                # All selected contracts must have OI
                 # for the exact same minute.
-                # Missing values are never forward-filled.
                 if not all(
                     timestamp in histories[key]
                     for key in keys
                 ):
                     continue
 
-                put_values = {
+                values = {
                     key: histories[key][timestamp]
                     for key in keys
                 }
-
-                call_values = dict(put_values)
 
                 samples.append(
                     {
@@ -846,14 +986,14 @@ class SessionRecorder:
                             plain_total(
                                 selection,
                                 "PE",
-                                put_values,
+                                values,
                             )
                         ),
                         "call_oi": int(
                             plain_total(
                                 selection,
                                 "CE",
-                                call_values,
+                                values,
                             )
                         ),
                         "source": "historical-minute",
@@ -891,9 +1031,9 @@ class SessionRecorder:
                     "contracts_done": total_contracts,
                     "contracts_total": total_contracts,
                     "note": (
-                        "Historical observations are timestamped at "
-                        "minute close. Missing contract-minute OI "
-                        "stays blank."
+                        "Historical observations are timestamped "
+                        "at minute close. Missing contract-minute "
+                        "OI stays blank."
                     ),
                 },
             )
@@ -960,7 +1100,9 @@ class SessionRecorder:
                 "running": bool(
                     self.thread and self.thread.is_alive()
                 ),
-                "time": datetime.now(shared.IST).isoformat(),
+                "time": datetime.now(
+                    shared.IST
+                ).isoformat(),
                 "targets": targets,
             }
 
@@ -980,14 +1122,40 @@ class SessionRecorder:
         with self.mutex:
             target = dict(self.targets[key])
 
-        scope = target["scope"]
+        now = datetime.now(shared.IST)
+        day = now.date()
 
-        if not scope:
+        # Resolve the requested expiry here as well.
+        # This prevents the API from depending only on the
+        # background loop to initialize the target scope.
+        try:
+            scope, selected = self.resolve(
+                target["profile"],
+                day,
+            )
+
+            self.state(
+                key,
+                scope=scope,
+                error=None,
+            )
+
+        except Exception as exc:
+
+            message = str(exc)
+
+            self.state(
+                key,
+                error=message,
+            )
+
             raise HTTPException(
                 503,
-                "Recorder is starting. Waiting for the current "
-                "expiry/session. Keep backend running.",
-            )
+                (
+                    "Unable to resolve the requested current Kite "
+                    f"expiry. {message}"
+                ),
+            ) from None
 
         with shared.lock:
 
@@ -1032,9 +1200,12 @@ class SessionRecorder:
         if not rows:
             raise HTTPException(
                 503,
-                target["error"]
-                or "No recorded OI yet. Background collection/backfill "
-                   "is in progress.",
+                (
+                    target["error"]
+                    or
+                    "No recorded OI yet. Background collection/backfill "
+                    "is in progress. Please retry shortly."
+                ),
             )
 
         points = [
