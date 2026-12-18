@@ -1,13 +1,12 @@
-
 """MarketMind AI - Google Sheets-backed authentication storage.
 
 Required environment:
   GOOGLE_SHEET_ID
   GOOGLE_SERVICE_ACCOUNT_JSON
 
-All timestamps are stored/displayed in Indian Standard Time (IST, UTC+05:30).
-Timezone-aware UTC comparisons are used internally for OTP expiry and cooldowns.
-Existing UTC timestamps are supported when reading old records.
+Timestamps are stored/displayed in IST. Legacy UTC timestamps remain supported.
+Google Sheets reads are reduced using worksheet/header caching and a short
+record cache. HTTP 429 and transient server errors use bounded backoff.
 """
 
 import json
@@ -15,7 +14,7 @@ import logging
 import os
 import re
 import threading
-
+import time
 from datetime import datetime, timezone, timedelta
 
 import gspread
@@ -24,9 +23,7 @@ from google.oauth2.service_account import Credentials
 
 log = logging.getLogger("marketmind.google_sheets_store")
 LOCK = threading.RLock()
-
 IST = timezone(timedelta(hours=5, minutes=30), name="IST")
-
 
 SHEETS = {
     "Registered Users": [
@@ -40,19 +37,61 @@ SHEETS = {
         "OTP Expires At", "OTP Attempts", "Created At",
         "OTP Last Sent At", "OTP Send Count",
     ],
-    "Login History": [
-        "Timestamp", "User ID", "Phone", "Status",
-    ],
+    "Login History": ["Timestamp", "User ID", "Phone", "Status"],
     "Password Reset": [
         "User ID", "OTP Hash", "OTP Salt", "Expires At",
         "Attempts", "Last Sent At", "Send Count",
     ],
 }
 
-
 _client = None
 _spreadsheet = None
 _worksheets = {}
+_headers_cache = {}
+_records_cache = {}
+_RECORD_CACHE_SECONDS = 2.0
+_LOGIN_HISTORY_CLEANED_DATE = None
+
+
+# =====================================================
+# GOOGLE API RETRY AND CACHE HELPERS
+# =====================================================
+
+def _api_call(func, *args, **kwargs):
+    """Retry quota and transient server errors with bounded backoff."""
+    delays = (1, 2, 4, 8, 12)
+    for attempt in range(len(delays) + 1):
+        try:
+            return func(*args, **kwargs)
+        except gspread.exceptions.APIError as exc:
+            response = getattr(exc, "response", None)
+            status = getattr(response, "status_code", None)
+            message = str(exc)
+            retryable = (
+                status == 429
+                or status in (500, 502, 503, 504)
+                or "[429]" in message
+            )
+            if not retryable or attempt >= len(delays):
+                raise
+            delay = delays[attempt]
+            log.warning(
+                "Google Sheets API temporary error (%s). "
+                "Retry %s/%s in %s seconds.",
+                status or message,
+                attempt + 1,
+                len(delays),
+                delay,
+            )
+            time.sleep(delay)
+
+
+def _invalidate(name=None):
+    """Invalidate cached worksheet records after a write."""
+    if name is None:
+        _records_cache.clear()
+    else:
+        _records_cache.pop(name, None)
 
 
 # =====================================================
@@ -60,12 +99,10 @@ _worksheets = {}
 # =====================================================
 
 def _now():
-    """Return current timezone-aware UTC time for calculations."""
     return datetime.now(timezone.utc)
 
 
 def _now_ist():
-    """Return current timezone-aware Indian Standard Time."""
     return datetime.now(IST)
 
 
@@ -75,38 +112,22 @@ def current_time():
 
 
 def _sheet_time(value=None):
-    """
-    Convert a datetime into an ISO timestamp in IST.
-
-    Example:
-        2026-12-08T14:42:00+05:30
-    """
+    """Convert a datetime into an ISO timestamp in IST."""
     if value is None:
         value = _now()
-
     if isinstance(value, str):
         value = _parse_time(value)
-
     if not isinstance(value, datetime):
         raise ValueError("Invalid datetime value.")
-
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
-
     return value.astimezone(IST).isoformat(timespec="seconds")
 
 
 def _parse_time(value):
-    """
-    Parse old UTC or new IST timestamps.
-
-    Explicit offsets are respected.
-    Legacy timezone-naive timestamps are interpreted as IST.
-    The returned datetime is always UTC-aware.
-    """
+    """Parse UTC/IST timestamps and return a UTC-aware datetime."""
     if value is None or value == "":
         return None
-
     if isinstance(value, datetime):
         dt = value
     else:
@@ -116,29 +137,33 @@ def _parse_time(value):
             )
         except (TypeError, ValueError):
             return None
-
+    # Legacy naive timestamps are interpreted as IST.
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=IST)
-
     return dt.astimezone(timezone.utc)
 
 
 # =====================================================
-# PHONE NORMALIZATION
+# NORMALIZATION / CONVERSION
 # =====================================================
 
 def _normalize_phone(phone):
-    """
-    Normalize phone numbers for matching.
-
-    Examples:
-        +91 90234-95522 -> 919023495522
-        919023495522    -> 919023495522
-        9023495522      -> 9023495522
-
-    This does not automatically add a country code.
-    """
     return re.sub(r"\D", "", str(phone or ""))
+
+
+def _bool(value, default=False):
+    if isinstance(value, bool):
+        return value
+    if value in ("", None):
+        return default
+    return str(value).strip().lower() in ("true", "1", "yes", "y")
+
+
+def _int(value, default=0):
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
 
 
 # =====================================================
@@ -146,123 +171,163 @@ def _normalize_phone(phone):
 # =====================================================
 
 def _sheet_client():
-    global _client, _spreadsheet, _worksheets
+    """Create and cache the authenticated spreadsheet connection."""
+    global _client, _spreadsheet
 
-    if _spreadsheet is not None:
+    with LOCK:
+        if _spreadsheet is not None:
+            return _spreadsheet
+
+        raw = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+        sheet_id = os.getenv("GOOGLE_SHEET_ID", "").strip()
+
+        if not raw or not sheet_id:
+            raise RuntimeError(
+                "Google Sheets is not configured. Set GOOGLE_SHEET_ID "
+                "and GOOGLE_SERVICE_ACCOUNT_JSON."
+            )
+
+        try:
+            info = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                "GOOGLE_SERVICE_ACCOUNT_JSON must contain valid JSON."
+            ) from exc
+
+        credentials = Credentials.from_service_account_info(
+            info,
+            scopes=["https://www.googleapis.com/auth/spreadsheets"],
+        )
+        _client = gspread.authorize(credentials)
+        _spreadsheet = _api_call(_client.open_by_key, sheet_id)
         return _spreadsheet
 
-    raw = os.getenv(
-        "GOOGLE_SERVICE_ACCOUNT_JSON",
-        "",
-    ).strip()
 
-    sheet_id = os.getenv(
-        "GOOGLE_SHEET_ID",
-        "",
-    ).strip()
+def _load_worksheet_index():
+    """
+    Fetch worksheet metadata once. This avoids a separate worksheet lookup
+    request for every worksheet name.
+    """
+    if _worksheets:
+        return
 
-    if not raw or not sheet_id:
-        raise RuntimeError(
-            "Google Sheets is not configured. "
-            "Set GOOGLE_SHEET_ID and GOOGLE_SERVICE_ACCOUNT_JSON."
-        )
-
-    try:
-        info = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            "GOOGLE_SERVICE_ACCOUNT_JSON must contain valid JSON."
-        ) from exc
-
-    scopes = [
-        "https://www.googleapis.com/auth/spreadsheets",
-    ]
-
-    credentials = Credentials.from_service_account_info(
-        info,
-        scopes=scopes,
-    )
-
-    _client = gspread.authorize(credentials)
-    _spreadsheet = _client.open_by_key(sheet_id)
-
-    return _spreadsheet
+    book = _sheet_client()
+    for worksheet in _api_call(book.worksheets):
+        _worksheets[worksheet.title] = worksheet
 
 
 def _ws(name):
+    """Return a cached worksheet and verify its header only once per process."""
     with LOCK:
-        if name in _worksheets:
-            return _worksheets[name]
+        if name not in SHEETS:
+            raise KeyError(f"Unknown worksheet: {name}")
 
-        book = _sheet_client()
-        expected = SHEETS[name]
+        _load_worksheet_index()
 
-        try:
-            ws = book.worksheet(name)
-
-        except gspread.WorksheetNotFound:
-            ws = book.add_worksheet(
+        if name not in _worksheets:
+            expected = SHEETS[name]
+            worksheet = _api_call(
+                _sheet_client().add_worksheet,
                 title=name,
                 rows=1000,
                 cols=max(20, len(expected)),
             )
-
-            ws.update(
+            _worksheets[name] = worksheet
+            _api_call(
+                worksheet.update,
                 values=[expected],
                 range_name="A1",
             )
+            _headers_cache[name] = list(expected)
+            _invalidate(name)
+            return worksheet
 
-        current = ws.row_values(1)
+        worksheet = _worksheets[name]
 
-        if not current:
-            ws.update(
-                values=[expected],
-                range_name="A1",
-            )
+        if name not in _headers_cache:
+            current = _api_call(worksheet.row_values, 1)
 
-        else:
-            missing = [
-                header
-                for header in expected
-                if header not in current
-            ]
-
-            if missing:
-                ws.update(
-                    values=[current + missing],
+            if not current:
+                _api_call(
+                    worksheet.update,
+                    values=[SHEETS[name]],
                     range_name="A1",
                 )
+                current = list(SHEETS[name])
+            else:
+                missing = [
+                    header
+                    for header in SHEETS[name]
+                    if header not in current
+                ]
+                if missing:
+                    current = current + missing
+                    _api_call(
+                        worksheet.update,
+                        values=[current],
+                        range_name="A1",
+                    )
 
-        _worksheets[name] = ws
+            _headers_cache[name] = current
 
-        return ws
+        return worksheet
 
 
 def initialize():
-    """Verify that all authentication worksheets are available."""
-    for name in SHEETS:
-        _ws(name)
+    """
+    Explicitly initialize all configured tabs.
 
-    log.info(
-        "Google Sheets authentication tabs are ready."
-    )
+    Intentionally NOT called at module import time. Calling it from imports
+    during Uvicorn startup was causing unnecessary Google Sheets reads.
+    """
+    with LOCK:
+        _load_worksheet_index()
+        for name in SHEETS:
+            _ws(name)
+
+    log.info("Google Sheets authentication tabs are ready.")
 
 
 # =====================================================
 # SHEET DATA HELPERS
 # =====================================================
 
-def _records(name):
-    ws = _ws(name)
-
-    return ws.get_all_records(
-        default_blank="",
-        value_render_option="UNFORMATTED_VALUE",
-    )
-
-
 def _headers(name):
-    return _ws(name).row_values(1)
+    _ws(name)
+    return list(_headers_cache[name])
+
+
+def _records(name, force=False):
+    """
+    Read worksheet records with a small in-process cache.
+
+    The cache is invalidated immediately after this module performs a write.
+    A short TTL also limits stale data if another worker/process writes to
+    the same spreadsheet.
+    """
+    with LOCK:
+        worksheet = _ws(name)
+        cached = _records_cache.get(name)
+        now = time.monotonic()
+
+        if (
+            not force
+            and cached is not None
+            and now - cached["time"] < _RECORD_CACHE_SECONDS
+        ):
+            return [dict(row) for row in cached["rows"]]
+
+        rows = _api_call(
+            worksheet.get_all_records,
+            default_blank="",
+            value_render_option="UNFORMATTED_VALUE",
+        )
+        clean_rows = [dict(row) for row in rows]
+        _records_cache[name] = {
+            "time": time.monotonic(),
+            "rows": clean_rows,
+        }
+        return [dict(row) for row in clean_rows]
 
 
 def _same_value(column, current, target):
@@ -270,10 +335,7 @@ def _same_value(column, current, target):
         return False
 
     if column == "Phone":
-        return (
-            _normalize_phone(current)
-            == _normalize_phone(target)
-        )
+        return _normalize_phone(current) == _normalize_phone(target)
 
     if column == "User ID":
         try:
@@ -285,108 +347,55 @@ def _same_value(column, current, target):
 
 
 def _matching_rows(name, column, value):
-    """
-    Return all matching rows with their actual worksheet row numbers.
-    """
-    matches = []
-
-    for row_number, row in enumerate(
-        _records(name),
-        start=2,
-    ):
-        if _same_value(
-            column,
-            row.get(column, ""),
-            value,
-        ):
-            matches.append((row_number, row))
-
-    return matches
+    return [
+        (row_number, row)
+        for row_number, row in enumerate(_records(name), start=2)
+        if _same_value(column, row.get(column, ""), value)
+    ]
 
 
 def _find(name, column, value):
-    """
-    Return the latest matching record.
-
-    Choosing the latest pending registration avoids selecting
-    an older duplicate phone-number record.
-    """
-    matches = _matching_rows(
-        name,
-        column,
-        value,
-    )
-
-    if not matches:
-        return None, None
-
-    return matches[-1]
+    """Return the latest matching record and its worksheet row number."""
+    matches = _matching_rows(name, column, value)
+    return matches[-1] if matches else (None, None)
 
 
 def _append(name, data):
     headers = _headers(name)
+    values = [data.get(header, "") for header in headers]
 
-    values = [
-        data.get(header, "")
-        for header in headers
-    ]
-
-    # RAW preserves ISO timestamps exactly as written.
-    _ws(name).append_row(
+    _api_call(
+        _ws(name).append_row,
         values,
         value_input_option="RAW",
     )
-
+    _invalidate(name)
     return True
 
 
 def _update(name, row_number, data):
     headers = _headers(name)
+    worksheet = _ws(name)
+    old_values = _api_call(worksheet.row_values, row_number)
 
-    old = _ws(name).row_values(row_number)
-
-    values = old + [""] * (
-        len(headers) - len(old)
-    )
+    values = old_values + [""] * max(0, len(headers) - len(old_values))
 
     for key, value in data.items():
         if key in headers:
-            values[headers.index(key)] = (
-                "" if value is None else value
-            )
+            values[headers.index(key)] = "" if value is None else value
 
-    _ws(name).update(
+    _api_call(
+        worksheet.update,
         values=[values[:len(headers)]],
         range_name=f"A{row_number}",
         value_input_option="RAW",
     )
+    _invalidate(name)
 
 
 def _delete(name, row_number):
-    _ws(name).delete_rows(row_number)
-
-
-# =====================================================
-# VALUE CONVERSION
-# =====================================================
-
-def _bool(value, default=False):
-    if isinstance(value, bool):
-        return value
-
-    if value in ("", None):
-        return default
-
-    return str(value).strip().lower() in (
-        "true", "1", "yes", "y",
-    )
-
-
-def _int(value, default=0):
-    try:
-        return int(float(value))
-    except (TypeError, ValueError):
-        return default
+    _api_call(_ws(name).delete_rows, row_number)
+    _invalidate(name)
 
 
 # =====================================================
@@ -398,34 +407,19 @@ def _user(row):
         return None
 
     return {
-        "id": _int(
-            row.get("User ID"),
-            row.get("User ID"),
-        ),
+        "id": _int(row.get("User ID"), row.get("User ID")),
         "full_name": row.get("Full Name") or "",
         "email": row.get("Email") or None,
-        "phone": _normalize_phone(
-            row.get("Phone")
-        ),
+        "phone": _normalize_phone(row.get("Phone")),
         "password_hash": row.get("Password Hash") or "",
-        "email_verified": _bool(
-            row.get("Email Verified")
-        ),
-        "phone_verified": _bool(
-            row.get("Phone Verified")
-        ),
-        "telegram_verified": _bool(
-            row.get("Telegram Verified")
-        ),
-        "is_active": _bool(
-            row.get("Is Active"),
-            True,
-        ),
+        "email_verified": _bool(row.get("Email Verified")),
+        "phone_verified": _bool(row.get("Phone Verified")),
+        "telegram_verified": _bool(row.get("Telegram Verified")),
+        "is_active": _bool(row.get("Is Active"), True),
         "created_at": row.get("Created At"),
         "last_login": row.get("Last Login"),
         "telegram_chat_id": (
-            str(row.get("Telegram Chat ID") or "").strip()
-            or None
+            str(row.get("Telegram Chat ID") or "").strip() or None
         ),
     }
 
@@ -436,35 +430,20 @@ def _pending(row):
 
     return {
         "full_name": row.get("Full Name"),
-        "phone": _normalize_phone(
-            row.get("Phone")
-        ),
+        "phone": _normalize_phone(row.get("Phone")),
         "password_hash": row.get("Password Hash"),
         "token_hash": row.get("Token Hash"),
-        "token_expires_at": _parse_time(
-            row.get("Token Expires At")
-        ),
+        "token_expires_at": _parse_time(row.get("Token Expires At")),
         "telegram_chat_id": (
-            str(row.get("Telegram Chat ID") or "").strip()
-            or None
+            str(row.get("Telegram Chat ID") or "").strip() or None
         ),
         "otp_hash": row.get("OTP Hash") or None,
         "otp_salt": row.get("OTP Salt") or None,
-        "otp_expires_at": _parse_time(
-            row.get("OTP Expires At")
-        ),
-        "otp_attempts": _int(
-            row.get("OTP Attempts")
-        ),
-        "created_at": _parse_time(
-            row.get("Created At")
-        ),
-        "otp_last_sent_at": _parse_time(
-            row.get("OTP Last Sent At")
-        ),
-        "otp_send_count": _int(
-            row.get("OTP Send Count")
-        ),
+        "otp_expires_at": _parse_time(row.get("OTP Expires At")),
+        "otp_attempts": _int(row.get("OTP Attempts")),
+        "created_at": _parse_time(row.get("Created At")),
+        "otp_last_sent_at": _parse_time(row.get("OTP Last Sent At")),
+        "otp_send_count": _int(row.get("OTP Send Count")),
     }
 
 
@@ -473,24 +452,13 @@ def _reset(row):
         return None
 
     return {
-        "user_id": _int(
-            row.get("User ID"),
-            row.get("User ID"),
-        ),
+        "user_id": _int(row.get("User ID"), row.get("User ID")),
         "otp_hash": row.get("OTP Hash"),
         "otp_salt": row.get("OTP Salt"),
-        "expires_at": _parse_time(
-            row.get("Expires At")
-        ),
-        "attempts": _int(
-            row.get("Attempts")
-        ),
-        "last_sent_at": _parse_time(
-            row.get("Last Sent At")
-        ),
-        "send_count": _int(
-            row.get("Send Count")
-        ),
+        "expires_at": _parse_time(row.get("Expires At")),
+        "attempts": _int(row.get("Attempts")),
+        "last_sent_at": _parse_time(row.get("Last Sent At")),
+        "send_count": _int(row.get("Send Count")),
     }
 
 
@@ -503,9 +471,7 @@ def _next_user_id():
 
     for row in _records("Registered Users"):
         try:
-            ids.append(
-                int(float(row.get("User ID")))
-            )
+            ids.append(int(float(row.get("User ID"))))
         except (TypeError, ValueError):
             pass
 
@@ -529,42 +495,21 @@ def create_pending_registration(
         raise ValueError("INVALID_PHONE")
 
     with LOCK:
-
-        registered_matches = _matching_rows(
-            "Registered Users",
-            "Phone",
-            phone,
-        )
-
-        if registered_matches:
-            raise ValueError(
-                "PHONE_ALREADY_REGISTERED"
-            )
+        if _matching_rows("Registered Users", "Phone", phone):
+            raise ValueError("PHONE_ALREADY_REGISTERED")
 
         pending_matches = _matching_rows(
             "Pending Registrations",
             "Phone",
             phone,
         )
-
         now = _now()
 
-        # Remove expired pending registrations for this phone.
-        # Keep active pending registrations unchanged.
         for row_number, row in reversed(pending_matches):
-            expiry = _parse_time(
-                row.get("Token Expires At")
-            )
-
+            expiry = _parse_time(row.get("Token Expires At"))
             if expiry and expiry > now:
-                raise ValueError(
-                    "REGISTRATION_ALREADY_PENDING"
-                )
-
-            _delete(
-                "Pending Registrations",
-                row_number,
-            )
+                raise ValueError("REGISTRATION_ALREADY_PENDING")
+            _delete("Pending Registrations", row_number)
 
         _append(
             "Pending Registrations",
@@ -573,9 +518,7 @@ def create_pending_registration(
                 "Phone": phone,
                 "Password Hash": password_hash,
                 "Token Hash": token_hash,
-                "Token Expires At": _sheet_time(
-                    token_expires_at
-                ),
+                "Token Expires At": _sheet_time(token_expires_at),
                 "Telegram Chat ID": "",
                 "OTP Hash": "",
                 "OTP Salt": "",
@@ -589,15 +532,12 @@ def create_pending_registration(
 
 
 def get_pending_by_phone(phone):
-    phone = _normalize_phone(phone)
-
     with LOCK:
         _, row = _find(
             "Pending Registrations",
             "Phone",
-            phone,
+            _normalize_phone(phone),
         )
-
         return _pending(row)
 
 
@@ -608,20 +548,14 @@ def get_pending_by_token(token_hash):
             "Token Hash",
             token_hash,
         )
-
         return _pending(row)
 
 
-def get_pending_registration(
-    phone=None,
-    token_hash=None,
-):
+def get_pending_registration(phone=None, token_hash=None):
     if token_hash:
         return get_pending_by_token(token_hash)
-
     if phone:
         return get_pending_by_phone(phone)
-
     return None
 
 
@@ -637,7 +571,6 @@ def update_pending_telegram(
     otp_expires_at,
 ):
     with LOCK:
-
         row_number, row = _find(
             "Pending Registrations",
             "Token Hash",
@@ -648,35 +581,21 @@ def update_pending_telegram(
             return False
 
         now = _now()
-
-        token_expiry = _parse_time(
-            row.get("Token Expires At")
-        )
+        token_expiry = _parse_time(row.get("Token Expires At"))
 
         if not token_expiry or token_expiry <= now:
             return False
 
-        last_sent = _parse_time(
-            row.get("OTP Last Sent At")
-        )
+        last_sent = _parse_time(row.get("OTP Last Sent At"))
+        send_count = _int(row.get("OTP Send Count"))
 
-        send_count = _int(
-            row.get("OTP Send Count")
-        )
-
-        if (
-            last_sent
-            and now - last_sent < timedelta(seconds=60)
-        ):
+        if last_sent and now - last_sent < timedelta(seconds=60):
             return False
 
         if send_count >= 5:
             return False
 
-        old_chat = str(
-            row.get("Telegram Chat ID") or ""
-        ).strip()
-
+        old_chat = str(row.get("Telegram Chat ID") or "").strip()
         if old_chat and old_chat != str(chat_id):
             return False
 
@@ -687,26 +606,21 @@ def update_pending_telegram(
                 "Telegram Chat ID": str(chat_id),
                 "OTP Hash": otp_hash,
                 "OTP Salt": otp_salt,
-                "OTP Expires At": _sheet_time(
-                    otp_expires_at
-                ),
+                "OTP Expires At": _sheet_time(otp_expires_at),
                 "OTP Attempts": 0,
                 "OTP Last Sent At": _sheet_time(now),
                 "OTP Send Count": send_count + 1,
             },
         )
-
         return True
 
 
 def increment_registration_attempts(phone):
-    phone = _normalize_phone(phone)
-
     with LOCK:
         row_number, row = _find(
             "Pending Registrations",
             "Phone",
-            phone,
+            _normalize_phone(phone),
         )
 
         if not row_number:
@@ -715,13 +629,8 @@ def increment_registration_attempts(phone):
         _update(
             "Pending Registrations",
             row_number,
-            {
-                "OTP Attempts": (
-                    _int(row.get("OTP Attempts")) + 1
-                )
-            },
+            {"OTP Attempts": _int(row.get("OTP Attempts")) + 1},
         )
-
         return True
 
 
@@ -733,34 +642,17 @@ def complete_registration(phone):
     phone = _normalize_phone(phone)
 
     with LOCK:
-
-        row_number, row = _find(
-            "Pending Registrations",
-            "Phone",
-            phone,
-        )
+        row_number, row = _find("Pending Registrations", "Phone", phone)
 
         if not row_number:
             return None
 
-        if _find(
-            "Registered Users",
-            "Phone",
-            phone,
-        )[0]:
-            raise ValueError(
-                "PHONE_ALREADY_REGISTERED"
-            )
+        if _find("Registered Users", "Phone", phone)[0]:
+            raise ValueError("PHONE_ALREADY_REGISTERED")
 
         now = _now()
-
-        token_expiry = _parse_time(
-            row.get("Token Expires At")
-        )
-
-        otp_expiry = _parse_time(
-            row.get("OTP Expires At")
-        )
+        token_expiry = _parse_time(row.get("Token Expires At"))
+        otp_expiry = _parse_time(row.get("OTP Expires At"))
 
         if (
             not token_expiry
@@ -775,7 +667,6 @@ def complete_registration(phone):
             return None
 
         user_id = _next_user_id()
-
         user_row = {
             "User ID": user_id,
             "Full Name": row.get("Full Name"),
@@ -788,21 +679,11 @@ def complete_registration(phone):
             "Is Active": True,
             "Created At": _sheet_time(now),
             "Last Login": "",
-            "Telegram Chat ID": str(
-                row.get("Telegram Chat ID")
-            ),
+            "Telegram Chat ID": str(row.get("Telegram Chat ID")),
         }
 
-        _append(
-            "Registered Users",
-            user_row,
-        )
-
-        _delete(
-            "Pending Registrations",
-            row_number,
-        )
-
+        _append("Registered Users", user_row)
+        _delete("Pending Registrations", row_number)
         return _user(user_row)
 
 
@@ -811,49 +692,35 @@ def complete_registration(phone):
 # =====================================================
 
 def get_user_by_phone(phone):
-    phone = _normalize_phone(phone)
-
     with LOCK:
         _, row = _find(
             "Registered Users",
             "Phone",
-            phone,
+            _normalize_phone(phone),
         )
-
         return _user(row)
 
 
 def get_user_by_id(user_id):
     with LOCK:
-        _, row = _find(
-            "Registered Users",
-            "User ID",
-            user_id,
-        )
-
+        _, row = _find("Registered Users", "User ID", user_id)
         return _user(row)
 
 
 def get_telegram_user_by_phone(phone):
     user = get_user_by_phone(phone)
-
     if user and user.get("telegram_verified"):
         return user
-
     return None
 
 
 # =====================================================
-# PASSWORD
+# PASSWORD / USER STATUS
 # =====================================================
 
 def update_password(user_id, password_hash):
     with LOCK:
-        row_number, _ = _find(
-            "Registered Users",
-            "User ID",
-            user_id,
-        )
+        row_number, _ = _find("Registered Users", "User ID", user_id)
 
         if not row_number:
             return False
@@ -861,11 +728,23 @@ def update_password(user_id, password_hash):
         _update(
             "Registered Users",
             row_number,
-            {
-                "Password Hash": password_hash,
-            },
+            {"Password Hash": password_hash},
         )
+        return True
 
+
+def set_user_active(user_id, is_active):
+    with LOCK:
+        row_number, _ = _find("Registered Users", "User ID", user_id)
+
+        if not row_number:
+            return False
+
+        _update(
+            "Registered Users",
+            row_number,
+            {"Is Active": bool(is_active)},
+        )
         return True
 
 
@@ -873,9 +752,71 @@ def update_password(user_id, password_hash):
 # LOGIN HISTORY
 # =====================================================
 
+def _cleanup_old_login_history():
+    """
+    Keep only today's IST login history.
+
+    Old rows are deleted in one Sheets batchUpdate request, and no other
+    worksheet is modified by this cleanup.
+    """
+    global _LOGIN_HISTORY_CLEANED_DATE
+
+    today = _now_ist().date()
+
+    if _LOGIN_HISTORY_CLEANED_DATE == today:
+        return
+
+    with LOCK:
+        if _LOGIN_HISTORY_CLEANED_DATE == today:
+            return
+
+        rows = _records("Login History", force=True)
+        delete_row_numbers = []
+
+        for row_number, row in enumerate(rows, start=2):
+            parsed = _parse_time(row.get("Timestamp"))
+            if not parsed or parsed.astimezone(IST).date() != today:
+                delete_row_numbers.append(row_number)
+
+        if delete_row_numbers:
+            # Merge adjacent rows into ranges, then delete from bottom up.
+            ranges = []
+            start = previous = delete_row_numbers[0]
+
+            for row_number in delete_row_numbers[1:]:
+                if row_number == previous + 1:
+                    previous = row_number
+                else:
+                    ranges.append((start, previous))
+                    start = previous = row_number
+
+            ranges.append((start, previous))
+
+            requests = []
+            for first_row, last_row in reversed(ranges):
+                requests.append({
+                    "deleteDimension": {
+                        "range": {
+                            "sheetId": _ws("Login History").id,
+                            "dimension": "ROWS",
+                            "startIndex": first_row - 1,
+                            "endIndex": last_row,
+                        }
+                    }
+                })
+
+            _api_call(
+                _sheet_client().batch_update,
+                {"requests": requests},
+            )
+            _invalidate("Login History")
+
+        _LOGIN_HISTORY_CLEANED_DATE = today
+
+
 def record_login(user_id, phone, status):
     with LOCK:
-
+        _cleanup_old_login_history()
         now = _now()
 
         _append(
@@ -889,43 +830,17 @@ def record_login(user_id, phone, status):
         )
 
         if user_id is not None and status == "SUCCESS":
-
             row_number, _ = _find(
                 "Registered Users",
                 "User ID",
                 user_id,
             )
-
             if row_number:
                 _update(
                     "Registered Users",
                     row_number,
-                    {
-                        "Last Login": _sheet_time(now),
-                    },
+                    {"Last Login": _sheet_time(now)},
                 )
-
-        return True
-
-
-def set_user_active(user_id, is_active):
-    with LOCK:
-        row_number, _ = _find(
-            "Registered Users",
-            "User ID",
-            user_id,
-        )
-
-        if not row_number:
-            return False
-
-        _update(
-            "Registered Users",
-            row_number,
-            {
-                "Is Active": bool(is_active),
-            },
-        )
 
         return True
 
@@ -936,56 +851,24 @@ def set_user_active(user_id, is_active):
 
 def get_password_reset(user_id):
     with LOCK:
-        _, row = _find(
-            "Password Reset",
-            "User ID",
-            user_id,
-        )
-
+        _, row = _find("Password Reset", "User ID", user_id)
         return _reset(row)
 
 
-def save_password_reset(
-    user_id,
-    otp_hash,
-    otp_salt,
-    expires_at,
-):
+def save_password_reset(user_id, otp_hash, otp_salt, expires_at):
     with LOCK:
-
-        row_number, row = _find(
-            "Password Reset",
-            "User ID",
-            user_id,
-        )
-
+        row_number, row = _find("Password Reset", "User ID", user_id)
         now = _now()
 
         if row_number:
+            last_sent = _parse_time(row.get("Last Sent At"))
+            expiry = _parse_time(row.get("Expires At"))
+            count = _int(row.get("Send Count"))
 
-            last_sent = _parse_time(
-                row.get("Last Sent At")
-            )
-
-            expiry = _parse_time(
-                row.get("Expires At")
-            )
-
-            count = _int(
-                row.get("Send Count")
-            )
-
-            if (
-                last_sent
-                and now - last_sent < timedelta(seconds=60)
-            ):
+            if last_sent and now - last_sent < timedelta(seconds=60):
                 raise ValueError("RESET_COOLDOWN")
 
-            if (
-                expiry
-                and expiry > now
-                and count >= 5
-            ):
+            if expiry and expiry > now and count >= 5:
                 raise ValueError("RESET_SEND_LIMIT")
 
             _update(
@@ -1000,9 +883,7 @@ def save_password_reset(
                     "Send Count": count + 1,
                 },
             )
-
         else:
-
             _append(
                 "Password Reset",
                 {
@@ -1021,12 +902,7 @@ def save_password_reset(
 
 def increment_reset_attempts(user_id):
     with LOCK:
-
-        row_number, row = _find(
-            "Password Reset",
-            "User ID",
-            user_id,
-        )
+        row_number, row = _find("Password Reset", "User ID", user_id)
 
         if not row_number:
             return False
@@ -1034,33 +910,19 @@ def increment_reset_attempts(user_id):
         _update(
             "Password Reset",
             row_number,
-            {
-                "Attempts": (
-                    _int(row.get("Attempts")) + 1
-                )
-            },
+            {"Attempts": _int(row.get("Attempts")) + 1},
         )
-
         return True
 
 
 def delete_password_reset(user_id):
     with LOCK:
-
-        row_number, _ = _find(
-            "Password Reset",
-            "User ID",
-            user_id,
-        )
+        row_number, _ = _find("Password Reset", "User ID", user_id)
 
         if not row_number:
             return False
 
-        _delete(
-            "Password Reset",
-            row_number,
-        )
-
+        _delete("Password Reset", row_number)
         return True
 
 
@@ -1070,48 +932,30 @@ def delete_password_reset(user_id):
 
 def get_all_telegram_users():
     """Return active, verified Telegram notification destinations."""
-
     users = []
 
     for row in _records("Registered Users"):
-
         if (
             _bool(row.get("Is Active"), True)
             and _bool(row.get("Telegram Verified"))
         ):
-
-            chat_id = str(
-                row.get("Telegram Chat ID") or ""
-            ).strip()
+            chat_id = str(row.get("Telegram Chat ID") or "").strip()
 
             if chat_id:
-
-                users.append(
-                    {
-                        "id": _int(
-                            row.get("User ID"),
-                            row.get("User ID"),
-                        ),
-                        "full_name": (
-                            row.get("Full Name") or ""
-                        ),
-                        "email": (
-                            row.get("Email") or None
-                        ),
-                        "phone": _normalize_phone(
-                            row.get("Phone")
-                        ),
-                        "telegram_verified": True,
-                        "is_active": True,
-                        "telegram_chat_id": chat_id,
-                    }
-                )
+                users.append({
+                    "id": _int(row.get("User ID"), row.get("User ID")),
+                    "full_name": row.get("Full Name") or "",
+                    "email": row.get("Email") or None,
+                    "phone": _normalize_phone(row.get("Phone")),
+                    "telegram_verified": True,
+                    "is_active": True,
+                    "telegram_chat_id": chat_id,
+                })
 
     return users
 
 
-# =====================================================
-# INITIALIZATION
-# =====================================================
-
-initialize()
+# IMPORTANT:
+# Do not call initialize() here. Importing this module must not trigger a
+# burst of Google Sheets API reads during Uvicorn startup.
+# Tabs are loaded lazily on first actual storage operation.
