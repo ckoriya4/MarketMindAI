@@ -36,6 +36,24 @@ type Contract = {
     PE?: ContractSide | null;
 };
 
+type QuotePreview = {
+    success: boolean;
+    action: "BUY" | "SELL" | "EXIT";
+    trading_symbol: string;
+    price: number;
+    price_source: string;
+    lot_size: number;
+    lots: number;
+    quantity: number;
+    total_value: number;
+    available_quantity: number;
+    quote_timestamp?: string;
+    position_side?: Side;
+    entry_price?: number;
+    entry_value?: number;
+    estimated_pnl?: number;
+};
+
 type Position = {
     "Trade ID": string;
     "Date": string;
@@ -45,6 +63,7 @@ type Position = {
     "Exchange": string;
     "Strike": number;
     "Option Type": string;
+    "Lot Size"?: number | string;
     "Lots": number;
     "Quantity": number;
     "Buy Price"?: number | string;
@@ -54,7 +73,9 @@ type Position = {
     "Position Side"?: Side;
     entry_price?: number;
     ltp?: number | null;
+    current_value?: number | null;
     unrealized_pnl?: number | null;
+    price_source?: string;
 };
 
 type StatusData = {
@@ -83,16 +104,18 @@ const MARKETS: Market[] = [
 ];
 
 const money = (value: number | null | undefined) =>
-    value == null
+    value == null || !Number.isFinite(Number(value))
         ? "—"
         : new Intl.NumberFormat("en-IN", {
             style: "currency",
             currency: "INR",
             maximumFractionDigits: 2,
-        }).format(value);
+        }).format(Number(value));
 
 const number = (value: number | null | undefined) =>
-    value == null ? "—" : value.toLocaleString("en-IN");
+    value == null || !Number.isFinite(Number(value))
+        ? "—"
+        : Number(value).toLocaleString("en-IN");
 
 const entryPrice = (trade: Position) => {
     if (trade.entry_price != null) return Number(trade.entry_price);
@@ -125,6 +148,11 @@ export default function PaperTradingPanel({
     const [stopLoss, setStopLoss] = useState("");
     const [target, setTarget] = useState("");
     const [status, setStatus] = useState<StatusData | null>(null);
+
+    const [quotePreview, setQuotePreview] = useState<QuotePreview | null>(null);
+    const [quoteLoading, setQuoteLoading] = useState(false);
+    const [quoteError, setQuoteError] = useState("");
+
     const [loadingContracts, setLoadingContracts] = useState(false);
     const [loadingStatus, setLoadingStatus] = useState(false);
     const [submitting, setSubmitting] = useState(false);
@@ -144,13 +172,16 @@ export default function PaperTradingPanel({
         return item?.[optionType] || null;
     }, [contracts, strike, optionType]);
 
-    // Maximum Lots = selected Kite contract's Lot Size.
+    // Maximum Lots = selected Kite contract Lot Size.
     // Example: Lot Size 65 => maximum 65 Lots.
     const maxLots = selectedContract
         ? Math.max(1, Number(selectedContract.lot_size) || 1)
         : 1;
 
-    // If selected contract changes, keep Lots within its new limit.
+    const totalQuantity = selectedContract
+        ? Number(selectedContract.lot_size) * lots
+        : 0;
+
     useEffect(() => {
         setLots((current) => Math.min(Math.max(1, current), maxLots));
     }, [maxLots]);
@@ -158,6 +189,7 @@ export default function PaperTradingPanel({
     const loadContracts = useCallback(async (requestedExpiry = "") => {
         setLoadingContracts(true);
         setError("");
+        setQuotePreview(null);
 
         try {
             const params = new URLSearchParams({ index: selectedMarket });
@@ -216,6 +248,7 @@ export default function PaperTradingPanel({
         } catch (err) {
             setContracts([]);
             setExpiries([]);
+            setQuotePreview(null);
             setError(
                 err instanceof Error ? err.message : "Contract loading failed."
             );
@@ -251,6 +284,56 @@ export default function PaperTradingPanel({
         }
     }, [headers]);
 
+    const fetchLivePreview = useCallback(async () => {
+        if (!selectedContract || !strike || loadingContracts) {
+            setQuotePreview(null);
+            return;
+        }
+
+        setQuoteLoading(true);
+        setQuoteError("");
+
+        try {
+            const params = new URLSearchParams({
+                action: positionSide,
+                exchange: ["SENSEX", "BANKEX"].includes(selectedMarket)
+                    ? "BFO"
+                    : "NFO",
+                trading_symbol: selectedContract.trading_symbol,
+                index: selectedMarket,
+                lots: String(lots),
+            });
+
+            const response = await fetch(
+                `${apiUrl("/api/paper-trading/quote")}?${params.toString()}`,
+                { headers }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.detail || "Live Kite price unavailable.");
+            }
+
+            setQuotePreview(data);
+        } catch (err) {
+            setQuotePreview(null);
+            setQuoteError(
+                err instanceof Error ? err.message : "Live quote unavailable."
+            );
+        } finally {
+            setQuoteLoading(false);
+        }
+    }, [
+        headers,
+        selectedContract,
+        selectedMarket,
+        positionSide,
+        lots,
+        strike,
+        loadingContracts,
+    ]);
+
     useEffect(() => {
         void loadContracts();
     }, [loadContracts]);
@@ -260,11 +343,27 @@ export default function PaperTradingPanel({
 
         const timer = window.setInterval(
             () => void loadStatus(false),
-            5000
+            3000
         );
 
         return () => window.clearInterval(timer);
     }, [loadStatus]);
+
+    // Automatically refresh the selected contract's executable price.
+    useEffect(() => {
+        setQuotePreview(null);
+
+        if (!selectedContract || loadingContracts) return;
+
+        void fetchLivePreview();
+
+        const timer = window.setInterval(
+            () => void fetchLivePreview(),
+            2000
+        );
+
+        return () => window.clearInterval(timer);
+    }, [fetchLivePreview, selectedContract, loadingContracts]);
 
     const handleLotsChange = (value: string) => {
         if (value === "") {
@@ -292,15 +391,31 @@ export default function PaperTradingPanel({
             return;
         }
 
-        if (!Number.isInteger(lots) || lots < 1) {
-            setError("Lots must be at least 1.");
+        if (!Number.isInteger(lots) || lots < 1 || lots > maxLots) {
+            setError(`Lots must be between 1 and ${maxLots}.`);
             return;
         }
 
-        if (lots > maxLots) {
-            setError(`Maximum allowed lots for this contract is ${maxLots}.`);
+        // Require a successfully loaded live preview before confirmation.
+        if (!quotePreview || quotePreview.action !== positionSide) {
+            setError("Live Kite price is not available. Please wait for the quote.");
+            await fetchLivePreview();
             return;
         }
+
+        const confirmed = window.confirm(
+            `CONFIRM PAPER ${positionSide}\n\n` +
+            `Contract: ${selectedContract.trading_symbol}\n` +
+            `Live ${positionSide === "BUY" ? "BUY (Best Ask)" : "SELL (Best Bid)"}: ${money(quotePreview.price)}\n` +
+            `Lot Size: ${quotePreview.lot_size}\n` +
+            `Lots: ${lots}\n` +
+            `Total Quantity: ${quotePreview.quantity}\n` +
+            `Total Amount: ${money(quotePreview.total_value)}\n\n` +
+            `The latest Kite price will be checked again when you confirm.\n` +
+            `Save this paper trade to Google Sheets?`
+        );
+
+        if (!confirmed) return;
 
         setSubmitting(true);
         setError("");
@@ -336,10 +451,16 @@ export default function PaperTradingPanel({
             }
 
             setNotice(
-                `Paper ${positionSide} recorded: ${selectedContract.trading_symbol} at ${money(data.entry_price)} · ${data.fill_source}`
+                `Paper ${positionSide} saved to Google Sheets: ` +
+                `${selectedContract.trading_symbol} · ` +
+                `${money(data.entry_price)} · ` +
+                `${number(data.quantity)} Qty · ` +
+                `Total ${money(data.total_value)} · ${data.fill_source}`
             );
 
+            setQuotePreview(null);
             await loadStatus(false);
+            await fetchLivePreview();
         } catch (err) {
             setError(
                 err instanceof Error
@@ -352,17 +473,49 @@ export default function PaperTradingPanel({
     };
 
     const exit = async (trade: Position) => {
-        const side = trade["Position Side"] || "BUY";
-
-        if (!window.confirm(`આ Paper ${side} position EXIT કરવી છે?`)) {
-            return;
-        }
-
         setSubmitting(true);
         setError("");
         setNotice("");
 
         try {
+            const params = new URLSearchParams({
+                action: "EXIT",
+                trade_id: trade["Trade ID"],
+            });
+
+            // Get current executable exit price before asking for confirmation.
+            const quoteResponse = await fetch(
+                `${apiUrl("/api/paper-trading/quote")}?${params.toString()}`,
+                { headers }
+            );
+
+            const quote = await quoteResponse.json();
+
+            if (!quoteResponse.ok) {
+                throw new Error(
+                    quote.detail || "Unable to get current exit price."
+                );
+            }
+
+            const side = trade["Position Side"] || "BUY";
+            const confirmed = window.confirm(
+                `CONFIRM PAPER ${side} EXIT\n\n` +
+                `Contract: ${trade["Trading Symbol"]}\n` +
+                `Entry Price: ${money(quote.entry_price)}\n` +
+                `Current Exit Price: ${money(quote.price)}\n` +
+                `Price Source: ${quote.price_source}\n` +
+                `Lot Size: ${number(quote.lot_size)}\n` +
+                `Lots: ${number(quote.lots)}\n` +
+                `Total Quantity: ${number(quote.quantity)}\n` +
+                `Entry Amount: ${money(quote.entry_value)}\n` +
+                `Exit Amount: ${money(quote.total_value)}\n` +
+                `Expected P&L: ${money(quote.estimated_pnl)}\n\n` +
+                `The latest Kite price will be checked again on confirmation.\n` +
+                `Save EXIT to Google Sheets?`
+            );
+
+            if (!confirmed) return;
+
             const response = await fetch(
                 apiUrl("/api/paper-trading/exit"),
                 {
@@ -382,7 +535,9 @@ export default function PaperTradingPanel({
             }
 
             setNotice(
-                `Paper ${side} EXIT completed · P&L: ${money(data.pnl)}`
+                `Paper ${side} EXIT saved · ` +
+                `Exit Price: ${money(data.exit_price)} · ` +
+                `P&L: ${money(data.pnl)}`
             );
 
             await loadStatus(false);
@@ -423,6 +578,7 @@ export default function PaperTradingPanel({
                     onClick={() => {
                         void loadContracts(expiry);
                         void loadStatus(true);
+                        void fetchLivePreview();
                     }}
                     disabled={loadingContracts || loadingStatus}
                     title="Refresh data"
@@ -459,7 +615,7 @@ export default function PaperTradingPanel({
                     <strong className={(status?.today_open_pnl || 0) >= 0 ? "positive" : "negative"}>
                         {money(status?.today_open_pnl)}
                     </strong>
-                    <small>Live indicative P&L</small>
+                    <small>Live executable exit-side P&L</small>
                 </div>
 
                 <div className="paper-stat total">
@@ -599,9 +755,7 @@ export default function PaperTradingPanel({
                             onChange={(e) => handleLotsChange(e.target.value)}
                             disabled={!selectedContract || submitting}
                         />
-                        <small>
-                            Maximum {maxLots} lots for this contract.
-                        </small>
+                        <small>Maximum {maxLots} lots for this contract.</small>
                     </label>
 
                     <label>
@@ -639,24 +793,51 @@ export default function PaperTradingPanel({
                         <b>{number(selectedContract?.lot_size)}</b>
                     </div>
                     <div>
+                        <span>Selected Lots</span>
+                        <b>{number(lots)}</b>
+                    </div>
+                    <div>
                         <span>Total Quantity</span>
-                        <b>
-                            {selectedContract
-                                ? number(selectedContract.lot_size * lots)
-                                : "—"}
-                        </b>
+                        <b>{selectedContract ? number(totalQuantity) : "—"}</b>
                     </div>
                     <div>
                         <span>Maximum Lots</span>
                         <b>{selectedContract ? number(maxLots) : "—"}</b>
                     </div>
+                </div>
+
+                <div className="paper-contract-info">
                     <div>
-                        <span>Order Side</span>
+                        <span>Live {positionSide} Price</span>
                         <b className={positionSide === "BUY" ? "positive" : "negative"}>
-                            {positionSide}
+                            {quotePreview?.action === positionSide
+                                ? money(quotePreview.price)
+                                : quoteLoading ? "Loading..." : "—"}
                         </b>
                     </div>
+                    <div>
+                        <span>Price Source</span>
+                        <b>{quotePreview?.price_source || (quoteLoading ? "Loading..." : "Unavailable")}</b>
+                    </div>
+                    <div>
+                        <span>Total Buy/Sell Amount</span>
+                        <b>
+                            {quotePreview?.action === positionSide
+                                ? money(quotePreview.total_value)
+                                : "—"}
+                        </b>
+                    </div>
+                    <div>
+                        <span>Available Depth Qty</span>
+                        <b>{number(quotePreview?.available_quantity)}</b>
+                    </div>
                 </div>
+
+                {quoteError && (
+                    <div className="paper-message error">
+                        Live Quote: {quoteError}
+                    </div>
+                )}
 
                 <button
                     className={`paper-submit-button ${positionSide === "BUY" ? "buy" : "sell"}`}
@@ -664,7 +845,10 @@ export default function PaperTradingPanel({
                     disabled={
                         submitting ||
                         loadingContracts ||
+                        quoteLoading ||
                         !selectedContract ||
+                        !quotePreview ||
+                        quotePreview.action !== positionSide ||
                         lots < 1 ||
                         lots > maxLots
                     }
@@ -676,14 +860,17 @@ export default function PaperTradingPanel({
                     )}
                     {submitting
                         ? "PROCESSING..."
-                        : `CONFIRM PAPER ${positionSide}`}
+                        : quoteLoading
+                            ? "FETCHING LIVE PRICE..."
+                            : `CONFIRM PAPER ${positionSide}`}
                 </button>
 
                 <p className="paper-disclaimer">
                     Paper trading only. {positionSide === "BUY"
-                        ? "Entry is calculated using Kite best Ask."
-                        : "Entry is calculated using Kite best Bid."}
-                    {" "}No real Zerodha order will be placed.
+                        ? "BUY uses Kite best Ask."
+                        : "SELL uses Kite best Bid."}
+                    {" "}Live price is refreshed automatically. Confirmation fetches
+                    the latest Kite depth again. No real Zerodha order will be placed.
                 </p>
             </div>
 
@@ -715,7 +902,7 @@ export default function PaperTradingPanel({
                                     <th>Side / Contract</th>
                                     <th>Qty</th>
                                     <th>Entry Price</th>
-                                    <th>Live LTP</th>
+                                    <th>Live Exit Price</th>
                                     <th>Unrealized P&L</th>
                                     <th>Action</th>
                                 </tr>
@@ -740,7 +927,13 @@ export default function PaperTradingPanel({
                                             <td>{number(position.Quantity)}</td>
                                             <td>{money(entryPrice(position))}</td>
                                             <td>{money(position.ltp)}</td>
-                                            <td className={(position.unrealized_pnl || 0) >= 0 ? "positive" : "negative"}>
+                                            <td className={
+                                                position.unrealized_pnl == null
+                                                    ? ""
+                                                    : position.unrealized_pnl >= 0
+                                                        ? "positive"
+                                                        : "negative"
+                                            }>
                                                 {money(position.unrealized_pnl)}
                                             </td>
                                             <td>
@@ -762,8 +955,9 @@ export default function PaperTradingPanel({
                 )}
 
                 <p className="paper-note">
-                    Open P&L is indicative and calculated using Kite LTP.
-                    BUY exits use Best Bid; SELL exits use Best Ask.
+                    BUY position exit price uses Kite best Bid.
+                    SELL position exit price uses Kite best Ask.
+                    Open P&L uses executable exit-side depth, not LTP.
                 </p>
             </div>
 
@@ -823,7 +1017,11 @@ export default function PaperTradingPanel({
                                                     ? money(exitPrice(trade))
                                                     : "—"}
                                             </td>
-                                            <td className={pnl >= 0 ? "positive" : "negative"}>
+                                            <td className={
+                                                trade.Status !== "CLOSED"
+                                                    ? ""
+                                                    : pnl >= 0 ? "positive" : "negative"
+                                            }>
                                                 {trade.Status === "CLOSED" ? money(pnl) : "—"}
                                             </td>
                                             <td>
