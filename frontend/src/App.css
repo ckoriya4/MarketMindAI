@@ -2334,3 +2334,345 @@ footer span {
         grid-template-columns: minmax(0, 1fr);
     }
 }
+
+/* =====================================================
+   MARKETMIND AI — PREMIUM DARK TERMINAL THEME
+   Visual-only layer: existing React components, live data,
+   event handlers and page routing remain unchanged.
+===================================================== */
+:root {
+    color-scheme: dark;
+    --mm-bg: #070b16;
+    --mm-surface: #0d1424;
+    --mm-surface-raised: #111b2e;
+    --mm-border: rgba(125, 157, 205, .16);
+    --mm-border-strong: rgba(75, 126, 207, .34);
+    --mm-text: #e8efff;
+    --mm-muted: #8795b1;
+    --mm-cyan: #42d7f5;
+    --mm-blue: #477dff;
+    --mm-green: #00e6a5;
+    --mm-red: #ff5575;
+}
+
+html,
+body,
+#root {
+    min-height: 100%;
+}
+
+body {
+    background:
+        radial-gradient(ellipse at 15% -15%, rgba(36, 91, 190, .16), transparent 42%),
+        radial-gradient(ellipse at 100% 0%, rgba(97, 50, 178, .10), transparent 34%),
+        var(--mm-bg);
+    color: var(--mm-text);
+}
+
+.app {
+    padding: 14px clamp(10px, 1.35vw, 22px) 20px;
+    background: transparent;
+    color: var(--mm-text);
+}
+
+.topbar {
+    position: relative;
+    gap: 14px;
+    min-height: 66px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    border: 1px solid var(--mm-border);
+    border-radius: 13px;
+    background: rgba(12, 19, 35, .88);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, .22), inset 0 1px rgba(255, 255, 255, .025);
+    backdrop-filter: blur(16px);
+}
+
+.brand {
+    min-width: 230px;
+    gap: 11px;
+}
+
+.brand-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 12px;
+    color: #a9f4ff;
+    border-color: rgba(66, 215, 245, .42);
+    background: linear-gradient(145deg, rgba(35, 117, 190, .34), rgba(23, 43, 86, .6));
+    box-shadow: 0 0 22px rgba(66, 215, 245, .10);
+}
+
+.brand-name {
+    letter-spacing: -.65px;
+    font-size: 19px;
+}
+
+.brand-sub {
+    color: #8292b0;
+    letter-spacing: .55px;
+    font-size: 9px;
+}
+
+nav {
+    gap: 4px;
+}
+
+.nav {
+    padding: 10px 11px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    color: #9eabc4;
+    font-size: 11px;
+    font-weight: 650;
+    transition: background .18s ease, color .18s ease, border-color .18s ease;
+}
+
+.nav:hover {
+    background: rgba(71, 125, 255, .11);
+    color: #eaf1ff;
+}
+
+.nav.active {
+    color: #fff;
+    border-color: rgba(87, 139, 255, .28);
+    background: linear-gradient(135deg, rgba(49, 102, 230, .34), rgba(60, 71, 160, .22));
+    box-shadow: inset 0 1px rgba(255, 255, 255, .07), 0 5px 16px rgba(33, 79, 191, .13);
+}
+
+.global-search,
+.field {
+    min-height: 36px;
+    border-color: var(--mm-border);
+    border-radius: 9px;
+    background: rgba(5, 11, 23, .76);
+}
+
+.global-search:focus-within,
+.field:focus-within {
+    border-color: rgba(66, 215, 245, .48);
+    box-shadow: 0 0 0 3px rgba(66, 215, 245, .07);
+}
+
+.icon-button,
+.avatar {
+    min-width: 36px;
+    height: 36px;
+    border-color: var(--mm-border);
+    border-radius: 9px;
+    background: #111c30;
+    color: #c6d5ef;
+    transition: border-color .18s ease, background .18s ease;
+}
+
+.icon-button:hover,
+.avatar:hover {
+    border-color: var(--mm-border-strong);
+    background: #172640;
+}
+
+.avatar {
+    border-radius: 50%;
+}
+
+.demo-banner {
+    border-radius: 10px;
+    border-color: var(--mm-border);
+    background: linear-gradient(100deg, rgba(15, 27, 48, .94), rgba(12, 20, 37, .94));
+}
+
+.demo-banner.oi-signal-active {
+    border-radius: 10px;
+    border-color: rgba(66, 215, 245, .22);
+    background: linear-gradient(100deg, rgba(11, 26, 43, .96), rgba(13, 19, 38, .96));
+}
+
+.market-strip {
+    gap: 9px !important;
+    padding: 4px 2px 11px;
+}
+
+.market-strip>.market-card {
+    min-height: 76px !important;
+    height: 76px;
+    border-radius: 11px;
+    border-color: var(--mm-border);
+    background: linear-gradient(145deg, rgba(17, 28, 49, .96), rgba(10, 17, 32, .98));
+    box-shadow: inset 0 1px rgba(255, 255, 255, .025), 0 5px 14px rgba(0, 0, 0, .12);
+    transition: border-color .18s ease, transform .18s ease, background .18s ease;
+}
+
+.market-strip>.market-card:hover {
+    border-color: rgba(66, 215, 245, .42);
+    transform: translateY(-1px);
+    background: linear-gradient(145deg, rgba(20, 37, 65, .98), rgba(11, 21, 39, .98));
+}
+
+.market-value {
+    font-size: 18px;
+    letter-spacing: -.55px;
+}
+
+.market-status,
+.panel {
+    border: 1px solid var(--mm-border);
+    border-radius: 12px;
+    background: linear-gradient(150deg, rgba(16, 26, 45, .97), rgba(10, 17, 31, .98));
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .14), inset 0 1px rgba(255, 255, 255, .025);
+}
+
+.dashboard {
+    gap: 10px;
+}
+
+.panel {
+    padding: 12px;
+    transition: border-color .18s ease, box-shadow .18s ease;
+}
+
+.panel:hover {
+    border-color: rgba(100, 145, 220, .25);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, .17), inset 0 1px rgba(255, 255, 255, .03);
+}
+
+.panel-title {
+    min-height: 30px;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(125, 157, 205, .12);
+    color: #edf3ff;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: .55px;
+    text-transform: uppercase;
+}
+
+.panel-title>span {
+    gap: 8px;
+}
+
+.panel-title svg {
+    color: var(--mm-cyan);
+}
+
+button,
+select,
+input {
+    accent-color: var(--mm-blue);
+}
+
+button {
+    transition: filter .16s ease, border-color .16s ease, background .16s ease;
+}
+
+button:hover {
+    filter: brightness(1.09);
+}
+
+input,
+select,
+textarea {
+    color: var(--mm-text);
+}
+
+input:not([type="checkbox"]):not([type="radio"]),
+select,
+textarea {
+    border-radius: 8px;
+}
+
+.table-scroll {
+    border-radius: 8px;
+    scrollbar-color: #34517e #0b1425;
+}
+
+thead th,
+.option-table th {
+    color: #9cacc8;
+    background: #111d32;
+}
+
+tr:hover td {
+    background-color: rgba(64, 111, 202, .075);
+}
+
+footer {
+    color: #71819f;
+}
+
+@media (max-width: 1250px) {
+    .topbar {
+        flex-wrap: wrap;
+    }
+
+    .brand {
+        min-width: 205px;
+    }
+
+    nav {
+        order: 3;
+        flex-basis: 100%;
+        padding-top: 5px;
+    }
+}
+
+@media (max-width: 850px) {
+    .app {
+        padding: 8px;
+    }
+
+    .topbar {
+        padding: 9px;
+        gap: 9px;
+    }
+
+    .brand {
+        min-width: 0;
+        flex: 1;
+    }
+
+    .global-search {
+        min-width: 120px;
+    }
+
+    .panel {
+        padding: 10px;
+    }
+}
+
+@media (max-width: 560px) {
+    .app {
+        padding: 6px;
+    }
+
+    .topbar {
+        border-radius: 10px;
+    }
+
+    .brand-name {
+        font-size: 17px;
+    }
+
+    .brand-sub {
+        font-size: 8px;
+    }
+
+    nav {
+        gap: 3px;
+    }
+
+    .nav {
+        padding: 8px 9px;
+        font-size: 10px;
+    }
+
+    .global-search {
+        order: 4;
+        flex: 1 1 100%;
+        max-width: none;
+    }
+
+    .market-strip>.market-card {
+        border-radius: 9px;
+    }
+}
