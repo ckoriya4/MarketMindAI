@@ -2751,3 +2751,746 @@ footer {
     font-style: italic;
     font-weight: 400;
 }
+
+/* =====================================================
+   MARKETMIND AI — GLOBAL LIGHT MODE
+   Existing Dark Mode remains the default.
+   Layout, sizing, responsive rules and trading logic
+   are not changed by this visual-only override.
+===================================================== */
+
+:root[data-theme="light"] {
+    color-scheme: light;
+
+    --mm-bg: #f3f6fb;
+    --mm-surface: #ffffff;
+    --mm-surface-raised: #f7f9fc;
+
+    --mm-border: rgba(31, 52, 82, .14);
+    --mm-border-strong: rgba(45, 99, 190, .30);
+
+    --mm-text: #172338;
+    --mm-muted: #65748b;
+
+    --mm-cyan: #087e9b;
+    --mm-blue: #2864d9;
+}
+
+/* Page */
+:root[data-theme="light"] html,
+:root[data-theme="light"] body,
+:root[data-theme="light"] #root {
+    background: var(--mm-bg);
+    color: var(--mm-text);
+}
+
+:root[data-theme="light"] body {
+    background:
+        radial-gradient(ellipse at 15% -15%, rgba(55, 125, 220, .09), transparent 42%),
+        radial-gradient(ellipse at 100% 0%, rgba(130, 100, 200, .06), transparent 34%),
+        var(--mm-bg);
+    color: var(--mm-text);
+}
+
+:root[data-theme="light"] .app {
+    background: transparent;
+    color: var(--mm-text);
+}
+
+/* Header */
+:root[data-theme="light"] .topbar {
+    background: rgba(255, 255, 255, .94);
+    border-color: var(--mm-border);
+    box-shadow: 0 8px 24px rgba(35, 55, 85, .07);
+}
+
+:root[data-theme="light"] .brand-name {
+    color: #172338;
+}
+
+:root[data-theme="light"] .brand-sub {
+    color: #718098;
+}
+
+:root[data-theme="light"] .brand-icon {
+    color: #087e9b;
+    background: linear-gradient(145deg, #e5f7fc, #eaf0ff);
+    border-color: #b8dce9;
+    box-shadow: 0 0 15px rgba(30, 145, 180, .08);
+}
+
+:root[data-theme="light"] .nav {
+    color: #53647c;
+}
+
+:root[data-theme="light"] .nav:hover {
+    color: #2456b5;
+    background: rgba(45, 100, 210, .08);
+}
+
+:root[data-theme="light"] .nav.active {
+    color: #ffffff;
+    background: linear-gradient(135deg, #2864d9, #405fc5);
+    border-color: rgba(45, 99, 190, .30);
+}
+
+/* Search and fields */
+:root[data-theme="light"] .global-search,
+:root[data-theme="light"] .field {
+    background: #ffffff;
+    border-color: #d7e0ed;
+    color: #65748b;
+}
+
+:root[data-theme="light"] .global-search input,
+:root[data-theme="light"] .field input {
+    color: #172338;
+}
+
+:root[data-theme="light"] .global-search input::placeholder,
+:root[data-theme="light"] .field input::placeholder {
+    color: #8b98aa;
+}
+
+:root[data-theme="light"] .global-search:focus-within,
+:root[data-theme="light"] .field:focus-within {
+    border-color: #76a5ed;
+    box-shadow: 0 0 0 3px rgba(45, 100, 210, .08);
+}
+
+/* Header buttons */
+:root[data-theme="light"] .icon-button,
+:root[data-theme="light"] .avatar {
+    color: #40536d;
+    background: #f5f8fc;
+    border-color: #d7e0ed;
+}
+
+:root[data-theme="light"] .icon-button:hover,
+:root[data-theme="light"] .avatar:hover {
+    background: #eaf1fb;
+    border-color: #b8cce9;
+}
+
+/* Demo and signal banner */
+:root[data-theme="light"] .demo-banner {
+    color: #78591a;
+    background: #fff9e9;
+    border-color: #ead8a8;
+}
+
+:root[data-theme="light"] .demo-banner.oi-signal-active {
+    background: linear-gradient(100deg, #f0f8ff, #f6f5ff);
+    border-color: #c8d9ed;
+}
+
+:root[data-theme="light"] .oi-single-line.call-alert {
+    color: #00845f;
+}
+
+:root[data-theme="light"] .oi-single-line.put-alert {
+    color: #d93658;
+}
+
+:root[data-theme="light"] .oi-single-line.hold-alert {
+    color: #9a6a08;
+}
+
+:root[data-theme="light"] .oi-single-line.equal-alert {
+    color: #1675b8;
+}
+
+:root[data-theme="light"] .oi-difference {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .oi-threshold {
+    color: #9a6a08;
+}
+
+:root[data-theme="light"] .oi-live-status {
+    color: #00845f;
+}
+
+/* Market cards */
+:root[data-theme="light"] .market-strip>.market-card {
+    background: linear-gradient(145deg, #ffffff, #f7faff);
+    border-color: #dce5f0;
+    box-shadow: 0 4px 13px rgba(35, 55, 85, .055);
+}
+
+:root[data-theme="light"] .market-strip>.market-card:hover {
+    background: linear-gradient(145deg, #ffffff, #f0f6ff);
+    border-color: #a9c6ed;
+}
+
+:root[data-theme="light"] .market-status,
+:root[data-theme="light"] .panel {
+    background: linear-gradient(150deg, #ffffff, #fbfcff);
+    border-color: #dce5f0;
+    box-shadow: 0 5px 18px rgba(35, 55, 85, .055);
+}
+
+:root[data-theme="light"] .panel:hover {
+    border-color: #c3d4eb;
+    box-shadow: 0 7px 22px rgba(35, 55, 85, .075);
+}
+
+:root[data-theme="light"] .market-value {
+    color: #172338;
+}
+
+:root[data-theme="light"] .muted {
+    color: #718098;
+}
+
+:root[data-theme="light"] .tiny {
+    color: #718098;
+}
+
+/* Panel headings */
+:root[data-theme="light"] .panel-title {
+    color: #26364d;
+    border-bottom-color: #e5ebf3;
+}
+
+:root[data-theme="light"] .panel-title svg {
+    color: #078ba5;
+}
+
+:root[data-theme="light"] .live-dot {
+    box-shadow: 0 0 0 3px #d9f4eb;
+}
+
+/* Tables */
+:root[data-theme="light"] .table-scroll {
+    scrollbar-color: #a9bdd7 #edf2f8;
+}
+
+:root[data-theme="light"] table {
+    color: #34445c;
+}
+
+:root[data-theme="light"] th,
+:root[data-theme="light"] thead th,
+:root[data-theme="light"] .option-table th {
+    color: #53647c;
+    background: #f0f4fa;
+    border-bottom-color: #dce5f0;
+}
+
+:root[data-theme="light"] td {
+    color: #34445c;
+    border-bottom-color: #e8edf4;
+}
+
+:root[data-theme="light"] .symbol {
+    color: #1d2d45;
+}
+
+:root[data-theme="light"] tr:hover td {
+    background-color: rgba(45, 100, 210, .055);
+}
+
+/* Form controls */
+:root[data-theme="light"] select,
+:root[data-theme="light"] .scanner-tools select,
+:root[data-theme="light"] .chain-controls select,
+:root[data-theme="light"] .order-row input {
+    color: #26364d;
+    background: #ffffff;
+    border-color: #d4dfed;
+}
+
+:root[data-theme="light"] select option {
+    color: #26364d;
+    background: #ffffff;
+}
+
+:root[data-theme="light"] .toolbar button,
+:root[data-theme="light"] .news-filters button {
+    color: #53647c;
+    background: #f5f8fc;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .toolbar button:hover,
+:root[data-theme="light"] .news-filters button:hover {
+    background: #eaf1fb;
+    border-color: #b9cce7;
+}
+
+:root[data-theme="light"] .toolbar button.selected,
+:root[data-theme="light"] .segmented button.selected,
+:root[data-theme="light"] .news-filters button.selected {
+    color: #ffffff;
+    background: #2864d9;
+    border-color: #2864d9;
+}
+
+:root[data-theme="light"] .segmented {
+    background: #f2f6fb;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .segmented button {
+    color: #53647c;
+}
+
+:root[data-theme="light"] .market-tab {
+    color: #53647c;
+    background: #f5f8fc;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .market-tab:hover {
+    color: #2456b5;
+    background: #eaf2ff;
+    border-color: #9dbce8;
+}
+
+:root[data-theme="light"] .market-tab.active {
+    color: #ffffff;
+    background: #2864d9;
+    border-color: #2864d9;
+    box-shadow: 0 2px 8px rgba(40, 100, 217, .18);
+}
+
+/* Chart text and metadata */
+:root[data-theme="light"] .chart-meta {
+    color: #65748b;
+}
+
+:root[data-theme="light"] .chart-meta em {
+    color: #9a6a08;
+}
+
+:root[data-theme="light"] .indicator-row {
+    color: #65748b;
+    border-top-color: #e3eaf3;
+}
+
+/* Option chain */
+:root[data-theme="light"] .option-table td.strike {
+    color: #26364d;
+    background: #eaf2fc;
+}
+
+:root[data-theme="light"] .option-table tr.atm td {
+    background: #e6f3fa;
+}
+
+:root[data-theme="light"] .option-summary>div,
+:root[data-theme="light"] .max-oi>div {
+    border-color: #dce5f0;
+    background: #fbfcff;
+}
+
+:root[data-theme="light"] .max-oi b {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .oi-bar-wrap {
+    background: #e8eef6;
+}
+
+:root[data-theme="light"] .chain-controls select {
+    color: #26364d;
+    background: #ffffff;
+    border-color: #d4dfed;
+}
+
+:root[data-theme="light"] .refresh-btn {
+    color: #245da9;
+    background: #eef5ff;
+    border-color: #c6d8ef;
+}
+
+:root[data-theme="light"] .refresh-btn:hover {
+    color: #174b99;
+    background: #e0edff;
+    border-color: #9bbce8;
+}
+
+:root[data-theme="light"] .chain-controls button {
+    color: #245da9;
+    background: #eef5ff;
+    border-color: #c6d8ef;
+}
+
+:root[data-theme="light"] .ab-score-box {
+    color: #53647c;
+    background: #f4f8fd;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .ab-score-box strong {
+    color: #26364d;
+}
+
+/* Trading panel */
+:root[data-theme="light"] .trading h3 {
+    color: #34445c;
+    border-top-color: #e2eaf3;
+}
+
+:root[data-theme="light"] .toggle {
+    background: #d8e1ec;
+}
+
+:root[data-theme="light"] .toggle i {
+    background: #ffffff;
+}
+
+:root[data-theme="light"] .setting-select {
+    color: #65748b;
+}
+
+:root[data-theme="light"] .switch-row button {
+    color: #53647c;
+}
+
+:root[data-theme="light"] .switch {
+    background: #c7d2df;
+}
+
+:root[data-theme="light"] .switch:after {
+    background: #ffffff;
+}
+
+:root[data-theme="light"] .order-choice {
+    color: #53647c;
+    background: #f5f8fc;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .order-choice.selected {
+    color: #ffffff;
+    background: #2864d9;
+    border-color: #2864d9;
+}
+
+:root[data-theme="light"] .checkbox {
+    color: #53647c;
+}
+
+/* Signal factors */
+:root[data-theme="light"] .factor {
+    color: #34445c;
+    background: #fbfcff;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .signal-result {
+    border-top-color: #e2eaf3;
+}
+
+:root[data-theme="light"] .signal-result p {
+    color: #65748b;
+}
+
+/* Crude oil */
+:root[data-theme="light"] .crude-head b {
+    color: #26364d;
+}
+
+/* News and alerts */
+:root[data-theme="light"] .check-list {
+    color: #53647c;
+}
+
+:root[data-theme="light"] .news-row {
+    border-bottom-color: #e5ebf3;
+}
+
+:root[data-theme="light"] .news-row time {
+    color: #718098;
+}
+
+:root[data-theme="light"] .news-row span {
+    color: #34445c;
+}
+
+:root[data-theme="light"] .alert-row {
+    color: #34445c;
+    border-bottom-color: #e5ebf3;
+}
+
+:root[data-theme="light"] .alert-row small {
+    color: #718098;
+}
+
+/* OI signal chart */
+:root[data-theme="light"] .oi-signal {
+    border-bottom-color: #e2eaf3;
+}
+
+:root[data-theme="light"] .oi-banner {
+    background: #eaf8f3;
+    border-color: #9bdcc8;
+}
+
+:root[data-theme="light"] .oi-banner small {
+    color: #65748b;
+}
+
+:root[data-theme="light"] .oi-up {
+    color: #00845f;
+    border-color: #65c9a9;
+}
+
+:root[data-theme="light"] .oi-down {
+    color: #d93658;
+    background: #fff0f2;
+    border-color: #f0a8b7;
+}
+
+:root[data-theme="light"] .oi-pending {
+    color: #9a6a08;
+    background: #fff8e8;
+    border-color: #e6cf91;
+}
+
+:root[data-theme="light"] .oi-spot strong {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .oi-values {
+    color: #65748b;
+}
+
+:root[data-theme="light"] .oi-caption {
+    color: #718098;
+}
+
+/* Scrollbars */
+:root[data-theme="light"] .scanner>.table-scroll,
+:root[data-theme="light"] .options>.table-scroll {
+    scrollbar-color: #a9bdd7 #edf2f8;
+}
+
+:root[data-theme="light"] .scanner>.table-scroll th,
+:root[data-theme="light"] .options>.table-scroll th {
+    background: #f0f4fa;
+}
+
+:root[data-theme="light"] .scanner>.table-scroll::-webkit-scrollbar-track,
+:root[data-theme="light"] .options>.table-scroll::-webkit-scrollbar-track {
+    background: #edf2f8;
+}
+
+:root[data-theme="light"] .scanner>.table-scroll::-webkit-scrollbar-thumb,
+:root[data-theme="light"] .options>.table-scroll::-webkit-scrollbar-thumb {
+    background: #a9bdd7;
+    border-color: #edf2f8;
+}
+
+:root[data-theme="light"] .chart-horizontal-scroll {
+    background: #edf2f8;
+    border-color: #dce5f0;
+    scrollbar-color: #9eb5d4 #edf2f8;
+}
+
+:root[data-theme="light"] .chart-horizontal-scroll::-webkit-scrollbar-track {
+    background: #edf2f8;
+}
+
+:root[data-theme="light"] .chart-horizontal-scroll::-webkit-scrollbar-thumb {
+    background: #9eb5d4;
+    border-color: #edf2f8;
+}
+
+:root[data-theme="light"] .chart-scroll-host {
+    background: #edf2f8;
+    scrollbar-color: #9eb5d4 #edf2f8;
+}
+
+:root[data-theme="light"] .chart-scroll-host::-webkit-scrollbar-track {
+    background: #e5ebf3;
+}
+
+:root[data-theme="light"] .chart-scroll-host::-webkit-scrollbar-thumb {
+    background: #9eb5d4;
+    border-color: #e5ebf3;
+}
+
+:root[data-theme="light"] .market-strip {
+    scrollbar-color: #9eb5d4 #edf2f8;
+}
+
+:root[data-theme="light"] .market-strip::-webkit-scrollbar-track {
+    background: #edf2f8;
+}
+
+:root[data-theme="light"] .market-strip::-webkit-scrollbar-thumb {
+    background: #9eb5d4;
+    border-color: #edf2f8;
+}
+
+:root[data-theme="light"] .market-selector {
+    scrollbar-color: #9eb5d4 #edf2f8;
+}
+
+:root[data-theme="light"] .market-selector::-webkit-scrollbar-track {
+    background: #edf2f8;
+}
+
+:root[data-theme="light"] .market-selector::-webkit-scrollbar-thumb {
+    background: #9eb5d4;
+}
+
+/* WMA / MA crossover panel */
+:root[data-theme="light"] .crossover-signal-panel {
+    background: #f7faff;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .crossover-direction,
+:root[data-theme="light"] .crossover-score {
+    background: #ffffff;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .crossover-direction small,
+:root[data-theme="light"] .crossover-score small,
+:root[data-theme="light"] .crossover-direction span,
+:root[data-theme="light"] .crossover-score span {
+    color: #718098;
+}
+
+:root[data-theme="light"] .crossover-filter-row {
+    background: #ffffff;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .crossover-filter-number {
+    color: #718098;
+}
+
+:root[data-theme="light"] .crossover-filter-info strong {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .crossover-filter-info small {
+    color: #718098;
+}
+
+:root[data-theme="light"] .crossover-market-context>div {
+    background: #ffffff;
+    border-color: #dce5f0;
+}
+
+:root[data-theme="light"] .crossover-market-context span {
+    color: #718098;
+}
+
+:root[data-theme="light"] .crossover-market-context strong {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .crossover-signal-footer {
+    color: #718098;
+}
+
+/* Profile dropdown */
+:root[data-theme="light"] .mm-profile-dropdown {
+    background: #ffffff;
+    border-color: #dce5f0;
+    box-shadow: 0 15px 40px rgba(35, 55, 85, .16);
+}
+
+:root[data-theme="light"] .mm-profile-dropdown-user {
+    color: #26364d;
+    border-bottom-color: #e5ebf3;
+}
+
+:root[data-theme="light"] .mm-profile-dropdown-user small {
+    color: #718098;
+}
+
+:root[data-theme="light"] .mm-profile-dropdown>button {
+    color: #34445c;
+}
+
+:root[data-theme="light"] .mm-profile-dropdown>button:hover {
+    color: #087e70;
+    background: #edf7f5;
+}
+
+:root[data-theme="light"] .mm-profile-dropdown>.mm-profile-logout {
+    color: #d93658;
+}
+
+:root[data-theme="light"] .mm-profile-dropdown>.mm-profile-logout:hover {
+    color: #d93658;
+    background: #fff0f2;
+}
+
+/* Footer and toast */
+:root[data-theme="light"] footer {
+    color: #718098;
+}
+
+:root[data-theme="light"] .toast {
+    color: #26364d;
+    background: #ffffff;
+    border-color: #cbd9e9;
+    box-shadow: 0 12px 35px rgba(35, 55, 85, .16);
+}
+
+/* Keep semantic market colors readable in Light Mode */
+:root[data-theme="light"] .positive {
+    color: #008b67 !important;
+}
+
+:root[data-theme="light"] .negative {
+    color: #dc3658 !important;
+}
+
+:root[data-theme="light"] .amber {
+    color: #a66e08 !important;
+}
+
+:root[data-theme="light"] .blue {
+    color: #0878c4;
+}
+
+:root[data-theme="light"] .yellow {
+    color: #a8790b;
+}
+
+:root[data-theme="light"] .purple {
+    color: #9b45c7;
+}
+
+/* Keep existing buy/sell and status badges semantic */
+:root[data-theme="light"] .pill.buy {
+    background: #d8f5e9;
+    color: #087b59;
+}
+
+:root[data-theme="light"] .pill.sell {
+    background: #ffe1e7;
+    color: #c52d4d;
+}
+
+:root[data-theme="light"] .pill.watch,
+:root[data-theme="light"] .pill.wait {
+    background: #fff2cf;
+    color: #8b6208;
+}
+
+:root[data-theme="light"] .badge-atm {
+    background: #2864d9;
+    color: #ffffff;
+}
+
+:root[data-theme="light"] .badge-res {
+    background: #ffe1e7;
+    color: #c52d4d;
+}
+
+:root[data-theme="light"] .badge-sup {
+    background: #d8f5e9;
+    color: #087b59;
+}

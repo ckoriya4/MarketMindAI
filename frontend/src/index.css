@@ -1,7 +1,7 @@
 @import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 /* =====================================================
-   MARKETMIND AI — GLOBAL TYPOGRAPHY
+   MARKETMIND AI — GLOBAL TYPOGRAPHY & THEME
 ===================================================== */
 
 :root {
@@ -13,8 +13,12 @@
 
     --font-serif: "Instrument Serif", Georgia, serif;
 
-    color: #e8efff;
-    background: #070b16;
+    /* Default: Premium Dark Mode */
+    --mm-page-bg: #070b16;
+    --mm-page-text: #e8efff;
+
+    color: var(--mm-page-text);
+    background: var(--mm-page-bg);
 
     font-family: var(--font-sans);
     font-synthesis: none;
@@ -23,6 +27,20 @@
     -moz-osx-font-smoothing: grayscale;
 
     color-scheme: dark;
+}
+
+/* =====================================================
+   LIGHT MODE GLOBAL VARIABLES
+===================================================== */
+
+:root[data-theme="light"] {
+    --mm-page-bg: #f3f6fb;
+    --mm-page-text: #172338;
+
+    color: var(--mm-page-text);
+    background: var(--mm-page-bg);
+
+    color-scheme: light;
 }
 
 /* =====================================================
@@ -36,7 +54,8 @@
 html {
     min-width: 320px;
     min-height: 100%;
-    background: #070b16;
+    background: var(--mm-page-bg);
+    color: var(--mm-page-text);
     font-family: var(--font-sans);
 }
 
@@ -44,13 +63,14 @@ body {
     margin: 0;
     min-width: 320px;
     min-height: 100vh;
-    background: #070b16;
-    color: #e8efff;
+    background: var(--mm-page-bg);
+    color: var(--mm-page-text);
     font-family: var(--font-sans);
 }
 
 #root {
     min-height: 100vh;
+    color: var(--mm-page-text);
     font-family: var(--font-sans);
 }
 

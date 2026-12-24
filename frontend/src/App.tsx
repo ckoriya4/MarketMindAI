@@ -19,7 +19,9 @@ import {
   User,
   LockKeyhole,
   LogOut,
-  CheckCircle2
+  CheckCircle2,
+  Sun,
+  Moon
 } from "lucide-react";
 
 import "./App.css";
@@ -40,6 +42,8 @@ import OptionChainPage from "./OptionChainPage";
 import { apiUrl } from "./config/api";
 import CrossoverSignalPanel from "./CrossoverSignalPanel";
 import AuthGate, { useAuth } from "./AuthGate";
+
+const THEME_STORAGE_KEY = "marketmind_theme";
 
 const navItems = [
   "Dashboard",
@@ -140,6 +144,33 @@ function DashboardApp() {
     openChangePassword,
     logout
   } = useAuth();
+
+  // Global theme state: Dark is the default theme.
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try {
+      const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
+
+      return savedTheme === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+
+  // Apply theme globally and persist the user's selection.
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Theme still works for the current session if storage is unavailable.
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme(current => current === "dark" ? "light" : "dark");
+  }, []);
 
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
@@ -626,6 +657,22 @@ function DashboardApp() {
         >
           <Bell size={17} />
           <i>3</i>
+        </button>
+
+        {/* Global Light / Dark Mode Toggle */}
+        <button
+          type="button"
+          className="icon-button theme-toggle"
+          onClick={toggleTheme}
+          title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+          aria-label={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+          aria-pressed={theme === "light"}
+        >
+          {theme === "dark" ? (
+            <Sun size={17} />
+          ) : (
+            <Moon size={17} />
+          )}
         </button>
 
         <div
