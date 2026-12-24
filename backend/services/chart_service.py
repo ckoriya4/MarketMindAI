@@ -74,16 +74,9 @@ _exchange_instrument_cache = {}
 # ---------------------------------------------------------
 
 def exchange_instruments(kite, exchange, today):
-    """
-    Load instruments from the requested exchange.
-
-    Cached once per exchange per trading date.
-    This deliberately does not use shared.instruments(),
-    because that function loads NFO only.
-    """
+    """Load and cache actual Kite exchange instruments."""
 
     with _instrument_cache_lock:
-
         cached = _exchange_instrument_cache.get(exchange)
 
         if cached and cached["date"] == today:
@@ -105,7 +98,6 @@ def exchange_instruments(kite, exchange, today):
             return rows
 
         except Exception as exc:
-
             print(
                 "[ChartService] Instrument loading failed:",
                 exchange,
@@ -129,9 +121,9 @@ def calculate_ema(prices, period):
 
     values = [prices[0]]
 
-    for p in prices[1:]:
+    for price in prices[1:]:
         values.append(
-            values[-1] + (p - values[-1]) * 2 / (period + 1)
+            values[-1] + (price - values[-1]) * 2 / (period + 1)
         )
 
     return values
@@ -156,13 +148,13 @@ def calculate_rsi(prices, period=14):
         for d in differences[:period]
     ) / period
 
-    for d in differences[period:]:
+    for difference in differences[period:]:
         gain = (
-            gain * (period - 1) + max(d, 0)
+            gain * (period - 1) + max(difference, 0)
         ) / period
 
         loss = (
-            loss * (period - 1) + max(-d, 0)
+            loss * (period - 1) + max(-difference, 0)
         ) / period
 
     if gain == loss == 0:
@@ -178,8 +170,8 @@ def calculate_rsi(prices, period=14):
 def weekly(candles):
     groups = {}
 
-    for c in candles:
-        dt = datetime.fromtimestamp(c["time"], IST)
+    for candle in candles:
+        dt = datetime.fromtimestamp(candle["time"], IST)
 
         monday = (
             dt - timedelta(days=dt.weekday())
@@ -193,16 +185,15 @@ def weekly(candles):
         bucket = int(monday.timestamp())
 
         if bucket not in groups:
-            groups[bucket] = dict(c, time=bucket)
-
+            groups[bucket] = dict(candle, time=bucket)
         else:
-            w = groups[bucket]
+            week = groups[bucket]
 
-            w.update(
-                high=max(w["high"], c["high"]),
-                low=min(w["low"], c["low"]),
-                close=c["close"],
-                volume=w["volume"] + c["volume"]
+            week.update(
+                high=max(week["high"], candle["high"]),
+                low=min(week["low"], candle["low"]),
+                close=candle["close"],
+                volume=week["volume"] + candle["volume"]
             )
 
     return list(groups.values())
@@ -215,8 +206,8 @@ def weekly(candles):
 def normalize_records(records):
     by_time = {}
 
-    for r in records:
-        dt = r.get("date")
+    for record in records:
+        dt = record.get("date")
 
         if not isinstance(dt, datetime):
             raise HTTPException(
@@ -228,16 +219,16 @@ def normalize_records(records):
             dt = dt.replace(tzinfo=IST)
 
         values = {
-            k: r.get(k)
-            for k in ("open", "high", "low", "close")
+            key: record.get(key)
+            for key in ("open", "high", "low", "close")
         }
 
         if any(
-            not isinstance(v, (int, float))
-            or isinstance(v, bool)
-            or not math.isfinite(v)
-            or v <= 0
-            for v in values.values()
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not math.isfinite(value)
+            or value <= 0
+            for value in values.values()
         ):
             raise HTTPException(
                 503,
@@ -260,7 +251,7 @@ def normalize_records(records):
                 "Inconsistent provider OHLC"
             )
 
-        volume = r.get("volume", 0)
+        volume = record.get("volume", 0)
 
         if (
             not isinstance(volume, (int, float))
@@ -282,8 +273,8 @@ def normalize_records(records):
         )
 
     return [
-        by_time[t]
-        for t in sorted(by_time)
+        by_time[timestamp]
+        for timestamp in sorted(by_time)
     ]
 
 
@@ -311,19 +302,9 @@ def prepare_live_indicator_candles(
     now,
     timeframe
 ):
-    """
-    Create an indicator-only candle list.
+    """Use actual fresh Kite LTP only in the indicator copy."""
 
-    If the last Kite candle is still forming and the Kite quote
-    timestamp is fresh, its close is replaced by the actual LTP.
-
-    Original API OHLCV candles are never changed.
-
-    This function does not create OHLCV candles, volume, highs,
-    lows, or prices.
-    """
-
-    result = [dict(c) for c in candles]
+    result = [dict(candle) for candle in candles]
 
     metadata = {
         "live_indicator_applied": False,
@@ -332,16 +313,12 @@ def prepare_live_indicator_candles(
         "live_indicator_source": "historical_kite_close",
     }
 
-    if not result:
-        return result, metadata
-
-    if timeframe not in CANDLE_SECONDS:
+    if not result or timeframe not in CANDLE_SECONDS:
         return result, metadata
 
     if not valid_price(ltp):
         return result, metadata
 
-    # Verify that Kite supplied a recent quote timestamp.
     raw_timestamp = quote.get("timestamp")
 
     if raw_timestamp is None:
@@ -357,7 +334,6 @@ def prepare_live_indicator_candles(
 
     quote_age = now.timestamp() - quote_timestamp
 
-    # Do not calculate live indicators from stale or future quotes.
     if not (-5 <= quote_age <= 90):
         return result, metadata
 
@@ -370,8 +346,6 @@ def prepare_live_indicator_candles(
 
     current_time = now.timestamp()
 
-    # The last candle must be the currently forming candle.
-    # Never overwrite a completed historical candle with LTP.
     candle_is_forming = (
         candle_time <= current_time < candle_time + step
     )
@@ -379,8 +353,6 @@ def prepare_live_indicator_candles(
     if not candle_is_forming:
         return result, metadata
 
-    # Replace only the close in this private indicator copy.
-    # The original OHLCV response remains unchanged.
     result[-1]["close"] = float(ltp)
 
     metadata.update({
@@ -399,17 +371,17 @@ def prepare_live_indicator_candles(
 
 def quote_metadata(quote, candles, now, timeframe):
     raw = quote.get("timestamp")
-    ts = None
+    timestamp = None
 
     if raw is not None:
         try:
-            ts = shared.provider_time(raw)
+            timestamp = shared.provider_time(raw)
         except Exception:
             pass
 
     age = (
-        now.timestamp() - ts
-        if ts is not None
+        now.timestamp() - timestamp
+        if timestamp is not None
         else None
     )
 
@@ -417,12 +389,11 @@ def quote_metadata(quote, candles, now, timeframe):
         "fresh"
         if age is not None and -5 <= age <= 90
         else "unverified"
-        if ts is None
+        if timestamp is None
         else "stale"
     )
 
     last = candles[-1]["time"]
-
     step = CANDLE_SECONDS[timeframe]
 
     candle_recent = (
@@ -430,7 +401,7 @@ def quote_metadata(quote, candles, now, timeframe):
     )
 
     return dict(
-        quote_time=ts,
+        quote_time=timestamp,
         quote_age_seconds=(
             max(0, int(age))
             if age is not None
@@ -470,9 +441,7 @@ def quote_metadata(quote, candles, now, timeframe):
 def resolve_instrument(kite, symbol, now):
     """Resolve the selected market to an actual Kite instrument."""
 
-    # NSE AND BSE INDEX INSTRUMENTS
     if symbol in INDEX_INSTRUMENTS:
-
         exchange, tradingsymbol, label = INDEX_INSTRUMENTS[symbol]
 
         instruments = exchange_instruments(
@@ -501,22 +470,15 @@ def resolve_instrument(kite, symbol, now):
                 False
             )
 
-        # Fallback: ask Kite's actual LTP endpoint for the token.
         quote_key = f"{exchange}:{tradingsymbol}"
 
         try:
             quote_result = kite.ltp([quote_key])
             quote = quote_result.get(quote_key, {})
-
             token = quote.get("instrument_token")
 
             if token:
-                return (
-                    token,
-                    quote_key,
-                    label,
-                    False
-                )
+                return token, quote_key, label, False
 
         except Exception as exc:
             print(
@@ -531,9 +493,7 @@ def resolve_instrument(kite, symbol, now):
             f"Searched the {exchange} instrument list and LTP endpoint."
         )
 
-    # NIFTY FRONT-MONTH FUTURES
     if symbol == "NIFTY_FUT":
-
         instruments = exchange_instruments(
             kite,
             "NFO",
@@ -549,14 +509,10 @@ def resolve_instrument(kite, symbol, now):
                     and item.get("instrument_type") == "FUT"
                     and item.get("exchange") == "NFO"
                     and item.get("instrument_token")
-                    and shared.expiry_date(
-                        item["expiry"]
-                    ) >= now.date()
+                    and shared.expiry_date(item["expiry"]) >= now.date()
                 )
             ],
-            key=lambda item: shared.expiry_date(
-                item["expiry"]
-            )
+            key=lambda item: shared.expiry_date(item["expiry"])
         )
 
         if not futures:
@@ -574,9 +530,7 @@ def resolve_instrument(kite, symbol, now):
             True
         )
 
-    # MCX CRUDE OIL FUTURES
     if symbol == "CRUDE":
-
         instruments = exchange_instruments(
             kite,
             "MCX",
@@ -592,14 +546,10 @@ def resolve_instrument(kite, symbol, now):
                     and item.get("instrument_type") == "FUT"
                     and item.get("exchange") == "MCX"
                     and item.get("instrument_token")
-                    and shared.expiry_date(
-                        item["expiry"]
-                    ) >= now.date()
+                    and shared.expiry_date(item["expiry"]) >= now.date()
                 )
             ],
-            key=lambda item: shared.expiry_date(
-                item["expiry"]
-            )
+            key=lambda item: shared.expiry_date(item["expiry"])
         )
 
         if not futures:
@@ -626,6 +576,90 @@ def resolve_instrument(kite, symbol, now):
 
 
 # ---------------------------------------------------------
+# HISTORY RANGE HELPERS
+# ---------------------------------------------------------
+
+def _session_open(day):
+    """Regular Indian market opening time in IST."""
+
+    return datetime(
+        day.year,
+        day.month,
+        day.day,
+        9,
+        15,
+        tzinfo=IST
+    )
+
+
+def _fetch_records(kite, token, timeframe, start, end):
+    """Fetch actual Kite candles in provider-safe date chunks."""
+
+    records = []
+
+    max_days = (
+        900
+        if timeframe in ("1D", "W")
+        else 55
+    )
+
+    cursor = start
+
+    while cursor < end:
+        chunk_end = min(
+            end,
+            cursor + timedelta(days=max_days)
+        )
+
+        records.extend(
+            kite.historical_data(
+                token,
+                cursor,
+                chunk_end,
+                INTERVALS[timeframe]
+            )
+        )
+
+        if chunk_end <= cursor:
+            break
+
+        cursor = chunk_end
+
+    return normalize_records(records)
+
+
+def _fetch_latest_session(kite, token, timeframe, now):
+    """
+    Fetch only the latest available trading session.
+    On weekends/holidays, look backwards until Kite returns candles.
+    """
+
+    if timeframe in ("1D", "W"):
+        start = now - timedelta(days=400 if timeframe == "1D" else 1900)
+        return _fetch_records(kite, token, timeframe, start, now)
+
+    for days_back in range(0, 15):
+        day = (now - timedelta(days=days_back)).date()
+        start = _session_open(day)
+
+        if start >= now:
+            continue
+
+        records = _fetch_records(
+            kite,
+            token,
+            timeframe,
+            start,
+            now
+        )
+
+        if records:
+            return records
+
+    return []
+
+
+# ---------------------------------------------------------
 # MAIN CHART DATA
 # ---------------------------------------------------------
 
@@ -633,8 +667,18 @@ def get_chart_data(
     symbol="NIFTY",
     timeframe="5m",
     count=60,
-    session=False
+    session=False,
+    before=None
 ):
+    """
+    Initial session request:
+        Fetch the latest available trading session only.
+
+    Historical request:
+        Pass before=<Unix timestamp> to fetch an earlier chunk.
+
+    `before` is wired to the API route in the next replacement step.
+    """
 
     symbol = symbol.strip().upper()
 
@@ -652,125 +696,144 @@ def get_chart_data(
             "Unsupported chart symbol or timeframe"
         )
 
+    if before is not None and timeframe in ("1D", "W"):
+        raise HTTPException(
+            422,
+            "Historical pagination currently supports intraday timeframes only."
+        )
+
     with _lock:
+        try:
+            kite = kite_client()
+            now = datetime.now(IST)
 
-        key = (symbol, timeframe)
-        cached = _cache.get(key)
+            (
+                token,
+                quote_key,
+                instrument,
+                volume_supported
+            ) = resolve_instrument(
+                kite,
+                symbol,
+                now
+            )
 
-        # Cached REST response for three seconds.
-        if (
-            cached
-            and time.monotonic() - cached[0] < 3
-        ):
-            full = cached[1]
+            history_key = (token, timeframe)
+            previous = _history_cache.get(history_key)
 
-        else:
+            if before is not None:
+                # Fetch a historical page ending before the supplied candle.
+                before_timestamp = float(before)
 
-            try:
-                kite = kite_client()
-                now = datetime.now(IST)
-
-                (
-                    token,
-                    quote_key,
-                    instrument,
-                    volume_supported
-                ) = resolve_instrument(
-                    kite,
-                    symbol,
-                    now
-                )
-
-                days = (
-                    1900
-                    if timeframe == "W"
-                    else 400
-                    if timeframe == "1D"
-                    else 55
-                )
-
-                history_key = (token, timeframe)
-                previous = _history_cache.get(history_key)
-
-                full_reload = (
-                    previous is None
-                    or time.monotonic() - previous["loaded"] >= 1800
-                )
-
-                if full_reload:
-                    start = now - timedelta(days=days)
-                    existing = {}
-                    loaded = time.monotonic()
-
-                else:
-                    step = CANDLE_SECONDS[timeframe]
-
-                    start = datetime.fromtimestamp(
-                        previous["candles"][-1]["time"] - 2 * step,
-                        IST
-                    )
-
-                    existing = {
-                        c["time"]: c
-                        for c in previous["candles"]
-                    }
-
-                    loaded = previous["loaded"]
-
-                records = []
-
-                while start < now:
-
-                    end = min(
-                        now,
-                        start + timedelta(
-                            days=900
-                            if timeframe in ("1D", "W")
-                            else 55
-                        )
-                    )
-
-                    records.extend(
-                        kite.historical_data(
-                            token,
-                            start,
-                            end,
-                            INTERVALS[timeframe]
-                        )
-                    )
-
-                    start = end
-
-                incoming = normalize_records(records)
-
-                if not incoming:
+                if not math.isfinite(before_timestamp):
                     raise HTTPException(
-                        503,
-                        "No historical candles returned by Kite. "
-                        "Check the instrument, token and historical-data access."
+                        422,
+                        "Invalid historical pagination timestamp."
                     )
 
-                existing.update({
-                    c["time"]: c
-                    for c in incoming
-                })
+                page_end = datetime.fromtimestamp(
+                    before_timestamp,
+                    IST
+                )
+
+                page_days = 7
+                page_start = page_end - timedelta(days=page_days)
+
+                # Warm-up history supports indicator calculation on
+                # the historical page. This is real Kite history.
+                warmup_start = page_start - timedelta(days=7)
+
+                warmup_records = _fetch_records(
+                    kite,
+                    token,
+                    timeframe,
+                    warmup_start,
+                    page_start
+                )
+
+                page_records = _fetch_records(
+                    kite,
+                    token,
+                    timeframe,
+                    page_start,
+                    page_end
+                )
+
+                if not page_records:
+                    raise HTTPException(
+                        404,
+                        "No older Kite candles are available for this chart."
+                    )
+
+                raw_by_time = {
+                    candle["time"]: candle
+                    for candle in warmup_records + page_records
+                }
 
                 raw = [
-                    existing[t]
-                    for t in sorted(existing)
-                    if t <= now.timestamp()
+                    raw_by_time[timestamp]
+                    for timestamp in sorted(raw_by_time)
                 ]
+
+                # Keep the page and warm-up candles together so indicators
+                # are calculated from actual historical prices.
+                candles = (
+                    weekly(raw)
+                    if timeframe == "W"
+                    else raw
+                )
+
+                is_history_page = True
+
+            else:
+                cache_key = (symbol, timeframe)
+                cached = _cache.get(cache_key)
+
+                if (
+                    cached
+                    and time.monotonic() - cached[0] < 3
+                    and not session
+                ):
+                    return intraday_session(
+                        cached[1],
+                        count=count,
+                        enabled=session
+                    )
+
+                # For a session request, fetch only the latest trading
+                # session instead of the previous 55 days.
+                if session:
+                    raw = _fetch_latest_session(
+                        kite,
+                        token,
+                        timeframe,
+                        now
+                    )
+                else:
+                    # Keep the legacy full-history behavior for callers
+                    # that have not yet switched to session-first loading.
+                    days = (
+                        1900
+                        if timeframe == "W"
+                        else 400
+                        if timeframe == "1D"
+                        else 55
+                    )
+
+                    raw = _fetch_records(
+                        kite,
+                        token,
+                        timeframe,
+                        now - timedelta(days=days),
+                        now
+                    )
 
                 if not raw:
                     raise HTTPException(
                         503,
-                        "No valid actual Kite candles"
+                        "No historical candles returned by Kite. "
+                        "Check instrument, token and historical-data access."
                     )
-
-                _history_cache[history_key] = dict(
-                    candles=raw,
-                    loaded=loaded
-                )
 
                 candles = (
                     weekly(raw)
@@ -778,162 +841,184 @@ def get_chart_data(
                     else raw
                 )
 
-                # Fetch actual current Kite quote.
-                quote_response = kite.quote([quote_key])
-                quote = quote_response.get(quote_key, {})
+                is_history_page = False
 
-                ltp = quote.get("last_price")
-                close = (quote.get("ohlc") or {}).get("close")
-
-                if not valid_price(ltp):
-                    raise HTTPException(
-                        503,
-                        "Actual Kite LTP unavailable. "
-                        "No candle-close substitution was used."
-                    )
-
-                valid_close = valid_price(close)
-
-                change = (
-                    ltp - close
-                    if valid_close
-                    else None
+            if not candles:
+                raise HTTPException(
+                    503,
+                    "No valid actual Kite candles"
                 )
 
-                full = dict(
-                    symbol=symbol,
-                    timeframe=timeframe,
-                    source="kite",
-                    data_mode=(
-                        "Actual Kite historical OHLCV + actual Kite LTP"
-                    ),
-                    instrument=instrument,
-                    instrument_token=token,
-                    quote_key=quote_key,
+            # Save only the latest-session/full response in the short cache.
+            if not is_history_page:
+                _history_cache[history_key] = {
+                    "candles": candles,
+                    "loaded": time.monotonic()
+                }
 
-                    # Original provider candles remain untouched.
+            # Fetch actual current Kite quote.
+            quote_response = kite.quote([quote_key])
+            quote = quote_response.get(quote_key, {})
+
+            ltp = quote.get("last_price")
+            close = (quote.get("ohlc") or {}).get("close")
+
+            if not valid_price(ltp):
+                raise HTTPException(
+                    503,
+                    "Actual Kite LTP unavailable. "
+                    "No candle-close substitution was used."
+                )
+
+            valid_close = valid_price(close)
+
+            change = (
+                ltp - close
+                if valid_close
+                else None
+            )
+
+            full = dict(
+                symbol=symbol,
+                timeframe=timeframe,
+                source="kite",
+                data_mode=(
+                    "Actual Kite historical OHLCV + actual Kite LTP"
+                ),
+                instrument=instrument,
+                instrument_token=token,
+                quote_key=quote_key,
+                candles=candles,
+                indicators=dict(
+                    ltp=ltp,
+                    change=(
+                        round(change, 2)
+                        if change is not None
+                        else None
+                    ),
+                    change_pct=(
+                        round(change / close * 100, 2)
+                        if change is not None
+                        else None
+                    )
+                ),
+                fetched_at=datetime.now(IST).isoformat()
+            )
+
+            # LIVE INDICATOR CALCULATION
+            indicator_candles, live_metadata = (
+                prepare_live_indicator_candles(
                     candles=candles,
-
-                    indicators=dict(
-                        ltp=ltp,
-                        change=(
-                            round(change, 2)
-                            if change is not None
-                            else None
-                        ),
-                        change_pct=(
-                            round(change / close * 100, 2)
-                            if change is not None
-                            else None
-                        )
-                    ),
-
-                    fetched_at=datetime.now(IST).isoformat()
+                    ltp=ltp,
+                    quote=quote,
+                    now=datetime.now(IST),
+                    timeframe=timeframe
                 )
+            )
 
-                # -------------------------------------------------
-                # LIVE INDICATOR CALCULATION
-                # -------------------------------------------------
+            indicator_input = dict(full)
+            indicator_input["candles"] = indicator_candles
 
-                indicator_candles, live_metadata = (
-                    prepare_live_indicator_candles(
-                        candles=candles,
-                        ltp=ltp,
-                        quote=quote,
-                        now=datetime.now(IST),
-                        timeframe=timeframe
-                    )
+            full = enrich(
+                indicator_input,
+                volume_supported=volume_supported
+            )
+
+            # Preserve original Kite OHLCV values.
+            full["candles"] = candles
+
+            full.update(live_metadata)
+
+            full["indicator_calculation"] = (
+                "Live indicators use actual Kite LTP for the "
+                "currently forming candle when quote is fresh. "
+                "Otherwise indicators use historical Kite closes."
+            )
+
+            full["telegram_calculation"] = (
+                "Telegram notifications must continue using "
+                "completed candles only."
+            )
+
+            full.update(
+                quote_metadata(
+                    quote,
+                    candles,
+                    datetime.now(IST),
+                    timeframe
                 )
+            )
 
-                # enrich() calculates EMA, WMA, MA, MACD, RSI etc.
-                # It receives the indicator-only candle copy.
-                # The original API candles are restored immediately
-                # afterwards so their OHLCV values remain authentic.
-                indicator_input = dict(full)
-                indicator_input["candles"] = indicator_candles
+            full["latest_tick"] = dict(
+                candles[-1],
+                ema9=full["indicators"]["ema9"],
+                ema21=full["indicators"]["ema21"],
+                ma8=full["indicators"]["ma8"],
+                wma8=full["indicators"]["wma8"],
+                ma_wma_signal=full["indicators"]["ma_wma_signal"]
+            )
 
-                full = enrich(
-                    indicator_input,
-                    volume_supported=volume_supported
-                )
+            full["warmup_bars"] = len(candles)
 
-                # Restore original Kite OHLCV candles.
-                full["candles"] = candles
+            full["comparison_note"] = (
+                "For comparison with TradingView, use the identical "
+                "instrument/contract, timeframe, candle session and "
+                "indicator settings. Live dashboard indicators may "
+                "use the current Kite LTP; completed-candle Telegram "
+                "signals do not."
+            )
 
-                full.update(live_metadata)
-
-                full["indicator_calculation"] = (
-                    "Live indicators use actual Kite LTP for the "
-                    "currently forming candle when quote is fresh. "
-                    "Otherwise indicators use historical Kite closes."
-                )
-
-                full["telegram_calculation"] = (
-                    "Telegram notifications must continue using "
-                    "completed candles only."
-                )
-
-                # Quote freshness metadata.
-                full.update(
-                    quote_metadata(
-                        quote,
-                        candles,
-                        datetime.now(IST),
-                        timeframe
-                    )
-                )
-
-                # Latest tick uses original Kite candle OHLCV.
-                # Indicator values can reflect the live LTP overlay.
-                full["latest_tick"] = dict(
-                    candles[-1],
-                    ema9=full["indicators"]["ema9"],
-                    ema21=full["indicators"]["ema21"],
-                    ma8=full["indicators"]["ma8"],
-                    wma8=full["indicators"]["wma8"],
-                    ma_wma_signal=full["indicators"]["ma_wma_signal"]
-                )
-
-                full["warmup_bars"] = len(candles)
-
-                full["comparison_note"] = (
-                    "For comparison with TradingView, use the identical "
-                    "instrument/contract, timeframe, candle session and "
-                    "indicator settings. Live dashboard indicators may "
-                    "use the current Kite LTP; completed-candle Telegram "
-                    "signals do not."
-                )
-
-                _cache[key] = (
+            if not is_history_page:
+                _cache[(symbol, timeframe)] = (
                     time.monotonic(),
                     full
                 )
 
-            except TokenException:
-                raise HTTPException(
-                    401,
-                    "Kite session expired. Update token and restart."
-                ) from None
+            if is_history_page:
+                # Return only the requested historical page candles.
+                # Indicator arrays retain their warm-up data for now;
+                # frontend will merge candle pages by actual timestamp.
+                page_start_timestamp = int(page_start.timestamp())
+                page_end_timestamp = int(page_end.timestamp())
 
-            except HTTPException:
-                raise
+                full["candles"] = [
+                    candle
+                    for candle in candles
+                    if page_start_timestamp <= candle["time"] < page_end_timestamp
+                ]
 
-            except Exception as exc:
-                print(
-                    "[ChartService] Chart fetch error:",
-                    symbol,
-                    str(exc)
-                )
+                full["history_page"] = True
+                full["has_more_history"] = True
 
-                raise HTTPException(
-                    503,
-                    "Actual Kite chart data unavailable; verify "
-                    "instrument mapping, token, historical-data "
-                    "access and network."
-                ) from None
+            else:
+                full["history_page"] = False
+                full["has_more_history"] = True
 
-        return intraday_session(
-            full,
-            count=count,
-            enabled=session
-        )
+            return intraday_session(
+                full,
+                count=count,
+                enabled=session and not is_history_page
+            )
+
+        except TokenException:
+            raise HTTPException(
+                401,
+                "Kite session expired. Update token and restart."
+            ) from None
+
+        except HTTPException:
+            raise
+
+        except Exception as exc:
+            print(
+                "[ChartService] Chart fetch error:",
+                symbol,
+                str(exc)
+            )
+
+            raise HTTPException(
+                503,
+                "Actual Kite chart data unavailable; verify "
+                "instrument mapping, token, historical-data "
+                "access and network."
+            ) from None

@@ -55,6 +55,22 @@ interface Point {
   color?: string;
 }
 
+interface Candle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+}
+
+interface ChartPayload {
+  source?: string;
+  candles?: Candle[];
+  indicators?: Record<string, unknown>;
+  [key: string]: any;
+}
+
 interface IndicatorCandleChartProps {
   symbol?: string;
   timeframe: string;
@@ -124,26 +140,15 @@ const colors: Record<string, string> = {
 const normalizeTimeframe = (value: string) => {
   const normalized = value.toLowerCase();
 
-  if (normalized === "1hour" || normalized === "1h") {
-    return "1H";
-  }
-
-  if (normalized === "1d") {
-    return "1D";
-  }
-
-  if (normalized === "1w" || normalized === "w") {
-    return "W";
-  }
+  if (normalized === "1hour" || normalized === "1h") return "1H";
+  if (normalized === "1d") return "1D";
+  if (normalized === "1w" || normalized === "w") return "W";
 
   return normalized;
 };
 
 const getNumber = (value: unknown): number | null => {
-  if (
-    typeof value !== "number" ||
-    !Number.isFinite(value)
-  ) {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
     return null;
   }
 
@@ -172,10 +177,7 @@ const getLastTwoValues = (
   points: unknown
 ): { previous: number | null; current: number | null } => {
   if (!Array.isArray(points)) {
-    return {
-      previous: null,
-      current: null
-    };
+    return { previous: null, current: null };
   }
 
   const validPoints = points.filter(
@@ -190,10 +192,7 @@ const getLastTwoValues = (
   if (validPoints.length < 2) {
     return {
       previous: null,
-      current:
-        validPoints.length === 1
-          ? validPoints[0].value
-          : null
+      current: validPoints.length === 1 ? validPoints[0].value : null
     };
   }
 
@@ -201,6 +200,130 @@ const getLastTwoValues = (
     previous: validPoints[validPoints.length - 2].value,
     current: validPoints[validPoints.length - 1].value
   };
+};
+
+const normalizeCandles = (items: unknown): Candle[] => {
+  if (!Array.isArray(items)) return [];
+
+  const byTime = new Map<number, Candle>();
+
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+
+    const time = Number(item.time);
+    const open = Number(item.open);
+    const high = Number(item.high);
+    const low = Number(item.low);
+    const close = Number(item.close);
+
+    if (
+      !Number.isFinite(time) ||
+      !Number.isFinite(open) ||
+      !Number.isFinite(high) ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(close)
+    ) {
+      continue;
+    }
+
+    byTime.set(time, {
+      time,
+      open,
+      high,
+      low,
+      close,
+      volume: Number.isFinite(Number(item.volume))
+        ? Number(item.volume)
+        : undefined
+    });
+  }
+
+  return [...byTime.values()].sort((a, b) => a.time - b.time);
+};
+
+const mergeCandles = (
+  existing: Candle[],
+  incoming: Candle[]
+): Candle[] => {
+  return normalizeCandles([...existing, ...incoming]);
+};
+
+const mergePoints = (existing: unknown, incoming: unknown): Point[] => {
+  const byTime = new Map<number, Point>();
+
+  const add = (items: unknown) => {
+    if (!Array.isArray(items)) return;
+
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+
+      const time = Number(item.time);
+      const value = Number(item.value);
+
+      if (!Number.isFinite(time) || !Number.isFinite(value)) continue;
+
+      byTime.set(time, {
+        time,
+        value,
+        ...(typeof item.color === "string" ? { color: item.color } : {})
+      });
+    }
+  };
+
+  add(existing);
+  add(incoming);
+
+  return [...byTime.values()].sort((a, b) => a.time - b.time);
+};
+
+const mergePayload = (
+  existing: ChartPayload | null,
+  incoming: ChartPayload
+): ChartPayload => {
+  if (!existing) {
+    return {
+      ...incoming,
+      candles: normalizeCandles(incoming.candles)
+    };
+  }
+
+  const merged: ChartPayload = {
+    ...existing,
+    ...incoming,
+    candles: mergeCandles(
+      existing.candles || [],
+      incoming.candles || []
+    )
+  };
+
+  const keys = new Set([
+    ...Object.keys(existing),
+    ...Object.keys(incoming)
+  ]);
+
+  for (const key of keys) {
+    if (
+      key === "candles" ||
+      key === "indicators" ||
+      key === "option_contract"
+    ) {
+      continue;
+    }
+
+    const oldValue = existing[key];
+    const newValue = incoming[key];
+
+    if (Array.isArray(oldValue) || Array.isArray(newValue)) {
+      merged[key] = mergePoints(oldValue, newValue);
+    }
+  }
+
+  merged.indicators = {
+    ...(existing.indicators || {}),
+    ...(incoming.indicators || {})
+  };
+
+  return merged;
 };
 
 export default function IndicatorCandleChart({
@@ -284,9 +407,7 @@ export default function IndicatorCandleChart({
   }, [marketSymbol]);
 
   useEffect(() => {
-    setSelectedTimeframe(
-      normalizeTimeframe(timeframe || "15m")
-    );
+    setSelectedTimeframe(normalizeTimeframe(timeframe || "15m"));
   }, [timeframe]);
 
   useEffect(() => {
@@ -325,7 +446,6 @@ export default function IndicatorCandleChart({
 
     const chart = createChart(host.current, {
       autoSize: true,
-
       layout: {
         background: {
           type: ColorType.Solid,
@@ -334,20 +454,16 @@ export default function IndicatorCandleChart({
         textColor: "#9cb0c6",
         fontSize: 10
       },
-
       grid: {
         vertLines: { color: "#12283a" },
         horzLines: { color: "#12283a" }
       },
-
       rightPriceScale: {
         borderColor: "#1b3447"
       },
-
       timeScale: {
         timeVisible: true,
         borderColor: "#1b3447",
-
         tickMarkFormatter: (t: Time) =>
           new Date(Number(t) * 1000).toLocaleTimeString(
             "en-IN",
@@ -359,7 +475,6 @@ export default function IndicatorCandleChart({
             }
           )
       },
-
       localization: {
         timeFormatter: (t: Time) =>
           new Date(Number(t) * 1000).toLocaleString(
@@ -369,29 +484,26 @@ export default function IndicatorCandleChart({
       }
     });
 
-    const candles = chart.addSeries(
-      CandlestickSeries,
-      {
-        upColor: "#00d6a3",
-        downColor: "#ff4566",
-        wickUpColor: "#00d6a3",
-        wickDownColor: "#ff4566",
-        borderVisible: false,
-        priceLineVisible: false
-      }
-    );
+    const candles = chart.addSeries(CandlestickSeries, {
+      upColor: "#00d6a3",
+      downColor: "#ff4566",
+      wickUpColor: "#00d6a3",
+      wickDownColor: "#ff4566",
+      borderVisible: false,
+      priceLineVisible: false
+    });
 
     let quoteLine:
       ReturnType<typeof candles.createPriceLine> | undefined;
 
     const lines: Record<string, ISeriesApi<"Line">> = {};
 
-    const addLine = (key: string, pane = 0) => {
+    const addLine = (lineKey: string, pane = 0) => {
       const series = chart.addSeries(
         LineSeries,
         {
-          title: key.toUpperCase(),
-          color: colors[key] || "#aabbcc",
+          title: lineKey.toUpperCase(),
+          color: colors[lineKey] || "#aabbcc",
           lineWidth: 1,
           priceLineVisible: false,
           lastValueVisible: true
@@ -399,14 +511,12 @@ export default function IndicatorCandleChart({
         pane
       );
 
-      lines[key] = series;
+      lines[lineKey] = series;
       return series;
     };
 
     for (const name of ["MA8", "WMA8"]) {
-      if (enabled.includes(name)) {
-        addLine(fields[name]);
-      }
+      if (enabled.includes(name)) addLine(fields[name]);
     }
 
     for (const name of [
@@ -416,18 +526,12 @@ export default function IndicatorCandleChart({
       "EMA200",
       "VWAP"
     ]) {
-      if (enabled.includes(name)) {
-        addLine(fields[name]);
-      }
+      if (enabled.includes(name)) addLine(fields[name]);
     }
 
     if (enabled.includes("Bollinger")) {
-      for (const key of [
-        "bb_upper",
-        "bb_middle",
-        "bb_lower"
-      ]) {
-        addLine(key);
+      for (const lineKey of ["bb_upper", "bb_middle", "bb_lower"]) {
+        addLine(lineKey);
       }
     }
 
@@ -449,10 +553,7 @@ export default function IndicatorCandleChart({
 
       rsi.applyOptions({
         autoscaleInfoProvider: () => ({
-          priceRange: {
-            minValue: 0,
-            maxValue: 100
-          }
+          priceRange: { minValue: 0, maxValue: 100 }
         })
       });
     }
@@ -473,9 +574,7 @@ export default function IndicatorCandleChart({
       );
     }
 
-    if (enabled.includes("ATR")) {
-      addLine("atr14", pane++);
-    }
+    if (enabled.includes("ATR")) addLine("atr14", pane++);
 
     if (enabled.includes("MFI")) {
       const mfi = addLine("mfi14", pane++);
@@ -493,17 +592,12 @@ export default function IndicatorCandleChart({
 
       mfi.applyOptions({
         autoscaleInfoProvider: () => ({
-          priceRange: {
-            minValue: 0,
-            maxValue: 100
-          }
+          priceRange: { minValue: 0, maxValue: 100 }
         })
       });
     }
 
-    if (enabled.includes("PVT")) {
-      addLine("pvt", pane++);
-    }
+    if (enabled.includes("PVT")) addLine("pvt", pane++);
 
     const volume = enabled.includes("Volume")
       ? chart.addSeries(
@@ -522,16 +616,21 @@ export default function IndicatorCandleChart({
       p.setHeight(i === 0 ? 280 : 110);
     });
 
-    const scroll = attachChartScrollbar(
-      chart,
-      scrollHost.current
-    );
+    const scroll = attachChartScrollbar(chart, scrollHost.current);
 
     let active = true;
     let loaded = false;
-
+    let historyLoading = false;
+    let historyExhausted = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
+
+    let accumulatedData: ChartPayload | null = null;
+    let oldestLoadedTime: number | null = null;
+    let lastHistoryRequestTime = 0;
+
+    const HISTORY_TRIGGER_DISTANCE = 12;
+    const HISTORY_REQUEST_GAP = 1000;
 
     setStats(null);
     setFeed(null);
@@ -545,6 +644,273 @@ export default function IndicatorCandleChart({
       `Loading ${contractLabel} Kite candles and indicators…`
     );
 
+    const buildParams = (
+      before?: number,
+      session = false
+    ) => {
+      const params = new URLSearchParams({
+        symbol: isOptionChart ? marketSymbol : effectiveInstrument,
+        timeframe: selectedTimeframe,
+        count: "1000",
+        session: session ? "true" : "false"
+      });
+
+      if (isOptionChart) {
+        params.set("expiry", expiry);
+        params.set("strike", String(chartStrike));
+        params.set("option_type", optionType);
+      }
+
+      if (before !== undefined) {
+        params.set("before", String(before));
+      }
+
+      return params;
+    };
+
+    const endpoint = isOptionChart
+      ? "/api/chart/option-candles"
+      : "/api/chart/candles";
+
+    const validateResponse = (
+      data: ChartPayload
+    ) => {
+      if (
+        data.source !== "kite" ||
+        !Array.isArray(data.candles) ||
+        data.candles.length === 0
+      ) {
+        throw new Error("Actual Kite candles required");
+      }
+
+      if (
+        data.symbol &&
+        String(data.symbol).toUpperCase() !==
+        (isOptionChart
+          ? marketSymbol
+          : effectiveInstrument).toUpperCase()
+      ) {
+        throw new Error(
+          `Received ${data.symbol} data while ${contractLabel} is selected.`
+        );
+      }
+
+      if (isOptionChart) {
+        const returnedStrike = Number(
+          data.option_contract?.strike ?? data.selected_strike
+        );
+
+        const returnedType = String(
+          data.option_contract?.option_type ??
+          data.selected_option_type ??
+          ""
+        ).toUpperCase();
+
+        if (
+          returnedStrike !== chartStrike ||
+          returnedType !== optionType
+        ) {
+          throw new Error(
+            `Backend returned a different option contract. Expected ${chartStrike} ${optionType}.`
+          );
+        }
+      }
+    };
+
+    const withSession = (points: unknown): Point[] => {
+      if (!Array.isArray(points)) return [];
+
+      return points
+        .filter(
+          (p): p is Point =>
+            !!p &&
+            typeof p === "object" &&
+            Number.isFinite(Number(p.time)) &&
+            Number.isFinite(Number(p.value))
+        )
+        .map(p => ({
+          ...p,
+          time: Number(p.time)
+        }));
+    };
+
+    const renderAccumulatedData = (
+      preserveRange: boolean,
+      prependCount = 0
+    ) => {
+      if (!accumulatedData) return;
+
+      const bars = normalizeCandles(accumulatedData.candles);
+
+      if (!bars.length) return;
+
+      const oldRange = preserveRange
+        ? chart.timeScale().getVisibleLogicalRange()
+        : null;
+
+      candles.setData(
+        bars.map(c => ({
+          ...c,
+          time: c.time as UTCTimestamp
+        }))
+      );
+
+      for (const [lineKey, series] of Object.entries(lines)) {
+        series.setData(
+          withSession(accumulatedData?.[lineKey]).map(p => ({
+            ...p,
+            time: p.time as UTCTimestamp
+          }))
+        );
+      }
+
+      macdHistogram?.setData(
+        withSession(accumulatedData.macd_histogram).map(p => ({
+          ...p,
+          time: p.time as UTCTimestamp,
+          color: p.value >= 0 ? "#00b895" : "#ff4566"
+        }))
+      );
+
+      volume?.setData(
+        withSession(accumulatedData.volume).map(p => ({
+          ...p,
+          time: p.time as UTCTimestamp,
+          color: p.color || "#26a69a"
+        }))
+      );
+
+      scroll.setExtent(bars.length);
+
+      if (!loaded) {
+        if (range.current) {
+          chart.timeScale().setVisibleLogicalRange(range.current);
+        } else {
+          scroll.showWindow(bars.length - 1, 60);
+        }
+
+        loaded = true;
+      } else if (oldRange) {
+        // When older bars are prepended, move the logical range forward
+        // by exactly the number of newly inserted bars. This keeps the
+        // same candles in the visible chart window.
+        const shift = Math.max(0, prependCount);
+
+        chart.timeScale().setVisibleLogicalRange({
+          from: oldRange.from + shift,
+          to: oldRange.to + shift
+        });
+      }
+
+      oldestLoadedTime = bars[0].time;
+    };
+
+    const fetchHistory = async () => {
+      if (
+        !active ||
+        historyLoading ||
+        historyExhausted ||
+        oldestLoadedTime === null
+      ) {
+        return;
+      }
+
+      const nowMs = Date.now();
+
+      if (nowMs - lastHistoryRequestTime < HISTORY_REQUEST_GAP) {
+        return;
+      }
+
+      historyLoading = true;
+      lastHistoryRequestTime = nowMs;
+
+      const beforeTime = oldestLoadedTime - 1;
+      const historyController = new AbortController();
+
+      const historyTimeout = setTimeout(
+        () => historyController.abort(),
+        20000
+      );
+
+      try {
+        const params = buildParams(beforeTime, false);
+
+        const response = await fetch(
+          apiUrl(`${endpoint}?${params.toString()}`),
+          { signal: historyController.signal }
+        );
+
+        const data: ChartPayload = await response.json();
+
+        if (!response.ok) {
+          throw new Error(
+            typeof data.detail === "string"
+              ? data.detail
+              : "Historical candles unavailable"
+          );
+        }
+
+        validateResponse(data);
+
+        if (!active) return;
+
+        const incomingCandles = normalizeCandles(data.candles);
+        const previousOldest = oldestLoadedTime;
+
+        const olderCandles = incomingCandles.filter(
+          candle => candle.time < (previousOldest ?? Infinity)
+        );
+
+        if (!olderCandles.length) {
+          historyExhausted = true;
+          return;
+        }
+
+        const oldTotal = normalizeCandles(
+          accumulatedData?.candles
+        ).length;
+
+        accumulatedData = mergePayload(accumulatedData, data);
+
+        const newTotal = normalizeCandles(
+          accumulatedData?.candles
+        ).length;
+
+        const addedCount = Math.max(0, newTotal - oldTotal);
+
+        renderAccumulatedData(true, addedCount);
+
+        onStatusUpdate(
+          `Kite history loaded · ${newTotal} bars · ${olderCandles.length} older bars added · scroll left for more`
+        );
+
+      } catch (error) {
+        if (
+          active &&
+          !(error instanceof Error && error.name === "AbortError")
+        ) {
+          console.warn("Historical chart loading:", error);
+        }
+      } finally {
+        clearTimeout(historyTimeout);
+        historyLoading = false;
+      }
+    };
+
+    const onVisibleRangeChanged = (visibleRange: LogicalRange | null) => {
+      if (!visibleRange || !loaded) return;
+
+      range.current = visibleRange;
+
+      if (visibleRange.from <= HISTORY_TRIGGER_DISTANCE) {
+        void fetchHistory();
+      }
+    };
+
+    chart.timeScale().subscribeVisibleLogicalRangeChange(
+      onVisibleRangeChanged
+    );
+
     const load = async () => {
       controller = new AbortController();
       const currentController = controller;
@@ -555,35 +921,16 @@ export default function IndicatorCandleChart({
       );
 
       try {
-        // Request up to 10,000 actual Kite candles.
-        // session=false includes the full available trading-session history.
-        const params = new URLSearchParams({
-          symbol: isOptionChart ? marketSymbol : effectiveInstrument,
-          timeframe: selectedTimeframe,
-          count: "10000",
-          session: "false"
-        });
-
-        let endpoint = "/api/chart/candles";
-
-        if (isOptionChart) {
-          if (!expiry) {
-            throw new Error("Select an option expiry first.");
-          }
-
-          endpoint = "/api/chart/option-candles";
-
-          params.set("expiry", expiry);
-          params.set("strike", String(chartStrike));
-          params.set("option_type", optionType);
-        }
+        // Initial load and 3-second refresh request only the latest
+        // available trading session. Older sessions load on left scroll.
+        const params = buildParams(undefined, true);
 
         const response = await fetch(
           apiUrl(`${endpoint}?${params.toString()}`),
           { signal: currentController.signal }
         );
 
-        const data = await response.json();
+        const data: ChartPayload = await response.json();
 
         if (!response.ok) {
           throw new Error(
@@ -593,46 +940,7 @@ export default function IndicatorCandleChart({
           );
         }
 
-        if (
-          data.source !== "kite" ||
-          !Array.isArray(data.candles) ||
-          data.candles.length === 0
-        ) {
-          throw new Error("Actual Kite candles required");
-        }
-
-        if (
-          data.symbol &&
-          String(data.symbol).toUpperCase() !==
-          (isOptionChart
-            ? marketSymbol
-            : effectiveInstrument).toUpperCase()
-        ) {
-          throw new Error(
-            `Received ${data.symbol} data while ${contractLabel} is selected.`
-          );
-        }
-
-        if (isOptionChart) {
-          const returnedStrike =
-            Number(data.option_contract?.strike ?? data.selected_strike);
-
-          const returnedType =
-            String(
-              data.option_contract?.option_type ??
-              data.selected_option_type ??
-              ""
-            ).toUpperCase();
-
-          if (
-            returnedStrike !== chartStrike ||
-            returnedType !== optionType
-          ) {
-            throw new Error(
-              `Backend returned a different option contract. Expected ${chartStrike} ${optionType}.`
-            );
-          }
-        }
+        validateResponse(data);
 
         if (!active) return;
 
@@ -667,70 +975,25 @@ export default function IndicatorCandleChart({
           }
         }
 
-        const withSession = (points: Point[]) => {
-          return (points || []).map(p => ({
-            ...p,
-            time: p.time as UTCTimestamp
-          }));
-        };
+        const previousTotal = normalizeCandles(
+          accumulatedData?.candles
+        ).length;
 
-        const bars = data.candles.map(
-          (c: {
-            time: number;
-            open: number;
-            high: number;
-            low: number;
-            close: number;
-          }) => ({
-            ...c,
-            time: c.time as UTCTimestamp
-          })
-        );
+        accumulatedData = mergePayload(accumulatedData, data);
 
-        candles.setData(bars);
+        const updatedTotal = normalizeCandles(
+          accumulatedData?.candles
+        ).length;
 
-        for (const [lineKey, series] of Object.entries(lines)) {
-          series.setData(
-            withSession(data[lineKey] || [])
-          );
-        }
+        // Regular polling updates existing candles and appends new ones.
+        // It does not discard historical pages already loaded by scrolling.
+        renderAccumulatedData(loaded);
 
-        macdHistogram?.setData(
-          withSession(
-            (data.macd_histogram || []).map((p: Point) => ({
-              ...p,
-              color: p.value >= 0 ? "#00b895" : "#ff4566"
-            }))
-          )
-        );
+        const bars = normalizeCandles(accumulatedData.candles);
 
-        volume?.setData(
-          withSession(
-            (data.volume || []).map((p: Point) => ({
-              ...p,
-              color: p.color || "#26a69a"
-            }))
-          )
-        );
-
-        const total = bars.length;
-
-        scroll.setExtent(total);
-
-        if (!loaded) {
-          if (range.current) {
-            chart.timeScale().setVisibleLogicalRange(range.current);
-          } else {
-            scroll.showWindow(total - 1, 60);
-          }
-
-          loaded = true;
-        }
-
-        // PVT previous values.
-        const pvtPoints = getLastTwoValues(data.pvt);
+        const pvtPoints = getLastTwoValues(accumulatedData.pvt);
         const pvtSignalPoints = getLastTwoValues(
-          data.pvt_signal_line
+          accumulatedData.pvt_signal_line
         );
 
         const pvtPrevious =
@@ -741,7 +1004,6 @@ export default function IndicatorCandleChart({
           getNumber(data.indicators?.pvt_signal_line_previous) ??
           pvtSignalPoints.previous;
 
-        // Separate 15-minute trend.
         let trend15Ema9: number | null = null;
         let trend15Ema21: number | null = null;
 
@@ -750,7 +1012,7 @@ export default function IndicatorCandleChart({
           trend15Ema21 = getNumber(data.indicators?.ema21);
         } else {
           try {
-            const trendParams = new URLSearchParams(params);
+            const trendParams = buildParams(undefined, true);
             trendParams.set("timeframe", "15m");
 
             const trendResponse = await fetch(
@@ -759,7 +1021,8 @@ export default function IndicatorCandleChart({
             );
 
             if (trendResponse.ok) {
-              const trendData = await trendResponse.json();
+              const trendData: ChartPayload =
+                await trendResponse.json();
 
               const validTrendResponse =
                 trendData.source === "kite" &&
@@ -826,12 +1089,12 @@ export default function IndicatorCandleChart({
         );
 
         const chartMa8 = getIndicatorValueAtTime(
-          data.ma8,
+          accumulatedData.ma8,
           latestCandleTime
         );
 
         const chartWma8 = getIndicatorValueAtTime(
-          data.wma8,
+          accumulatedData.wma8,
           latestCandleTime
         );
 
@@ -840,11 +1103,17 @@ export default function IndicatorCandleChart({
         );
 
         const previousChartMa8 = Number.isFinite(previousCandleTime)
-          ? getIndicatorValueAtTime(data.ma8, previousCandleTime)
+          ? getIndicatorValueAtTime(
+            accumulatedData.ma8,
+            previousCandleTime
+          )
           : null;
 
         const previousChartWma8 = Number.isFinite(previousCandleTime)
-          ? getIndicatorValueAtTime(data.wma8, previousCandleTime)
+          ? getIndicatorValueAtTime(
+            accumulatedData.wma8,
+            previousCandleTime
+          )
           : null;
 
         let crossoverDirection: "BULLISH" | "BEARISH" | "NONE" = "NONE";
@@ -869,6 +1138,7 @@ export default function IndicatorCandleChart({
         }
 
         const quoteTime = getNumber(data.quote_time);
+
         const quoteIsFresh =
           quoteStatus === "fresh" &&
           quoteTime !== null &&
@@ -885,7 +1155,7 @@ export default function IndicatorCandleChart({
           crossoverDirection !== "NONE";
 
         const value: ChartStats = {
-          ...data.indicators,
+          ...(data.indicators as Record<string, any>),
           ma8: chartMa8,
           wma8: chartWma8,
           ma8_previous: previousChartMa8,
@@ -917,6 +1187,10 @@ export default function IndicatorCandleChart({
           })} IST · refresh 3s`
         );
 
+        // Keep these values available for debugging without changing UI.
+        void previousTotal;
+        void updatedTotal;
+
       } catch (e) {
         if (active) {
           setStats(null);
@@ -930,10 +1204,10 @@ export default function IndicatorCandleChart({
           onIndicatorsUpdate(null);
 
           onStatusUpdate(
-            `UNAVAILABLE / STALE · ${e instanceof Error ? e.message : "Chart failed"}`
+            `UNAVAILABLE / STALE · ${e instanceof Error ? e.message : "Chart failed"
+            }`
           );
         }
-
       } finally {
         clearTimeout(timeout);
 
@@ -948,8 +1222,11 @@ export default function IndicatorCandleChart({
     return () => {
       active = false;
 
-      range.current =
-        chart.timeScale().getVisibleLogicalRange();
+      range.current = chart.timeScale().getVisibleLogicalRange();
+
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(
+        onVisibleRangeChanged
+      );
 
       clearTimeout(timer);
       controller?.abort();
@@ -983,7 +1260,6 @@ export default function IndicatorCandleChart({
   return (
     <>
       <div className="candle-indicator-controls">
-
         <select
           aria-label="Chart instrument"
           value={effectiveInstrument}

@@ -1,3 +1,4 @@
+
 """Kite OHLCV chart data for an individually selected listed option contract.
 
 All candles, prices and traded volumes come from Kite. No synthetic data is used.
@@ -6,6 +7,7 @@ All candles, prices and traded volumes come from Kite. No synthetic data is used
 import logging
 import math
 import time
+
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 
@@ -25,6 +27,7 @@ from .option_chain import OPTION_EXCHANGE, listed
 
 
 IST = timezone(timedelta(hours=5, minutes=30))
+
 _cache = {}
 _history_cache = {}
 _lock = Lock()
@@ -38,6 +41,7 @@ def _parse_expiry(value):
         return value.date() if isinstance(value, datetime) else value
 
     text = str(value).strip().upper()
+
     for fmt in ("%Y-%m-%d", "%d-%b-%Y"):
         try:
             return datetime.strptime(text, fmt).date()
@@ -63,6 +67,125 @@ def _step_seconds(timeframe):
     }[timeframe]
 
 
+def _session_open(day):
+    return datetime(
+        day.year,
+        day.month,
+        day.day,
+        9,
+        15,
+        tzinfo=IST
+    )
+
+
+def _fetch_records(kite, token, timeframe, start, end):
+    """Fetch and validate actual Kite candles in safe date chunks."""
+
+    records = []
+    max_days = 900 if timeframe in ("1D", "W") else 55
+    cursor = start
+
+    while cursor < end:
+        chunk_end = min(
+            end,
+            cursor + timedelta(days=max_days)
+        )
+
+        records.extend(
+            kite.historical_data(
+                int(token),
+                cursor,
+                chunk_end,
+                INTERVALS[timeframe]
+            )
+        )
+
+        if chunk_end <= cursor:
+            break
+
+        cursor = chunk_end
+
+    return normalize_records(records)
+
+
+def _fetch_latest_session(kite, token, timeframe, now):
+    """
+    Fetch the latest available regular trading session.
+    Weekend/holiday requests fall back to the most recent session
+    for which Kite returns candles.
+    """
+
+    if timeframe in ("1D", "W"):
+        lookback = 400 if timeframe == "1D" else 1900
+
+        return _fetch_records(
+            kite,
+            token,
+            timeframe,
+            now - timedelta(days=lookback),
+            now
+        )
+
+    for days_back in range(15):
+        day = (now - timedelta(days=days_back)).date()
+        start = _session_open(day)
+
+        if start >= now:
+            continue
+
+        records = _fetch_records(
+            kite,
+            token,
+            timeframe,
+            start,
+            now
+        )
+
+        if records:
+            return records
+
+    return []
+
+
+def _trim_time_series_fields(data, start_timestamp, end_timestamp):
+    """
+    Keep candle-aligned indicator arrays restricted to the requested
+    historical page. Fields without candle timestamps are preserved.
+    """
+
+    result = dict(data)
+
+    candle_times = {
+        candle["time"]
+        for candle in result.get("candles", [])
+        if start_timestamp <= candle["time"] < end_timestamp
+    }
+
+    for key, value in list(result.items()):
+        if not isinstance(value, list) or not value:
+            continue
+
+        if not all(
+            isinstance(item, dict) and "time" in item
+            for item in value
+        ):
+            continue
+
+        result[key] = [
+            item
+            for item in value
+            if item["time"] in candle_times
+        ]
+
+    result["candles"] = [
+        candle
+        for candle in result.get("candles", [])
+        if start_timestamp <= candle["time"] < end_timestamp
+    ]
+
+    return result
+
+
 def get_option_chart_data(
     symbol="NIFTY",
     expiry=None,
@@ -71,6 +194,7 @@ def get_option_chart_data(
     timeframe="15m",
     count=1000,
     session=True,
+    before=None,
 ):
     """Return actual Kite candles and indicators for one listed option."""
 
@@ -86,11 +210,27 @@ def get_option_chart_data(
     if timeframe not in INTERVALS:
         raise HTTPException(422, "Unsupported chart timeframe.")
 
-    if not isinstance(strike, (int, float)) or isinstance(strike, bool) or not math.isfinite(strike) or strike <= 0:
+    if (
+        not isinstance(strike, (int, float))
+        or isinstance(strike, bool)
+        or not math.isfinite(strike)
+        or strike <= 0
+    ):
         raise HTTPException(422, "A valid option strike is required.")
 
-    if not 20 <= int(count) <= 1000:
+    try:
+        count = int(count)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "Invalid candle count.") from None
+
+    if not 20 <= count <= 1000:
         raise HTTPException(422, "count must be between 20 and 1000.")
+
+    if before is not None and timeframe in ("1D", "W"):
+        raise HTTPException(
+            422,
+            "Historical pagination currently supports intraday timeframes only."
+        )
 
     selected_expiry = _parse_expiry(expiry)
     strike = float(strike)
@@ -98,26 +238,14 @@ def get_option_chart_data(
 
     with _lock:
         now = datetime.now(IST)
-        cache_key = (
-            symbol,
-            selected_expiry.isoformat(),
-            strike,
-            option_type,
-            timeframe,
-            int(count),
-            bool(session),
-        )
-
-        cached = _cache.get(cache_key)
-        if cached and time.monotonic() - cached[0] < 3:
-            return cached[1]
 
         try:
             kite = shared.kite_client()
             contracts = listed(kite, symbol, now)
 
             matches = [
-                row for row in contracts
+                row
+                for row in contracts
                 if (
                     shared.expiry_date(row["expiry"]) == selected_expiry
                     and row.get("instrument_type") == option_type
@@ -148,81 +276,130 @@ def get_option_chart_data(
                     "Kite did not return a valid instrument token for this option.",
                 )
 
+            token = int(token)
             quote_key = f"{contract_exchange}:{tradingsymbol}"
-            history_key = (int(token), timeframe)
+
+            history_key = (token, timeframe)
             previous = _history_cache.get(history_key)
 
-            full_reload = (
-                previous is None
-                or not previous.get("candles")
-                or time.monotonic() - previous["loaded"] >= 1800
-            )
+            is_history_page = before is not None
 
-            if full_reload:
-                lookback_days = (
-                    1900 if timeframe == "W"
-                    else 400 if timeframe == "1D"
-                    else 55
-                )
-                start = now - timedelta(days=lookback_days)
-                existing = {}
-                loaded_at = time.monotonic()
-            else:
-                step = _step_seconds(timeframe)
-                existing = {
-                    candle["time"]: candle
-                    for candle in previous["candles"]
-                }
-                start = datetime.fromtimestamp(
-                    previous["candles"][-1]["time"] - 2 * step,
-                    IST,
-                )
-                loaded_at = previous["loaded"]
+            if is_history_page:
+                try:
+                    before_timestamp = float(before)
+                except (TypeError, ValueError):
+                    raise HTTPException(
+                        422,
+                        "Invalid historical pagination timestamp."
+                    ) from None
 
-            records = []
-            # Kite intraday requests are deliberately kept below 60 days.
-            while start < now:
-                end = min(
-                    now,
-                    start + timedelta(
-                        days=55 if timeframe not in ("1D", "W") else 900
-                    ),
-                )
-                records.extend(
-                    kite.historical_data(
-                        int(token),
-                        start,
-                        end,
-                        INTERVALS[timeframe],
+                if not math.isfinite(before_timestamp):
+                    raise HTTPException(
+                        422,
+                        "Invalid historical pagination timestamp."
                     )
-                )
-                if end <= start:
-                    break
-                start = end
 
-            incoming = normalize_records(records)
-            if not incoming and not existing:
-                raise HTTPException(
-                    503,
-                    "Kite returned no historical candles for the selected option contract.",
+                page_end = datetime.fromtimestamp(
+                    before_timestamp,
+                    IST
                 )
 
-            existing.update({candle["time"]: candle for candle in incoming})
-            raw_candles = [
-                existing[timestamp]
-                for timestamp in sorted(existing)
-                if timestamp <= now.timestamp()
-            ]
+                page_start = page_end - timedelta(days=7)
+                warmup_start = page_start - timedelta(days=7)
+
+                warmup_records = _fetch_records(
+                    kite,
+                    token,
+                    timeframe,
+                    warmup_start,
+                    page_start
+                )
+
+                page_records = _fetch_records(
+                    kite,
+                    token,
+                    timeframe,
+                    page_start,
+                    page_end
+                )
+
+                if not page_records:
+                    raise HTTPException(
+                        404,
+                        "No older Kite candles are available for this option contract."
+                    )
+
+                raw_by_time = {
+                    candle["time"]: candle
+                    for candle in warmup_records + page_records
+                }
+
+                raw_candles = [
+                    raw_by_time[timestamp]
+                    for timestamp in sorted(raw_by_time)
+                ]
+
+            else:
+                cache_key = (
+                    symbol,
+                    selected_expiry.isoformat(),
+                    strike,
+                    option_type,
+                    timeframe,
+                    count,
+                    bool(session),
+                )
+
+                cached = _cache.get(cache_key)
+
+                if cached and time.monotonic() - cached[0] < 3:
+                    return cached[1]
+
+                if session:
+                    raw_candles = _fetch_latest_session(
+                        kite,
+                        token,
+                        timeframe,
+                        now
+                    )
+
+                else:
+                    lookback_days = (
+                        1900 if timeframe == "W"
+                        else 400 if timeframe == "1D"
+                        else 55
+                    )
+
+                    raw_candles = _fetch_records(
+                        kite,
+                        token,
+                        timeframe,
+                        now - timedelta(days=lookback_days),
+                        now
+                    )
+
+                if not raw_candles:
+                    raise HTTPException(
+                        503,
+                        "Kite returned no historical candles for the selected option contract.",
+                    )
+
+                _history_cache[history_key] = {
+                    "candles": raw_candles,
+                    "loaded": time.monotonic(),
+                }
 
             if not raw_candles:
-                raise HTTPException(503, "No valid Kite candles are available.")
+                raise HTTPException(
+                    503,
+                    "No valid Kite candles are available."
+                )
 
-            _history_cache[history_key] = {
-                "candles": raw_candles,
-                "loaded": loaded_at,
-            }
-
-            candles = weekly(raw_candles) if timeframe == "W" else raw_candles
+            candles = (
+                weekly(raw_candles)
+                if timeframe == "W"
+                else raw_candles
+            )
 
             quote_response = kite.quote([quote_key])
             quote = quote_response.get(quote_key, {})
@@ -240,17 +417,24 @@ def get_option_chart_data(
                 )
 
             previous_close = (quote.get("ohlc") or {}).get("close")
+
             valid_previous_close = (
                 isinstance(previous_close, (int, float))
                 and not isinstance(previous_close, bool)
                 and math.isfinite(previous_close)
                 and previous_close > 0
             )
-            change = ltp - previous_close if valid_previous_close else None
+
+            change = (
+                ltp - previous_close
+                if valid_previous_close
+                else None
+            )
 
             instrument_label = (
                 f"{symbol} {strike:g} {option_type} · "
-                f"{selected_expiry.strftime('%d-%b-%Y').upper()} · {contract_exchange}"
+                f"{selected_expiry.strftime('%d-%b-%Y').upper()} · "
+                f"{contract_exchange}"
             )
 
             full = {
@@ -259,7 +443,7 @@ def get_option_chart_data(
                 "source": "kite",
                 "data_mode": "Actual Kite option-contract OHLCV + live quote",
                 "instrument": instrument_label,
-                "instrument_token": int(token),
+                "instrument_token": token,
                 "quote_key": quote_key,
                 "option_contract": {
                     "symbol": symbol,
@@ -275,22 +459,33 @@ def get_option_chart_data(
                 "candles": candles,
                 "indicators": {
                     "ltp": float(ltp),
-                    "change": round(change, 2) if change is not None else None,
+                    "change": (
+                        round(change, 2)
+                        if change is not None
+                        else None
+                    ),
                     "change_pct": (
                         round(change / previous_close * 100, 2)
-                        if change is not None else None
+                        if change is not None
+                        else None
                     ),
                 },
                 "fetched_at": now.isoformat(),
             }
 
-            # Listed CE/PE contracts have actual traded volume.
-            # enrich() still reports unavailable volume-derived fields
-            # when Kite's returned candles contain no positive volume.
             full = enrich(full, volume_supported=True)
-            full.update(quote_metadata(quote, candles, now, timeframe))
+
+            full.update(
+                quote_metadata(
+                    quote,
+                    candles,
+                    now,
+                    timeframe
+                )
+            )
 
             indicators = full["indicators"]
+
             full["latest_tick"] = dict(
                 candles[-1],
                 ema9=indicators.get("ema9"),
@@ -299,19 +494,43 @@ def get_option_chart_data(
                 wma8=indicators.get("wma8"),
                 ma_wma_signal=indicators.get("ma_wma_signal"),
             )
+
             full["warmup_bars"] = len(candles)
+
             full["comparison_note"] = (
                 "All chart prices and volume are from the selected listed option contract. "
                 "Indicators are calculated from its own Kite OHLCV candles."
             )
 
+            if is_history_page:
+                page_start_timestamp = int(page_start.timestamp())
+                page_end_timestamp = int(page_end.timestamp())
+
+                full = _trim_time_series_fields(
+                    full,
+                    page_start_timestamp,
+                    page_end_timestamp
+                )
+
+                full["history_page"] = True
+                full["has_more_history"] = True
+
+                return full
+
             result = intraday_session(
                 full,
-                count=int(count),
+                count=count,
                 enabled=bool(session),
             )
 
-            _cache[cache_key] = (time.monotonic(), result)
+            result["history_page"] = False
+            result["has_more_history"] = True
+
+            _cache[cache_key] = (
+                time.monotonic(),
+                result
+            )
+
             return result
 
         except TokenException:
@@ -319,9 +538,11 @@ def get_option_chart_data(
                 401,
                 "Kite session expired. Login again and restart the backend.",
             ) from None
+
         except HTTPException:
             raise
-        except Exception as exc:
+
+        except Exception:
             logging.exception(
                 "Option chart fetch failed: %s %s %s %s",
                 symbol,
@@ -329,6 +550,7 @@ def get_option_chart_data(
                 strike,
                 option_type,
             )
+
             raise HTTPException(
                 503,
                 "Actual Kite option-chart data unavailable. Check contract listing, "

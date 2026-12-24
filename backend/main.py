@@ -721,11 +721,13 @@ def chart_candles(
 
     count: int = Query(
         60,
-        ge=20,
+        ge=2,
         le=10000,
     ),
 
     session: bool = Query(False),
+
+    before: Optional[float] = Query(None),
 
 ):
 
@@ -734,6 +736,7 @@ def chart_candles(
         timeframe=timeframe,
         count=count,
         session=session,
+        before=before,
     )
 
     token = data.get("instrument_token")
@@ -743,20 +746,33 @@ def chart_candles(
 
     return data
 
-
 # ---------------------------------------------------------
 # SELECTED OPTION CONTRACT CHART
 # ---------------------------------------------------------
 
 @app.get("/api/chart/option-candles")
 def option_chart_candles(
+
     symbol: str = Query("NIFTY"),
+
     expiry: str = Query(...),
+
     strike: float = Query(..., gt=0),
+
     option_type: str = Query("CE"),
+
     timeframe: str = Query("15m"),
-    count: int = Query(10000, ge=20, le=10000),
+
+    count: int = Query(
+        1000,
+        ge=20,
+        le=1000,
+    ),
+
     session: bool = Query(False),
+
+    before: Optional[float] = Query(None),
+
 ):
 
     return get_option_chart_data(
@@ -767,6 +783,7 @@ def option_chart_candles(
         timeframe=timeframe,
         count=count,
         session=session,
+        before=before,
     )
 
 
