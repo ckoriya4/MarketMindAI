@@ -66,18 +66,23 @@ interface StrikeItem {
   is_atm: boolean;
   is_resistance: boolean;
   is_support: boolean;
+
   call_ltp: number | null;
+  call_volume: number | null;
   call_oi: number | null;
   call_oi_formatted: string;
   call_oi_chg: number | null;
   call_oi_chg_formatted: string;
   call_oi_pct_chg: number | null;
+
   put_ltp: number | null;
+  put_volume: number | null;
   put_oi: number | null;
   put_oi_formatted: string;
   put_oi_chg: number | null;
   put_oi_chg_formatted: string;
   put_oi_pct_chg: number | null;
+
   strike_pcr: number | null;
   call_bar_pct: number;
   put_bar_pct: number;
@@ -173,7 +178,10 @@ function DashboardApp() {
 
   const [chainError, setChainError] = useState("");
   const chainRequest = useRef(0);
+
+  // Dashboard અને Option Chain બંને માટે એક જ shared data state.
   const [chainData, setChainData] = useState<OptionChainData | null>(null);
+
   const [liveOi, setLiveOi] = useState<OILiveSnapshot | null>(null);
   const [selectedExpiry, setSelectedExpiry] = useState("");
   const [strikeRange, setStrikeRange] = useState(7);
@@ -360,12 +368,15 @@ function DashboardApp() {
 
     const market = optionMarkets.find(m => m.symbol === symbol);
 
+    // જૂના market ની pending request અવગણાશે.
     chainRequest.current++;
 
     setSelectedMarket(symbol);
     setSelectedExpiry("");
     setSelectedStrike(null);
     setOptionType("CE");
+
+    // Market બદલાય ત્યારે જ જૂનો market data clear કરવો.
     setChainData(null);
     setChainError("");
     setLiveOi(null);
@@ -465,6 +476,7 @@ function DashboardApp() {
     };
   }, [liveOi, chartIndicators]);
 
+  // Shared Option Chain API: Dashboard અને Option Chain બંને આ જ function વાપરે છે.
   const fetchOptionChain = useCallback(
     async (exp?: string, rangeCount: number = strikeRange) => {
       const requestId = ++chainRequest.current;
@@ -506,8 +518,7 @@ function DashboardApp() {
 
           if (requestId !== chainRequest.current) return;
 
-          setChainData(null);
-
+          // છેલ્લો successful data રાખવો; error message અલગથી બતાવવો.
           setChainError(
             typeof result.detail === "string"
               ? result.detail
@@ -523,7 +534,7 @@ function DashboardApp() {
       } catch {
         if (requestId !== chainRequest.current) return;
 
-        setChainData(null);
+        // Timeout/network error વખતે છેલ્લો successful data clear નહીં થાય.
         setChainError("Live option chain request failed or timed out.");
         setBackendOnline(false);
       }
@@ -532,21 +543,18 @@ function DashboardApp() {
   );
 
   const handleRefresh = async () => {
+    if (isRefreshing) return;
+
     setIsRefreshing(true);
 
     const exp = selectedExpiry || chainData?.selected_expiry;
 
-    notify(
-      `Refreshed ${selectedMarket} option chain (${exp || "nearest expiry"}).`
-    );
-
     await fetchOptionChain(exp, strikeRange);
 
-    setTimeout(() => {
-      setIsRefreshing(false);
-    }, 600);
+    setIsRefreshing(false);
   };
 
+  // Single polling loop: બંને pages ને દરેક 6 seconds માં same data મળે છે.
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
