@@ -172,8 +172,8 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
         );
     };
 
+    // FIX: Removed unused check parameter.
     const getParameterStatus = (
-        check: ParameterCheck,
         percentage: number | null
     ) => {
         if (percentage == null) return "N/A";
@@ -324,7 +324,6 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
 
                                             const status =
                                                 getParameterStatus(
-                                                    check,
                                                     percentage
                                                 );
 
