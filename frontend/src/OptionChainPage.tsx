@@ -2,23 +2,29 @@
 import { RefreshCw } from "lucide-react";
 import OptionChainLiveChart from "./OptionChainLiveChart";
 import "./OptionChainPage.css";
+
 export interface StrikeItem {
     strike: number;
     is_atm: boolean;
     is_resistance: boolean;
     is_support: boolean;
+
     call_ltp: number | null;
+    call_volume: number | null;
     call_oi: number | null;
     call_oi_formatted: string;
     call_oi_chg: number | null;
     call_oi_chg_formatted: string;
     call_oi_pct_chg: number | null;
+
     put_ltp: number | null;
+    put_volume: number | null;
     put_oi: number | null;
     put_oi_formatted: string;
     put_oi_chg: number | null;
     put_oi_chg_formatted: string;
     put_oi_pct_chg: number | null;
+
     strike_pcr: number | null;
     call_bar_pct: number;
     put_bar_pct: number;
@@ -83,6 +89,11 @@ function PanelTitle({ children }: { children: React.ReactNode }) {
             </span>
         </div>
     );
+}
+
+function formatVolume(volume: number | null | undefined): string {
+    if (volume == null) return "—";
+    return volume.toLocaleString("en-IN");
 }
 
 export default function OptionChainPage({
@@ -225,12 +236,12 @@ export default function OptionChainPage({
                                         <tr key={s.strike} className={rowClass}>
                                             <td
                                                 className={`oi-cell ${s.call_oi_chg == null
-                                                    ? "muted"
-                                                    : s.call_oi_chg > 0
-                                                        ? "positive"
-                                                        : s.call_oi_chg < 0
-                                                            ? "negative"
-                                                            : "muted"
+                                                        ? "muted"
+                                                        : s.call_oi_chg > 0
+                                                            ? "positive"
+                                                            : s.call_oi_chg < 0
+                                                                ? "negative"
+                                                                : "muted"
                                                     }`}
                                             >
                                                 <span>
@@ -258,7 +269,15 @@ export default function OptionChainPage({
                                                 </div>
                                             </td>
 
-                                            <td>{s.call_ltp?.toFixed(2) ?? "—"}</td>
+                                            <td>
+                                                <div>{s.call_ltp?.toFixed(2) ?? "—"}</div>
+                                                <div
+                                                    className="muted tiny"
+                                                    style={{ fontSize: "9px", marginTop: "2px" }}
+                                                >
+                                                    Vol: {formatVolume(s.call_volume)}
+                                                </div>
+                                            </td>
 
                                             <td className="strike">
                                                 {s.strike}
@@ -267,16 +286,24 @@ export default function OptionChainPage({
                                                 {s.is_support && <span className="badge-sup">S1</span>}
                                             </td>
 
-                                            <td>{s.put_ltp?.toFixed(2) ?? "—"}</td>
+                                            <td>
+                                                <div>{s.put_ltp?.toFixed(2) ?? "—"}</div>
+                                                <div
+                                                    className="muted tiny"
+                                                    style={{ fontSize: "9px", marginTop: "2px" }}
+                                                >
+                                                    Vol: {formatVolume(s.put_volume)}
+                                                </div>
+                                            </td>
 
                                             <td
                                                 className={`oi-cell ${s.put_oi_chg == null
-                                                    ? "muted"
-                                                    : s.put_oi_chg > 0
-                                                        ? "positive"
-                                                        : s.put_oi_chg < 0
-                                                            ? "negative"
-                                                            : "muted"
+                                                        ? "muted"
+                                                        : s.put_oi_chg > 0
+                                                            ? "positive"
+                                                            : s.put_oi_chg < 0
+                                                                ? "negative"
+                                                                : "muted"
                                                     }`}
                                             >
                                                 <span>
