@@ -1,16 +1,163 @@
-.option-action-stack {grid-area:options;display:flex;flex-direction:column;gap:8px;min-width:0;}
-.trade-action-panel {padding:10px;min-width:0;}
-.action-budget {display:flex;gap:6px;align-items:center;font-size:10px;color:#9eb7c9;margin:6px 0 10px;flex-wrap:wrap;}
-.action-budget input {width:110px;}
-.action-score-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;}
-.action-score-card {padding:10px 7px;border:1px solid #723343;border-radius:5px;background:#20151f;display:flex;flex-direction:column;gap:6px;font-size:10px;min-width:0;}
-.action-score-card.green {border-color:#00a982;background:#07352b;}
-.action-score-card.yellow {border-color:#947317;background:#302710;}
-.action-score-card .action-score {font-size:23px;color:#f4d362;}
-.action-score-card.red .action-score {color:#ff899d;}
-.action-score-card.green .action-score {color:#00d6a3;}
-.action-score-card small,.action-panel-note {font-size:9px;color:#91aebf;line-height:1.5;}
-.action-panel-note {margin:7px 0 0;}
-.action-score-card details {font-size:9px;color:#b5cad7;overflow-wrap:anywhere;}
-.action-score-card summary {cursor:pointer;}
-.action-score-card ul {padding-left:12px;line-height:1.7;}
+.option-action-stack {
+    grid-area: options;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.trade-action-panel {
+    padding: 10px;
+    min-width: 0;
+}
+
+.action-budget {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    font-size: 10px;
+    color: #9eb7c9;
+    margin: 6px 0 10px;
+    flex-wrap: wrap;
+}
+
+.action-budget input {
+    width: 110px;
+}
+
+.action-score-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+}
+
+.action-score-card {
+    padding: 10px 7px;
+    border: 1px solid #394451;
+    border-radius: 5px;
+    background: #171f2b;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    min-width: 0;
+    text-align: center;
+    box-sizing: border-box;
+}
+
+.action-score-card.green {
+    border-color: #00a982;
+    background: #07352b;
+}
+
+.action-score-card.yellow {
+    border-color: #947317;
+    background: #302710;
+}
+
+.action-score-card.red {
+    border-color: #a83c55;
+    background: #301923;
+}
+
+.action-score-card.unavailable {
+    border-color: #394451;
+    background: #171f2b;
+}
+
+.action-score-card>strong {
+    font-size: 11px;
+    color: #e3edf5;
+    letter-spacing: 0.3px;
+}
+
+.half-clock-gauge {
+    width: 100%;
+    max-width: 170px;
+    margin: 0 auto;
+    line-height: 0;
+}
+
+.half-clock-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+    overflow: visible;
+}
+
+.half-clock-track {
+    fill: none;
+    stroke: #46515f;
+    stroke-width: 11;
+    stroke-linecap: round;
+}
+
+.half-clock-progress {
+    fill: none;
+    stroke-width: 11;
+    stroke-linecap: round;
+    transition: stroke-dasharray 0.4s ease, stroke 0.3s ease;
+}
+
+.half-clock-percentage {
+    font-size: 27px;
+    font-weight: 800;
+    text-anchor: middle;
+    letter-spacing: -0.8px;
+}
+
+.action-score-card small,
+.action-panel-note {
+    font-size: 9px;
+    color: #91aebf;
+    line-height: 1.5;
+}
+
+.action-score-card small {
+    width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.action-panel-note {
+    margin: 7px 0 0;
+}
+
+.action-score-card details {
+    width: 100%;
+    font-size: 9px;
+    color: #b5cad7;
+    overflow-wrap: anywhere;
+    text-align: left;
+}
+
+.action-score-card summary {
+    cursor: pointer;
+}
+
+.action-score-card ul {
+    padding-left: 12px;
+    line-height: 1.7;
+}
+
+.action-score-card details p {
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 420px) {
+    .action-score-grid {
+        gap: 6px;
+    }
+
+    .action-score-card {
+        padding: 8px 5px;
+    }
+
+    .half-clock-gauge {
+        max-width: 145px;
+    }
+
+    .half-clock-percentage {
+        font-size: 25px;
+    }
+}

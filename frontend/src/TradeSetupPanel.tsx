@@ -52,6 +52,74 @@ const names = [
     "PUT SELL",
 ];
 
+function getGaugeColor(score: number | null): string {
+    if (score == null || !Number.isFinite(score)) {
+        return "#64748b";
+    }
+
+    if (score > 50) {
+        return "#00d6a3";
+    }
+
+    if (score < 20) {
+        return "#ff5575";
+    }
+
+    return "#f4c542";
+}
+
+function HalfClockGauge({ score }: { score: number | null }) {
+    const validScore =
+        score != null && Number.isFinite(score);
+
+    const gaugeScore = validScore
+        ? Math.max(0, Math.min(100, score))
+        : 0;
+
+    const gaugeColor = getGaugeColor(score);
+
+    return (
+        <div className="half-clock-gauge">
+            <svg
+                viewBox="0 0 180 105"
+                className="half-clock-svg"
+                role="img"
+                aria-label={
+                    validScore
+                        ? `Setup score ${score} percent`
+                        : "Setup score unavailable"
+                }
+            >
+                <path
+                    className="half-clock-track"
+                    d="M 10 90 A 80 80 0 0 1 170 90"
+                />
+
+                <path
+                    className="half-clock-progress"
+                    d="M 10 90 A 80 80 0 0 1 170 90"
+                    pathLength="100"
+                    strokeDasharray={`${gaugeScore} 100`}
+                    style={{
+                        stroke: gaugeColor,
+                    }}
+                />
+
+                <text
+                    x="90"
+                    y="78"
+                    className="half-clock-percentage"
+                    style={{
+                        fill: gaugeColor,
+                    }}
+                >
+                    {validScore ? `${score}%` : "—"}
+                </text>
+            </svg>
+        </div>
+    );
+}
+
 export default function TradeSetupPanel({
     expiry = "",
 }: {
@@ -62,7 +130,6 @@ export default function TradeSetupPanel({
     const [budget, setBudget] = useState("");
     const [now, setNow] = useState(Date.now());
 
-    // Clock update for market-data freshness.
     useEffect(() => {
         const id = setInterval(() => {
             setNow(Date.now());
@@ -71,8 +138,6 @@ export default function TradeSetupPanel({
         return () => clearInterval(id);
     }, []);
 
-    // Fetch actual trade setup scores.
-    // No recorder-config POST is required for dashboard display.
     useEffect(() => {
         let active = true;
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -169,15 +234,12 @@ export default function TradeSetupPanel({
 
         return () => {
             active = false;
-
             clearTimeout(debounce);
             clearTimeout(timer);
-
             controller?.abort();
         };
     }, [expiry, budget]);
 
-    // Validate actual market-data freshness.
     const fresh =
         !error &&
         data?.status === "fresh" &&
@@ -221,23 +283,30 @@ export default function TradeSetupPanel({
                             ? card.score
                             : null;
 
+                    const gaugeColor = getGaugeColor(score);
+
+                    const gaugeClass =
+                        score == null
+                            ? "unavailable"
+                            : score > 50
+                                ? "green"
+                                : score < 20
+                                    ? "red"
+                                    : "yellow";
+
                     return (
                         <article
                             key={name}
-                            className={`action-score-card ${fresh
-                                    ? card?.color || "red"
-                                    : "red"
-                                }`}
+                            className={`action-score-card ${gaugeClass}`}
+                            style={{
+                                "--gauge-color": gaugeColor,
+                            } as React.CSSProperties}
                         >
                             <strong>
                                 {name}
                             </strong>
 
-                            <b className="action-score">
-                                {score == null
-                                    ? "—"
-                                    : `${score}%`}
-                            </b>
+                            <HalfClockGauge score={score} />
 
                             <span>
                                 {!data
@@ -307,16 +376,12 @@ export default function TradeSetupPanel({
                                         {card.excluded_checks?.length ? (
                                             <p>
                                                 Excluded:{" "}
-                                                {card.excluded_checks.join(
-                                                    ", "
-                                                )}
+                                                {card.excluded_checks.join(", ")}
                                             </p>
                                         ) : null}
 
                                         {(card.blockers || []).map((b) => (
-                                            <p key={b}>
-                                                {b}
-                                            </p>
+                                            <p key={b}>{b}</p>
                                         ))}
 
                                         {(card.execution?.legs || []).map(
@@ -335,9 +400,7 @@ export default function TradeSetupPanel({
                                             Estimated max loss / lot:{" "}
                                             {card.execution?.max_loss == null
                                                 ? "—"
-                                                : `₹${card.execution.max_loss.toLocaleString(
-                                                    "en-IN"
-                                                )}`}{" "}
+                                                : `₹${card.execution.max_loss.toLocaleString("en-IN")}`}{" "}
                                             · excludes charges/slippage;
                                             margin not verified.
                                         </p>
@@ -377,11 +440,12 @@ export default function TradeSetupPanel({
                     Expiry {data.expiry} · Indicators:{" "}
                     {data.indicator_instrument} · Quote{" "}
                     {data.quote_time
-                        ? new Date(
-                            data.quote_time * 1000
-                        ).toLocaleString("en-IN", {
-                            timeZone: "Asia/Kolkata",
-                        })
+                        ? new Date(data.quote_time * 1000).toLocaleString(
+                            "en-IN",
+                            {
+                                timeZone: "Asia/Kolkata",
+                            }
+                        )
                         : "—"}{" "}
                     IST.
                 </p>
