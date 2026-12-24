@@ -82,12 +82,14 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                     throw new Error(
                         typeof result.detail === "string"
                             ? result.detail
-                            : `API error: ${response.status}`
+                            : `Unified Confluence API error: ${response.status}`
                     );
                 }
 
                 if (!result || !Array.isArray(result.cards)) {
-                    throw new Error("Invalid Unified Confluence API response");
+                    throw new Error(
+                        "Invalid Unified Confluence API response"
+                    );
                 }
 
                 if (active) {
@@ -103,7 +105,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                     setError(
                         err instanceof Error
                             ? err.message
-                            : "Live signal unavailable"
+                            : "Unified Confluence unavailable"
                     );
                     setLoading(false);
                 }
@@ -169,7 +171,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
 
             {loading && !data && (
                 <div className="muted tiny">
-                    Loading live parameters...
+                    Loading live parameters from API...
                 </div>
             )}
 
@@ -198,6 +200,14 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                         const actionColor =
                             colors[card.action] || "#8da6bd";
 
+                        const score =
+                            card.score == null
+                                ? null
+                                : Math.max(
+                                    0,
+                                    Math.min(100, card.score)
+                                );
+
                         return (
                             <div
                                 key={card.action}
@@ -210,17 +220,51 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                     overflow: "hidden"
                                 }}
                             >
+                                {/* ACTION NAME */}
+
                                 <div
                                     style={{
                                         textAlign: "center",
-                                        color: actionColor,
-                                        fontSize: 12,
-                                        fontWeight: 700,
                                         marginBottom: 10
                                     }}
                                 >
-                                    {card.action}
+                                    <div
+                                        style={{
+                                            color: actionColor,
+                                            fontSize: 12,
+                                            fontWeight: 700
+                                        }}
+                                    >
+                                        {card.action}
+                                    </div>
+
+                                    {/* TOTAL SCORE */}
+
+                                    <div
+                                        style={{
+                                            color: "#dce9f5",
+                                            fontSize: 19,
+                                            fontWeight: 800,
+                                            marginTop: 4
+                                        }}
+                                    >
+                                        {score == null
+                                            ? "—"
+                                            : `${score.toFixed(1)}%`}
+                                    </div>
+
+                                    <div
+                                        style={{
+                                            color: "#8da6bd",
+                                            fontSize: 9,
+                                            marginTop: 1
+                                        }}
+                                    >
+                                        TOTAL SCORE
+                                    </div>
                                 </div>
+
+                                {/* 8 FULL ROUND PARAMETER GAUGES */}
 
                                 <div
                                     style={{
@@ -231,13 +275,18 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                         justifyItems: "center"
                                     }}
                                 >
-                                    {(card.checks || []).slice(0, 8).map(
-                                        (check, index) => {
+                                    {(card.checks || [])
+                                        .slice(0, 8)
+                                        .map((check, index) => {
                                             const color =
-                                                getParameterColor(check.passed);
+                                                getParameterColor(
+                                                    check.passed
+                                                );
 
                                             const status =
-                                                getParameterStatus(check.passed);
+                                                getParameterStatus(
+                                                    check.passed
+                                                );
 
                                             return (
                                                 <div
@@ -251,6 +300,8 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                                         width: "100%"
                                                     }}
                                                 >
+                                                    {/* CIRCULAR GAUGE */}
+
                                                     <div
                                                         style={{
                                                             width: 48,
@@ -298,6 +349,8 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                                         </div>
                                                     </div>
 
+                                                    {/* PARAMETER NAME */}
+
                                                     <span
                                                         style={{
                                                             color: "#b6c8d8",
@@ -313,8 +366,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                                     </span>
                                                 </div>
                                             );
-                                        }
-                                    )}
+                                        })}
                                 </div>
                             </div>
                         );
