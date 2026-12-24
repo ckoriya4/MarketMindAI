@@ -2,27 +2,20 @@
 """Unified 8-parameter confluence engine.
 
 Uses actual Kite data only.
-Does not modify the existing trade_setups engine.
 Missing data is excluded, never fabricated.
+Scores are graded from 0 to each parameter's maximum weight.
 
-Initial implementation:
-1. Spot price action / breakout                 20%
-2. Spot + option VWAP                            15%
-3. Change in OI                                  20%
-4. Index heavyweight confirmation                15%
-5. Moving average crossover                      10%
-6. RSI + MFI momentum                             10%
-7. Volume + IV spike                               5%
-8. Risk-reward ratio                               5%
+Parameter scoring:
+1. Spot price action / breakout                 20
+2. Spot + option VWAP                            15
+3. Change in OI                                  20
+4. Index heavyweight confirmation                15
+5. Moving average crossover                      10
+6. RSI + MFI momentum                             10
+7. Volume + IV spike                               5
+8. Risk-reward ratio                               5
 
-Important:
-- Option premium VWAP is unavailable until actual intraday
-  option-volume history is implemented.
-- Official index-weighted heavyweight confirmation is
-  unavailable until verified constituent weights exist.
-- Historical IV spike is unavailable without historical IV.
-- Missing parameters are excluded from the denominator.
-- Scores are confluence agreement, NOT profit probability.
+Scores are confluence agreement, NOT profit probability.
 """
 
 import math
@@ -63,7 +56,7 @@ CANDLE_SECONDS = 900
 
 
 # ---------------------------------------------------------
-# SWAGGER RESPONSE MODELS
+# RESPONSE MODELS
 # ---------------------------------------------------------
 
 class ParameterExplanation(BaseModel):
@@ -72,6 +65,9 @@ class ParameterExplanation(BaseModel):
     passed: bool | None
     detail: str
     evidence: Any | None = None
+    actual_score: float | None = None
+    max_score: float
+    score_pct: float | None = None
 
 
 class ActionCard(BaseModel):
@@ -120,13 +116,45 @@ def numeric(value):
     )
 
 
-def parameter(name, passed, detail, evidence=None):
+def clamp(value, low=0.0, high=1.0):
+    return max(low, min(high, value))
+
+
+def parameter(name, actual_score, detail, evidence=None):
+    """Build a graded parameter result.
+
+    actual_score=None means unavailable.
+    A numeric score is always clamped to its maximum weight.
+    """
+
+    maximum = PARAMETERS[name]
+
+    if actual_score is not None:
+        actual_score = round(
+            clamp(float(actual_score), 0.0, maximum),
+            2,
+        )
+
+        score_pct = round(
+            actual_score / maximum * 100,
+            2,
+        )
+
+        passed = actual_score >= maximum
+
+    else:
+        score_pct = None
+        passed = None
+
     return {
         "name": name,
-        "weight": PARAMETERS[name],
+        "weight": maximum,
         "passed": passed,
         "detail": detail,
         "evidence": evidence,
+        "actual_score": actual_score,
+        "max_score": maximum,
+        "score_pct": score_pct,
     }
 
 
@@ -146,26 +174,26 @@ def completed_candles(candles, now_epoch):
 
 
 # ---------------------------------------------------------
-# CONFLUENCE SCORING
+# GRADED CONFLUENCE SCORING
 # ---------------------------------------------------------
 
 def score_parameters(action, checks, market_ready):
     known_weight = sum(
-        item["weight"]
+        item["max_score"]
         for item in checks
-        if item["passed"] is not None
+        if item["actual_score"] is not None
     )
 
     earned_weight = sum(
-        item["weight"]
+        item["actual_score"]
         for item in checks
-        if item["passed"] is True
+        if item["actual_score"] is not None
     )
 
     missing = [
         item["name"]
         for item in checks
-        if item["passed"] is None
+        if item["actual_score"] is None
     ]
 
     base_score = (
@@ -174,6 +202,7 @@ def score_parameters(action, checks, market_ready):
         else None
     )
 
+    # Do not publish a current total score if market data is stale.
     score = base_score if market_ready else None
 
     ready = (
@@ -204,7 +233,7 @@ def score_parameters(action, checks, market_ready):
         "base_score": base_score if market_ready else None,
         "matched_weight": round(earned_weight, 2),
         "known_weight": round(known_weight, 2),
-        "missing_weight": round(100 - known_weight, 2),
+        "missing_weight": round(TOTAL_WEIGHT - known_weight, 2),
         "coverage_pct": round(known_weight, 2),
         "excluded_parameters": missing,
         "partial": bool(missing),
@@ -403,7 +432,7 @@ def get_execution(action, atm, step, contracts, quotes):
 # ---------------------------------------------------------
 
 def risk_reward_parameter(execution):
-    """Do not invent a target; no target means unavailable."""
+    """No verified target means unavailable."""
 
     if not execution.get("valid"):
         return None, "Execution structure unavailable"
@@ -413,6 +442,239 @@ def risk_reward_parameter(execution):
         "No verified target price or reward estimate is available. "
         "Risk-reward score excluded.",
     )
+
+
+# ---------------------------------------------------------
+# PARAMETER 1: SPOT PRICE ACTION / BREAKOUT (20)
+# ---------------------------------------------------------
+
+def spot_action_score(action, candles):
+    bullish = action in ("CALL BUY", "PUT SELL")
+
+    last = candles[-1]
+    prior = candles[-6:-1]
+
+    close = last.get("close")
+
+    if (
+        not numeric(close)
+        or len(prior) != 5
+        or not all(
+            numeric(candle.get("high"))
+            and numeric(candle.get("low"))
+            for candle in prior
+        )
+    ):
+        return None, "Completed candle structure unavailable", None
+
+    range_high = max(candle["high"] for candle in prior)
+    range_low = min(candle["low"] for candle in prior)
+
+    total_range = range_high - range_low
+
+    if total_range <= 0:
+        return None, "Previous candle range is invalid", None
+
+    # Position inside/beyond the previous five-candle range.
+    if bullish:
+        directional_position = (close - range_low) / total_range
+    else:
+        directional_position = (range_high - close) / total_range
+
+    # 0 points at the adverse edge, 10 at midpoint,
+    # 20 at the favorable edge or beyond.
+    points = clamp(directional_position) * 20.0
+
+    breakout = (
+        close > range_high
+        if bullish
+        else close < range_low
+    )
+
+    detail = (
+        f"Close={close}; previous range low={range_low}; "
+        f"previous range high={range_high}; "
+        f"breakout={breakout}; graded score={points:.2f}/20"
+    )
+
+    evidence = {
+        "close": close,
+        "range_low": range_low,
+        "range_high": range_high,
+        "breakout": breakout,
+    }
+
+    return points, detail, evidence
+
+
+# ---------------------------------------------------------
+# PARAMETER 3: CHANGE IN OI (20)
+# ---------------------------------------------------------
+
+def oi_action_score(action, oi):
+    if oi is None:
+        return None, "Fresh direct-sum OI unavailable", None
+
+    bullish = action in ("CALL BUY", "PUT SELL")
+
+    put_change = oi["put_change"]
+    call_change = oi["call_change"]
+
+    total_magnitude = abs(put_change) + abs(call_change)
+
+    if total_magnitude <= 0:
+        return 0.0, "Call and Put OI changes are both zero", {
+            "put_change": put_change,
+            "call_change": call_change,
+        }
+
+    # Positive means bullish OI direction.
+    directional_difference = put_change - call_change
+
+    if not bullish:
+        directional_difference *= -1
+
+    strength = clamp(
+        directional_difference / total_magnitude
+    )
+
+    points = strength * 20.0
+
+    detail = (
+        f"Put change={put_change}; Call change={call_change}; "
+        f"directional strength={strength:.4f}; "
+        f"score={points:.2f}/20"
+    )
+
+    evidence = {
+        "put_change": put_change,
+        "call_change": call_change,
+        "directional_strength": round(strength, 4),
+    }
+
+    return points, detail, evidence
+
+
+# ---------------------------------------------------------
+# PARAMETER 5: MOVING AVERAGE (10)
+# ---------------------------------------------------------
+
+def moving_average_score(action, indicators, close):
+    bullish = action in ("CALL BUY", "PUT SELL")
+
+    ema9 = indicators.get("ema9")
+    ema21 = indicators.get("ema21")
+    ema50 = indicators.get("ema50")
+
+    wma8 = indicators.get("wma8")
+    ma8 = indicators.get("ma8")
+
+    def aligned(left, right):
+        if not numeric(left) or not numeric(right):
+            return None
+
+        return left > right if bullish else left < right
+
+    if all(
+        numeric(value)
+        for value in (ema9, ema21, ema50, close)
+    ):
+        checks = [
+            aligned(ema9, ema21),
+            aligned(close, ema50),
+            aligned(ema9, ema50),
+        ]
+
+        points = sum(
+            weight
+            for passed, weight in zip(checks, (4.0, 3.0, 3.0))
+            if passed
+        )
+
+        detail = (
+            f"EMA9={ema9}; EMA21={ema21}; EMA50={ema50}; "
+            f"close={close}; score={points:.2f}/10"
+        )
+
+        evidence = {
+            "ema9": ema9,
+            "ema21": ema21,
+            "ema50": ema50,
+            "close": close,
+        }
+
+        return points, detail, evidence
+
+    if (
+        numeric(wma8)
+        and numeric(ma8)
+        and numeric(close)
+    ):
+        checks = [
+            aligned(wma8, ma8),
+            aligned(close, wma8),
+        ]
+
+        points = sum(
+            5.0 for passed in checks if passed
+        )
+
+        detail = (
+            f"WMA8={wma8}; MA8={ma8}; close={close}; "
+            f"EMA values unavailable; score={points:.2f}/10"
+        )
+
+        evidence = {
+            "wma8": wma8,
+            "ma8": ma8,
+            "close": close,
+        }
+
+        return points, detail, evidence
+
+    return None, "Moving average values unavailable", None
+
+
+# ---------------------------------------------------------
+# PARAMETER 6: RSI + MFI (10)
+# ---------------------------------------------------------
+
+def momentum_score(action, indicators):
+    bullish = action in ("CALL BUY", "PUT SELL")
+
+    rsi = indicators.get("rsi14")
+    mfi = indicators.get("mfi14")
+
+    if not numeric(rsi) or not numeric(mfi):
+        return None, "RSI14 or actual-volume MFI14 unavailable", None
+
+    # Normalize RSI and MFI into directional strengths.
+    if bullish:
+        rsi_strength = clamp((rsi - 50.0) / 20.0)
+        mfi_strength = clamp((mfi - 50.0) / 50.0)
+    else:
+        rsi_strength = clamp((50.0 - rsi) / 20.0)
+        mfi_strength = clamp((50.0 - mfi) / 50.0)
+
+    points = (
+        (rsi_strength + mfi_strength) / 2.0
+    ) * 10.0
+
+    detail = (
+        f"RSI14={rsi:.2f}; MFI14={mfi:.2f}; "
+        f"RSI strength={rsi_strength:.2f}; "
+        f"MFI strength={mfi_strength:.2f}; "
+        f"score={points:.2f}/10"
+    )
+
+    evidence = {
+        "rsi14": rsi,
+        "mfi14": mfi,
+        "rsi_strength": round(rsi_strength, 4),
+        "mfi_strength": round(mfi_strength, 4),
+    }
+
+    return points, detail, evidence
 
 
 # ---------------------------------------------------------
@@ -427,221 +689,121 @@ def build_checks(
     chain,
     execution,
 ):
-    bullish = action in ("CALL BUY", "PUT SELL")
-    direction = 1 if bullish else -1
+    close = candles[-1].get("close")
 
-    last = candles[-1]
-    prior = candles[-6:-1]
+    # 1. Spot price action / breakout.
+    spot_points, spot_detail, spot_evidence = (
+        spot_action_score(action, candles)
+    )
 
-    close = last.get("close")
-    high = last.get("high")
+    # 2. Spot + option VWAP.
+    # Both actual spot VWAP and option premium VWAP are required.
+    vwap_points = None
 
-    ema9 = indicators.get("ema9")
-    ema21 = indicators.get("ema21")
-    ema50 = indicators.get("ema50")
+    vwap_detail = (
+        "N/A: actual spot VWAP and option premium VWAP "
+        "confirmation are not both available."
+    )
 
-    wma8 = indicators.get("wma8")
-    ma8 = indicators.get("ma8")
+    # 3. Change in OI.
+    oi_points, oi_detail, oi_evidence = (
+        oi_action_score(action, oi)
+    )
 
-    rsi = indicators.get("rsi14")
-    mfi = indicators.get("mfi14")
+    # 4. Index heavyweight confirmation.
+    heavyweight_points = None
 
-    vwap = indicators.get("vwap")
+    heavyweight_detail = (
+        "N/A: official constituent weights and synchronized "
+        "heavyweight price contributions are not configured."
+    )
 
-    volume = last.get("volume")
+    # 5. Moving average crossover.
+    ma_points, ma_detail, ma_evidence = (
+        moving_average_score(action, indicators, close)
+    )
+
+    # 6. RSI + MFI momentum.
+    momentum_points, momentum_detail, momentum_evidence = (
+        momentum_score(action, indicators)
+    )
+
+    # 7. Volume + IV spike.
+    # Volume alone cannot score this combined parameter.
+    volume_points = None
+
+    volume = candles[-1].get("volume")
 
     previous_volumes = [
         candle.get("volume")
         for candle in candles[-21:-1]
     ]
 
-    # 1. Spot price action / breakout.
-    if (
-        numeric(close)
-        and numeric(high)
-        and len(prior) == 5
-        and all(numeric(candle.get("high")) for candle in prior)
-        and all(numeric(candle.get("low")) for candle in prior)
-    ):
-        if bullish:
-            breakout = close > max(
-                candle["high"] for candle in prior
-            )
-        else:
-            breakout = close < min(
-                candle["low"] for candle in prior
-            )
-
-        price_detail = (
-            "Completed 15-minute NIFTY futures close compared "
-            "with previous five completed bars"
-        )
-
-    else:
-        breakout = None
-        price_detail = "Completed candle structure unavailable"
-
-    # 2. Spot + option VWAP.
-    # Do not award points for futures VWAP alone.
-    # Both actual spot VWAP and actual option premium VWAP
-    # must be implemented before this parameter is scored.
-    vwap_pass = None
-
-    vwap_detail = (
-        "Excluded: actual spot VWAP and option premium VWAP "
-        "confirmation are not both available. "
-        f"NIFTY futures VWAP currently reported={vwap}."
-    )
-
-    # 3. Direct-sum OI.
-    if oi is None:
-        oi_pass = None
-        oi_detail = "Fresh direct-sum OI unavailable"
-
-    else:
-        oi_pass = oi["direction"] == direction
-
-        oi_detail = (
-            f"Put change={oi['put_change']}; "
-            f"Call change={oi['call_change']}"
-        )
-
-    # 4. Index heavyweight confirmation.
-    heavyweight_pass = None
-
-    heavyweight_detail = (
-        "Official constituent weights and synchronized "
-        "heavyweight price contributions are not configured"
-    )
-
-    # 5. Moving average crossover.
-    if all(
-        numeric(value)
-        for value in (ema9, ema21, ema50, close)
-    ):
-        ma_pass = (
-            ema9 > ema21 and close > ema50
-            if bullish
-            else ema9 < ema21 and close < ema50
-        )
-
-        ma_detail = (
-            "EMA9 / EMA21 direction confirmed against EMA50"
-        )
-
-    elif (
-        numeric(wma8)
-        and numeric(ma8)
-        and numeric(close)
-    ):
-        ma_pass = (
-            wma8 > ma8 and close > wma8
-            if bullish
-            else wma8 < ma8 and close < wma8
-        )
-
-        ma_detail = (
-            "WMA8 / MA8 alignment; EMA confirmation unavailable"
-        )
-
-    else:
-        ma_pass = None
-        ma_detail = "Moving average values unavailable"
-
-    # 6. RSI + MFI momentum.
-    if numeric(rsi) and numeric(mfi):
-        momentum_pass = (
-            50 < rsi < 70 and mfi > 50
-            if bullish
-            else 30 < rsi < 50 and mfi < 50
-        )
-
-        momentum_detail = (
-            f"RSI14={rsi:.2f}; MFI14={mfi:.2f}"
-        )
-
-    else:
-        momentum_pass = None
-        momentum_detail = (
-            "RSI14 or actual-volume MFI14 unavailable"
-        )
-
-    # 7. Volume + IV spike.
-    # Volume spike alone is not enough to score this parameter.
-    # Historical IV comparison must also be available.
     if (
         numeric(volume)
         and len(previous_volumes) >= 10
         and all(numeric(value) for value in previous_volumes)
     ):
-        average_volume = (
-            sum(previous_volumes) / len(previous_volumes)
-        )
-
-        volume_spike = (
-            volume > average_volume * 1.5
-            if average_volume > 0
-            else None
-        )
+        average_volume = sum(previous_volumes) / len(previous_volumes)
 
         volume_detail = (
             f"Latest volume={volume}; "
             f"20-bar average={average_volume:.2f}; "
-            f"volume spike={volume_spike}. "
-            "Excluded because historical IV spike confirmation "
+            "N/A because historical IV spike confirmation "
             "is unavailable."
         )
-
     else:
         volume_detail = (
-            "Actual historical volume comparison unavailable; "
-            "historical IV spike unavailable."
+            "N/A: actual historical volume comparison and "
+            "historical IV confirmation are required."
         )
 
-    volume_pass = None
-
     # 8. Risk-reward.
-    rr_pass, rr_detail = risk_reward_parameter(execution)
+    rr_points, rr_detail = risk_reward_parameter(execution)
 
     return [
         parameter(
             "Spot price action / breakout",
-            breakout,
-            price_detail,
+            spot_points,
+            spot_detail,
+            spot_evidence,
         ),
         parameter(
             "Spot + option VWAP",
-            vwap_pass,
+            vwap_points,
             vwap_detail,
         ),
         parameter(
             "Change in OI",
-            oi_pass,
+            oi_points,
             oi_detail,
+            oi_evidence,
         ),
         parameter(
             "Index heavyweight confirmation",
-            heavyweight_pass,
+            heavyweight_points,
             heavyweight_detail,
         ),
         parameter(
             "Moving average crossover",
-            ma_pass,
+            ma_points,
             ma_detail,
+            ma_evidence,
         ),
         parameter(
             "RSI + MFI momentum",
-            momentum_pass,
+            momentum_points,
             momentum_detail,
+            momentum_evidence,
         ),
         parameter(
             "Volume + IV spike",
-            volume_pass,
+            volume_points,
             volume_detail,
         ),
         parameter(
             "Risk-reward ratio",
-            rr_pass,
+            rr_points,
             rr_detail,
         ),
     ]
@@ -658,7 +820,7 @@ def build_checks(
 def unified_confluence(
     expiry: str | None = Query(None),
 ):
-    """Return all four actions with eight parameter explanations."""
+    """Return four actions with eight graded parameters."""
 
     with _lock:
         cache_key = expiry
@@ -919,16 +1081,16 @@ def unified_confluence(
                     execution,
                 )
 
-                result = score_parameters(
+                card_result = score_parameters(
                     action,
                     checks,
                     market_ready,
                 )
 
-                result["execution"] = execution
-                result["oi_error"] = oi_error
+                card_result["execution"] = execution
+                card_result["oi_error"] = oi_error
 
-                cards.append(result)
+                cards.append(card_result)
 
             # ---------------------------------------------
             # API RESPONSE
@@ -955,15 +1117,17 @@ def unified_confluence(
                 "cards": cards,
                 "parameter_weights": PARAMETERS,
                 "note": (
-                    "Eight-parameter confluence score. Missing "
-                    "parameters are excluded from the denominator. "
-                    "Spot and option premium VWAP, official heavyweight "
-                    "contribution, historical IV spike, and verified "
-                    "target-based risk-reward are not yet available "
-                    "and therefore receive no points. A score is "
-                    "not a probability of profit. This endpoint is "
-                    "separate from the existing trade-setups and "
-                    "Excel recorder."
+                    "Graded eight-parameter confluence score. "
+                    "Each available parameter returns actual_score, "
+                    "max_score and score_pct. Missing parameters "
+                    "are excluded from the denominator. Spot and "
+                    "option VWAP, official heavyweight contribution, "
+                    "historical IV spike, and verified target-based "
+                    "risk-reward remain unavailable until their "
+                    "actual data sources are implemented. A score "
+                    "is not a probability of profit. This endpoint "
+                    "is separate from the existing trade-setups "
+                    "and Excel recorder."
                 ),
             }
 
