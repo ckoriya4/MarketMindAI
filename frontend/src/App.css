@@ -2676,3 +2676,44 @@ footer {
         border-radius: 9px;
     }
 }
+
+
+/* ================================================
+   MARKETMIND AI — THREE-FONT TYPOGRAPHY OVERRIDES
+   Loaded globally from index.css; these selectors
+   classify existing dashboard data without changing
+   layout, colors, dimensions or component behavior.
+   ================================================ */
+.market-value,
+.market-price,
+.price,
+.ltp,
+.oi-value,
+.oi-difference,
+.oi-threshold,
+.oi-live-status,
+.oi-single-line,
+.option-table th,
+.option-table td,
+.option-chain-table th,
+.option-chain-table td,
+.pcr,
+.strike,
+.timestamp,
+.time,
+.mono,
+.chart-label,
+.chart-legend,
+.signal-footer,
+.meta-strip,
+.technical-value {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+}
+
+.serif-accent,
+.editorial-heading {
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-weight: 400;
+}

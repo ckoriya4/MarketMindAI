@@ -1,7 +1,10 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
 :root {
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --font-serif: "Instrument Serif", Georgia, serif;
+    font-family: var(--font-sans);
     color: #e8efff;
     background: #070b16;
     font-synthesis: none;
@@ -32,6 +35,54 @@ input,
 select,
 textarea {
     font: inherit;
+}
+
+/* Global MarketMind typography: layout, colors and sizing remain unchanged. */
+html,
+body,
+#root,
+#root *,
+button,
+input,
+select,
+textarea {
+    font-family: var(--font-sans);
+}
+
+/* Financial / technical figures use a clear tabular mono face. */
+.market-value,
+.market-price,
+.price,
+.ltp,
+.oi-value,
+.oi-difference,
+.oi-threshold,
+.oi-live-status,
+.oi-single-line,
+.option-table th,
+.option-table td,
+.option-chain-table th,
+.option-chain-table td,
+.pcr,
+.strike,
+.timestamp,
+.time,
+.mono,
+.chart-label,
+.chart-legend,
+.signal-footer,
+.meta-strip,
+.technical-value {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Serif is reserved for explicit editorial accent headings only. */
+.serif-accent,
+.editorial-heading {
+    font-family: var(--font-serif);
+    font-style: italic;
+    font-weight: 400;
 }
 
 button {
