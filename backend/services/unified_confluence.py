@@ -16,6 +16,8 @@ Parameter scoring:
 8. Risk-reward ratio                               5
 
 Scores are confluence agreement, NOT profit probability.
+A score based on stale data is only the last available
+actual-data snapshot. It is never a live trade signal.
 """
 
 import math
@@ -124,7 +126,7 @@ def parameter(name, actual_score, detail, evidence=None):
     """Build a graded parameter result.
 
     actual_score=None means unavailable.
-    A numeric score is always clamped to its maximum weight.
+    Numeric scores are clamped to the parameter maximum.
     """
 
     maximum = PARAMETERS[name]
@@ -178,6 +180,15 @@ def completed_candles(candles, now_epoch):
 # ---------------------------------------------------------
 
 def score_parameters(action, checks, market_ready):
+    """Calculate available parameter points and total percentage.
+
+    Total score is calculated from actual available parameters.
+
+    IMPORTANT:
+    A stale market can still return the last available actual-data
+    score for display. It can NEVER make trade_ready True.
+    """
+
     known_weight = sum(
         item["max_score"]
         for item in checks
@@ -196,15 +207,18 @@ def score_parameters(action, checks, market_ready):
         if item["actual_score"] is None
     ]
 
+    # Total percentage from available actual parameters.
     base_score = (
         round(earned_weight / known_weight * 100, 2)
         if known_weight > 0
         else None
     )
 
-    # Do not publish a current total score if market data is stale.
-    score = base_score if market_ready else None
+    # Show the available-data score even when market is stale.
+    # It is a snapshot only, not a live trading signal.
+    score = base_score
 
+    # Stale market must never be trade-ready.
     ready = (
         market_ready
         and score is not None
@@ -230,10 +244,13 @@ def score_parameters(action, checks, market_ready):
     return {
         "action": action,
         "score": score,
-        "base_score": base_score if market_ready else None,
+        "base_score": base_score,
         "matched_weight": round(earned_weight, 2),
         "known_weight": round(known_weight, 2),
-        "missing_weight": round(TOTAL_WEIGHT - known_weight, 2),
+        "missing_weight": round(
+            max(0.0, TOTAL_WEIGHT - known_weight),
+            2,
+        ),
         "coverage_pct": round(known_weight, 2),
         "excluded_parameters": missing,
         "partial": bool(missing),
@@ -1120,14 +1137,16 @@ def unified_confluence(
                     "Graded eight-parameter confluence score. "
                     "Each available parameter returns actual_score, "
                     "max_score and score_pct. Missing parameters "
-                    "are excluded from the denominator. Spot and "
-                    "option VWAP, official heavyweight contribution, "
-                    "historical IV spike, and verified target-based "
-                    "risk-reward remain unavailable until their "
-                    "actual data sources are implemented. A score "
-                    "is not a probability of profit. This endpoint "
-                    "is separate from the existing trade-setups "
-                    "and Excel recorder."
+                    "are excluded from the denominator. A stale "
+                    "market may display the last available actual "
+                    "Kite data snapshot, but trade_ready remains "
+                    "false. Spot and option VWAP, official heavyweight "
+                    "contribution, historical IV spike, and verified "
+                    "target-based risk-reward remain unavailable until "
+                    "their actual data sources are implemented. "
+                    "A confluence score is not a probability of profit. "
+                    "This endpoint is separate from the existing "
+                    "trade-setups and recorder."
                 ),
             }
 

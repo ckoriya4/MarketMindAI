@@ -8,6 +8,9 @@ interface ParameterCheck {
     passed: boolean | null;
     detail: string;
     evidence?: unknown;
+    actual_score: number | null;
+    max_score: number;
+    score_pct: number | null;
 }
 
 interface ActionCard {
@@ -139,16 +142,43 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
         "PUT SELL": "#b69cff"
     };
 
-    const getParameterColor = (passed: boolean | null) => {
-        if (passed === true) return "#00e6a5";
-        if (passed === false) return "#ff5575";
-        return "#f5b82e";
+    const getParameterColor = (
+        check: ParameterCheck,
+        actionColor: string
+    ) => {
+        if (check.actual_score == null) {
+            return "#f5b82e";
+        }
+
+        return actionColor;
     };
 
-    const getParameterStatus = (passed: boolean | null) => {
-        if (passed === true) return "PASS";
-        if (passed === false) return "FAIL";
-        return "N/A";
+    const getScorePercentage = (check: ParameterCheck) => {
+        if (
+            check.actual_score == null ||
+            !Number.isFinite(check.actual_score) ||
+            !Number.isFinite(check.max_score) ||
+            check.max_score <= 0
+        ) {
+            return null;
+        }
+
+        return Math.max(
+            0,
+            Math.min(
+                100,
+                (check.actual_score / check.max_score) * 100
+            )
+        );
+    };
+
+    const getParameterStatus = (
+        check: ParameterCheck,
+        percentage: number | null
+    ) => {
+        if (percentage == null) return "N/A";
+
+        return `${percentage.toFixed(0)}%`;
     };
 
     return (
@@ -278,20 +308,35 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                     {(card.checks || [])
                                         .slice(0, 8)
                                         .map((check, index) => {
+                                            const percentage =
+                                                getScorePercentage(check);
+
                                             const color =
                                                 getParameterColor(
-                                                    check.passed
+                                                    check,
+                                                    actionColor
                                                 );
+
+                                            const fillDegrees =
+                                                percentage == null
+                                                    ? 0
+                                                    : percentage * 3.6;
 
                                             const status =
                                                 getParameterStatus(
-                                                    check.passed
+                                                    check,
+                                                    percentage
                                                 );
 
                                             return (
                                                 <div
                                                     key={`${check.name}-${index}`}
-                                                    title={`${check.name} · Weight ${check.weight}% · ${check.detail}`}
+                                                    title={
+                                                        `${check.name} · ` +
+                                                        `Score ${check.actual_score ?? "N/A"}/` +
+                                                        `${check.max_score} · ` +
+                                                        `${check.detail}`
+                                                    }
                                                     style={{
                                                         display: "flex",
                                                         flexDirection: "column",
@@ -300,14 +345,17 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                                         width: "100%"
                                                     }}
                                                 >
-                                                    {/* CIRCULAR GAUGE */}
+                                                    {/* GRADED CIRCULAR GAUGE */}
 
                                                     <div
                                                         style={{
                                                             width: 48,
                                                             height: 48,
                                                             borderRadius: "50%",
-                                                            background: `conic-gradient(${color} 360deg, #20384e 0deg)`,
+                                                            background:
+                                                                percentage == null
+                                                                    ? "#20384e"
+                                                                    : `conic-gradient(${color} 0deg ${fillDegrees}deg, #20384e ${fillDegrees}deg 360deg)`,
                                                             display: "flex",
                                                             alignItems: "center",
                                                             justifyContent: "center",
@@ -330,7 +378,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                                             <span
                                                                 style={{
                                                                     color,
-                                                                    fontSize: 8,
+                                                                    fontSize: 9,
                                                                     fontWeight: 800
                                                                 }}
                                                             >
@@ -344,7 +392,9 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                                                     marginTop: 2
                                                                 }}
                                                             >
-                                                                {check.weight}%
+                                                                {check.actual_score == null
+                                                                    ? `/${check.max_score}`
+                                                                    : `${check.actual_score}/${check.max_score}`}
                                                             </span>
                                                         </div>
                                                     </div>
