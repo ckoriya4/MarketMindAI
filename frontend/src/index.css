@@ -1,20 +1,33 @@
 @import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
+/* =====================================================
+   MARKETMIND AI — GLOBAL TYPOGRAPHY
+===================================================== */
+
 :root {
-    --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system,
+        BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+    --font-mono: "JetBrains Mono", ui-monospace,
+        SFMono-Regular, Menlo, monospace;
+
     --font-serif: "Instrument Serif", Georgia, serif;
 
-    font-family: var(--font-sans);
     color: #e8efff;
     background: #070b16;
+
+    font-family: var(--font-sans);
     font-synthesis: none;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
 
-    --text: #e8efff;
+    color-scheme: dark;
 }
+
+/* =====================================================
+   GLOBAL RESET
+===================================================== */
 
 * {
     box-sizing: border-box;
@@ -32,6 +45,7 @@ body {
     min-width: 320px;
     min-height: 100vh;
     background: #070b16;
+    color: #e8efff;
     font-family: var(--font-sans);
 }
 
@@ -40,66 +54,132 @@ body {
     font-family: var(--font-sans);
 }
 
-/* Main interface typography */
-button,
-input,
-select,
-textarea,
+/* =====================================================
+   INTER — ALL NORMAL DASHBOARD TEXT
+===================================================== */
+
 #root,
 #root * {
     font-family: var(--font-sans);
 }
 
-/* Financial and technical figures */
-.market-value,
-.market-price,
-.price,
-.ltp,
-.oi-value,
-.oi-difference,
-.oi-threshold,
-.oi-live-status,
-.oi-single-line,
-.option-table th,
-.option-table td,
-.option-chain-table th,
-.option-chain-table td,
-.pcr,
-.strike,
-.timestamp,
-.time,
-.mono,
-.chart-label,
-.chart-legend,
-.signal-footer,
-.meta-strip,
-.technical-value {
-    font-family: var(--font-mono);
+/* Form controls */
+
+button,
+input,
+select,
+textarea {
+    font-family: var(--font-sans);
+}
+
+/* =====================================================
+   JETBRAINS MONO — FINANCIAL / TECHNICAL DATA
+===================================================== */
+
+#root .market-value,
+#root .market-price,
+#root .price,
+#root .ltp,
+#root .oi-value,
+#root .oi-difference,
+#root .oi-threshold,
+#root .oi-live-status,
+#root .oi-single-line,
+#root .option-table th,
+#root .option-table td,
+#root .option-chain-table th,
+#root .option-chain-table td,
+#root .pcr,
+#root .strike,
+#root .timestamp,
+#root .time,
+#root .mono,
+#root .chart-label,
+#root .chart-legend,
+#root .signal-footer,
+#root .meta-strip,
+#root .technical-value {
+    font-family: var(--font-mono) !important;
     font-variant-numeric: tabular-nums;
 }
 
-/* Editorial accent headings */
-.serif-accent,
-.editorial-heading {
-    font-family: var(--font-serif);
+/* Additional financial data selectors */
+
+#root .market-card .value,
+#root .market-card .ltp,
+#root .market-card .change,
+#root .market-data,
+#root .live-price,
+#root .index-value,
+#root .option-price,
+#root .option-value,
+#root .oi-change,
+#root .volume-value,
+#root .strike-price,
+#root .signal-score,
+#root .score-value,
+#root .technical-data,
+#root .crossover-market-context strong {
+    font-family: var(--font-mono) !important;
+    font-variant-numeric: tabular-nums;
+}
+
+/* =====================================================
+   INSTRUMENT SERIF — EDITORIAL HEADINGS ONLY
+===================================================== */
+
+#root .serif-accent,
+#root .editorial-heading {
+    font-family: var(--font-serif) !important;
     font-style: italic;
     font-weight: 400;
 }
 
-button {
-    cursor: pointer;
-    border: 0;
+/* =====================================================
+   FORM CONTROLS
+===================================================== */
+
+button,
+input,
+select,
+textarea {
+    font-size: inherit;
 }
 
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
-    outline: 2px solid #42d7f5;
+button {
+    cursor: pointer;
+}
+
+input,
+select,
+textarea {
+    color: inherit;
+}
+
+/* =====================================================
+   ACCESSIBILITY
+===================================================== */
+
+:focus-visible {
     outline-offset: 2px;
 }
 
-::selection {
-    color: #fff;
-    background: rgba(71, 125, 255, .45);
+/* =====================================================
+   RESPONSIVE BASE
+===================================================== */
+
+img,
+svg,
+video,
+canvas {
+    max-width: 100%;
+}
+
+@media (max-width: 560px) {
+
+    html,
+    body,
+    #root {
+        min-width: 320px;
+    }
 }
