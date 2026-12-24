@@ -67,7 +67,7 @@ interface Candle {
 interface ChartPayload {
   source?: string;
   candles?: Candle[];
-  indicators?: Record<string, unknown>;
+  indicators?: Record<string, any>;
   [key: string]: any;
 }
 
@@ -622,6 +622,7 @@ export default function IndicatorCandleChart({
     let loaded = false;
     let historyLoading = false;
     let historyExhausted = false;
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
 
@@ -672,9 +673,7 @@ export default function IndicatorCandleChart({
       ? "/api/chart/option-candles"
       : "/api/chart/candles";
 
-    const validateResponse = (
-      data: ChartPayload
-    ) => {
+    const validateResponse = (data: ChartPayload) => {
       if (
         data.source !== "kite" ||
         !Array.isArray(data.candles) ||
@@ -791,9 +790,6 @@ export default function IndicatorCandleChart({
 
         loaded = true;
       } else if (oldRange) {
-        // When older bars are prepended, move the logical range forward
-        // by exactly the number of newly inserted bars. This keeps the
-        // same candles in the visible chart window.
         const shift = Math.max(0, prependCount);
 
         chart.timeScale().setVisibleLogicalRange({
@@ -921,8 +917,6 @@ export default function IndicatorCandleChart({
       );
 
       try {
-        // Initial load and 3-second refresh request only the latest
-        // available trading session. Older sessions load on left scroll.
         const params = buildParams(undefined, true);
 
         const response = await fetch(
@@ -975,18 +969,8 @@ export default function IndicatorCandleChart({
           }
         }
 
-        const previousTotal = normalizeCandles(
-          accumulatedData?.candles
-        ).length;
-
         accumulatedData = mergePayload(accumulatedData, data);
 
-        const updatedTotal = normalizeCandles(
-          accumulatedData?.candles
-        ).length;
-
-        // Regular polling updates existing candles and appends new ones.
-        // It does not discard historical pages already loaded by scrolling.
         renderAccumulatedData(loaded);
 
         const bars = normalizeCandles(accumulatedData.candles);
@@ -1155,7 +1139,17 @@ export default function IndicatorCandleChart({
           crossoverDirection !== "NONE";
 
         const value: ChartStats = {
-          ...(data.indicators as Record<string, any>),
+          ...(data.indicators || {}),
+
+          ltp: getNumber(data.indicators?.ltp) ?? 0,
+          change: getNumber(data.indicators?.change),
+          change_pct: getNumber(data.indicators?.change_pct),
+          ema9: getNumber(data.indicators?.ema9),
+          ema21: getNumber(data.indicators?.ema21),
+          vwap: getNumber(data.indicators?.vwap),
+          rsi14: getNumber(data.indicators?.rsi14),
+          macd: String(data.indicators?.macd ?? "—"),
+
           ma8: chartMa8,
           wma8: chartWma8,
           ma8_previous: previousChartMa8,
@@ -1186,10 +1180,6 @@ export default function IndicatorCandleChart({
             timeZone: "Asia/Kolkata"
           })} IST · refresh 3s`
         );
-
-        // Keep these values available for debugging without changing UI.
-        void previousTotal;
-        void updatedTotal;
 
       } catch (e) {
         if (active) {
