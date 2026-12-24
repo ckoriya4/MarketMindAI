@@ -107,41 +107,11 @@
     letter-spacing: -0.8px;
 }
 
-.action-score-card small,
 .action-panel-note {
     font-size: 9px;
     color: #91aebf;
     line-height: 1.5;
-}
-
-.action-score-card small {
-    width: 100%;
-    overflow-wrap: anywhere;
-}
-
-.action-panel-note {
     margin: 7px 0 0;
-}
-
-.action-score-card details {
-    width: 100%;
-    font-size: 9px;
-    color: #b5cad7;
-    overflow-wrap: anywhere;
-    text-align: left;
-}
-
-.action-score-card summary {
-    cursor: pointer;
-}
-
-.action-score-card ul {
-    padding-left: 12px;
-    line-height: 1.7;
-}
-
-.action-score-card details p {
-    overflow-wrap: anywhere;
 }
 
 @media (max-width: 420px) {
