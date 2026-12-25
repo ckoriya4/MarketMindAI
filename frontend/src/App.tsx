@@ -1,4 +1,3 @@
-
 import KiteLoginButton from "./KiteLoginButton";
 import TradeSetupPanel from "./TradeSetupPanel";
 import PaperTradingPanel from "./PaperTradingPanel";
@@ -32,7 +31,6 @@ import LiveMarketStrip from "./LiveMarketStrip";
 import { OfficialNewsPanel } from "./EnergyPanels";
 import CrudeOilPanel from "./LiveCrudeOilPanel";
 import LiveConfluencePanel from "./LiveConfluencePanel";
-import WeightedSetupPanel from "./WeightedSetupPanel";
 import UnifiedConfluencePanel from "./UnifiedConfluencePanel";
 import IndicatorCandleChart, {
   type ChartStats
@@ -1719,10 +1717,6 @@ function DashboardApp() {
               <CrudeOilPanel />
 
               <OfficialNewsPanel />
-
-              <WeightedSetupPanel
-                expiry={selectedExpiry || chainData?.selected_expiry || ""}
-              />
             </>
           )}
 
@@ -1869,10 +1863,6 @@ function DashboardApp() {
               <LiveConfluencePanel
                 expiry={selectedExpiry || chainData?.selected_expiry || ""}
                 numStrikes={strikeRange}
-              />
-
-              <WeightedSetupPanel
-                expiry={selectedExpiry || chainData?.selected_expiry || ""}
               />
 
               <UnifiedConfluencePanel
