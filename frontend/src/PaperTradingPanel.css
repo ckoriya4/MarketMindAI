@@ -763,8 +763,6 @@
         display: none;
     }
 
-    /* Screenshot style: P&L cards vertically */
-
     .paper-pnl-grid {
         grid-template-columns: minmax(0, 1fr);
         gap: 10px;
@@ -822,8 +820,6 @@
         font-size: 9px;
     }
 
-    /* BUY and SELL remain side by side */
-
     .paper-side-selector {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 9px;
@@ -855,8 +851,6 @@
         margin-top: 23px;
     }
 
-    /* Two-column contract selection */
-
     .paper-form-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 15px 12px;
@@ -887,8 +881,6 @@
         line-height: 1.45;
     }
 
-    /* Risk fields: Lots / SL / Target */
-
     .paper-risk-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 15px 12px;
@@ -897,8 +889,6 @@
     .paper-risk-grid label:last-child {
         grid-column: 1 / 2;
     }
-
-    /* Selected contract information */
 
     .paper-contract-info {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1077,28 +1067,21 @@
     }
 }
 
-/* =====================================================
-   MOBILE PAPER TRADING LAYOUT
-===================================================== */
+/* MOBILE PAPER TRADING LAYOUT */
 
 @media (max-width: 600px) {
-
-    /* 1. P&L Summary: 3 boxes vertically */
     .paper-pnl-grid {
         grid-template-columns: 1fr !important;
     }
 
-    /* 2. BUY / SELL: side by side */
     .paper-side-selector {
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     }
 
-    /* 3. Contract Selection: 2 boxes top + 2 bottom */
     .paper-form-grid:not(.paper-risk-grid) {
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     }
 
-    /* 4. Quantity & Risk: 2 boxes top + 1 bottom */
     .paper-risk-grid,
     .paper-risk-heading+.paper-form-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
@@ -1124,12 +1107,8 @@
     }
 }
 
-/* =====================================================
-   PAPER TRADING - PHONE STYLE LAYOUT ON ALL SCREENS
-   Desktop + Tablet + Mobile
-===================================================== */
+/* PAPER TRADING - PHONE STYLE LAYOUT ON ALL SCREENS */
 
-/* Keep Paper Trading full width inside Trading panel */
 .trading>.paper-trading {
     grid-column: 1 / -1;
     width: 100%;
@@ -1137,23 +1116,19 @@
     min-width: 0;
 }
 
-/* P&L cards vertically */
 .paper-pnl-grid {
     grid-template-columns: minmax(0, 1fr) !important;
     gap: 10px;
 }
 
-/* BUY / SELL side by side */
 .paper-side-selector {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
 }
 
-/* Contract selection - 2 columns */
 .paper-form-grid:not(.paper-risk-grid) {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
 }
 
-/* Quantity, Stop Loss and Target - 2 columns */
 .paper-risk-grid,
 .paper-risk-heading+.paper-form-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
@@ -1164,19 +1139,16 @@
     grid-column: 1;
 }
 
-/* Selected contract information - 2 columns */
 .paper-contract-info {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
 }
 
-/* Keep headings clean */
 .trading>.paper-trading h3 {
     margin: 0;
     padding-top: 0;
     border-top: 0;
 }
 
-/* Prevent overflow */
 .paper-trading,
 .paper-order-panel,
 .paper-section {
@@ -1188,7 +1160,6 @@
     overflow-x: auto;
 }
 
-/* Small screen spacing */
 @media (max-width: 600px) {
     .paper-trading {
         gap: 11px;
@@ -1205,5 +1176,375 @@
     .paper-order-panel,
     .paper-section {
         padding: 12px;
+    }
+}
+
+/* =====================================================
+   PAPER TRADING - GLOBAL LIGHT MODE
+   Dark Mode remains unchanged
+===================================================== */
+
+:root[data-theme="light"] .paper-trading {
+    color: #172b3d;
+}
+
+/* Main heading */
+
+:root[data-theme="light"] .paper-heading h2 {
+    color: #172b3d;
+}
+
+:root[data-theme="light"] .paper-heading p {
+    color: #64788a;
+}
+
+:root[data-theme="light"] .paper-heading-icon {
+    color: #008b68;
+    background: #e3f8f0;
+    border-color: #a8dfca;
+}
+
+:root[data-theme="light"] .paper-heading-separator {
+    color: #9aabba;
+}
+
+:root[data-theme="light"] .paper-refresh {
+    color: #344d61;
+    background: #ffffff;
+    border-color: #d3dfe8;
+}
+
+:root[data-theme="light"] .paper-refresh:hover {
+    color: #008b68;
+    background: #effbf6;
+    border-color: #00a77d;
+}
+
+/* P&L cards */
+
+:root[data-theme="light"] .paper-stat {
+    background: linear-gradient(145deg, #ffffff, #f4f8fb);
+    border-color: #dce5ed;
+    box-shadow: 0 2px 8px rgba(24, 49, 72, 0.045);
+}
+
+:root[data-theme="light"] .paper-stat.total {
+    background: linear-gradient(145deg, #effbf5, #e5f7ed);
+    border-color: #a9dec2;
+}
+
+:root[data-theme="light"] .paper-stat-top>span:first-child {
+    color: #526a7d;
+}
+
+:root[data-theme="light"] .paper-stat-icon {
+    color: #536c80;
+    background: #edf3f7;
+    border-color: #d5e0e8;
+}
+
+:root[data-theme="light"] .paper-stat.total .paper-stat-icon {
+    color: #008b68;
+    background: #d9f4e7;
+    border-color: #a9dec2;
+}
+
+:root[data-theme="light"] .paper-stat>small {
+    color: #718397;
+}
+
+/* Main panels */
+
+:root[data-theme="light"] .paper-order-panel,
+:root[data-theme="light"] .paper-section {
+    background: #ffffff;
+    border-color: #dce5ed;
+    box-shadow: 0 2px 10px rgba(24, 49, 72, 0.045);
+}
+
+:root[data-theme="light"] .paper-order-heading h3,
+:root[data-theme="light"] .paper-section-title h3 {
+    color: #172b3d;
+}
+
+:root[data-theme="light"] .paper-order-heading p {
+    color: #64788a;
+}
+
+:root[data-theme="light"] .paper-eyebrow {
+    color: #008b68;
+}
+
+:root[data-theme="light"] .paper-order-tag {
+    color: #00845f;
+    background: #e8f8f0;
+    border-color: #b9e6d0;
+}
+
+/* BUY / SELL selector */
+
+:root[data-theme="light"] .paper-side-button {
+    color: #344b60;
+    background: #f5f8fb;
+    border-color: #d5e0e8;
+}
+
+:root[data-theme="light"] .paper-side-button small {
+    color: #64798c;
+}
+
+:root[data-theme="light"] .paper-side-button.buy.active {
+    color: #008b68;
+    background: linear-gradient(110deg, #e0f8ed, #f0fbf6);
+    border-color: #00a77d;
+    box-shadow: inset 0 0 0 1px rgba(0, 167, 125, 0.10);
+}
+
+:root[data-theme="light"] .paper-side-button.sell.active {
+    color: #d93658;
+    background: linear-gradient(110deg, #fff0f2, #fff7f8);
+    border-color: #e65370;
+    box-shadow: inset 0 0 0 1px rgba(230, 83, 112, 0.10);
+}
+
+:root[data-theme="light"] .paper-side-button.buy:hover {
+    background: #eaf9f2;
+}
+
+:root[data-theme="light"] .paper-side-button.sell:hover {
+    background: #fff0f2;
+}
+
+/* Form headings */
+
+:root[data-theme="light"] .paper-form-heading {
+    color: #344d61;
+}
+
+:root[data-theme="light"] .paper-form-heading svg {
+    color: #009b73;
+}
+
+/* Labels */
+
+:root[data-theme="light"] .paper-form-grid label>span {
+    color: #526a7d;
+}
+
+:root[data-theme="light"] .paper-form-grid label em {
+    color: #8293a2;
+}
+
+:root[data-theme="light"] .paper-form-grid label>small {
+    color: #718397;
+}
+
+/* Inputs and dropdowns */
+
+:root[data-theme="light"] .paper-form-grid input,
+:root[data-theme="light"] .paper-form-grid select {
+    color: #20384c;
+    background: #ffffff;
+    border-color: #ccd9e3;
+}
+
+:root[data-theme="light"] .paper-form-grid input::placeholder {
+    color: #9aa9b6;
+}
+
+:root[data-theme="light"] .paper-form-grid input:focus,
+:root[data-theme="light"] .paper-form-grid select:focus {
+    border-color: #009b73;
+    box-shadow: 0 0 0 2px rgba(0, 155, 115, 0.12);
+}
+
+:root[data-theme="light"] .paper-form-grid select option {
+    color: #20384c;
+    background: #ffffff;
+}
+
+/* Contract information */
+
+:root[data-theme="light"] .paper-contract-info {
+    background: #f5f8fb;
+    border-color: #dce5ed;
+}
+
+:root[data-theme="light"] .paper-contract-info span {
+    color: #718397;
+}
+
+:root[data-theme="light"] .paper-contract-info b {
+    color: #20384c;
+}
+
+/* Submit button */
+
+:root[data-theme="light"] .paper-submit-button.buy {
+    color: #003c2d;
+    background: #00dca0;
+}
+
+:root[data-theme="light"] .paper-submit-button.sell {
+    color: #ffffff;
+    background: #df4564;
+}
+
+/* Positive / negative P&L */
+
+:root[data-theme="light"] .paper-trading .positive {
+    color: #00845f !important;
+}
+
+:root[data-theme="light"] .paper-trading .negative {
+    color: #d93658 !important;
+}
+
+/* Disclaimer and notes */
+
+:root[data-theme="light"] .paper-disclaimer,
+:root[data-theme="light"] .paper-note {
+    color: #718397;
+}
+
+/* Error and success messages */
+
+:root[data-theme="light"] .paper-message.error {
+    color: #b42342;
+    background: #fff0f2;
+    border-color: #f1b7c3;
+}
+
+:root[data-theme="light"] .paper-message.success {
+    color: #08734f;
+    background: #e9f9f0;
+    border-color: #b4e5c9;
+}
+
+/* Section count */
+
+:root[data-theme="light"] .paper-count {
+    color: #496176;
+    background: #f0f5f8;
+    border-color: #d5e0e8;
+}
+
+/* Tables */
+
+:root[data-theme="light"] .paper-table-wrap {
+    border-color: #dce5ed;
+    background: #ffffff;
+}
+
+:root[data-theme="light"] .paper-table th {
+    color: #526a7d;
+    background: #edf3f7;
+}
+
+:root[data-theme="light"] .paper-table td {
+    color: #344b60;
+    border-top-color: #e3eaf0;
+}
+
+:root[data-theme="light"] .paper-table td b {
+    color: #20384c;
+}
+
+:root[data-theme="light"] .paper-table td small {
+    color: #718397;
+}
+
+:root[data-theme="light"] .paper-table tbody tr {
+    background: #ffffff;
+}
+
+:root[data-theme="light"] .paper-table tbody tr:hover {
+    background: #f0f7fa;
+}
+
+/* BUY / SELL badges */
+
+:root[data-theme="light"] .paper-side-badge.buy {
+    color: #00845f;
+    background: #ddf6e9;
+}
+
+:root[data-theme="light"] .paper-side-badge.sell {
+    color: #d93658;
+    background: #ffeaee;
+}
+
+/* EXIT button */
+
+:root[data-theme="light"] .paper-exit-button {
+    color: #d93658;
+    background: #fff0f2;
+    border-color: #efb5c1;
+}
+
+:root[data-theme="light"] .paper-exit-button:hover {
+    background: #ffdee5;
+    border-color: #e65370;
+}
+
+/* Trade status */
+
+:root[data-theme="light"] .paper-status.is-open {
+    color: #00845f;
+    background: #ddf6e9;
+}
+
+:root[data-theme="light"] .paper-status.is-closed {
+    color: #526a7d;
+    background: #edf2f6;
+}
+
+/* Empty states */
+
+:root[data-theme="light"] .paper-empty {
+    color: #718397;
+    border-color: #cbd9e3;
+    background: #f9fbfd;
+}
+
+:root[data-theme="light"] .paper-empty svg {
+    color: #8299aa;
+}
+
+:root[data-theme="light"] .paper-empty b {
+    color: #344d61;
+}
+
+:root[data-theme="light"] .paper-empty span {
+    color: #718397;
+}
+
+/* Disabled fields */
+
+:root[data-theme="light"] .paper-form-grid input:disabled,
+:root[data-theme="light"] .paper-form-grid select:disabled {
+    color: #8796a3;
+    background: #f0f3f6;
+}
+
+/* Scrollbar */
+
+:root[data-theme="light"] .paper-table-wrap {
+    scrollbar-color: #b9c8d4 #edf2f6;
+}
+
+/* Mobile light mode */
+
+@media (max-width: 600px) {
+    :root[data-theme="light"] .paper-stat {
+        background: #ffffff;
+    }
+
+    :root[data-theme="light"] .paper-stat.total {
+        background: #effbf5;
+    }
+
+    :root[data-theme="light"] .paper-contract-info {
+        background: #f5f8fb;
     }
 }
