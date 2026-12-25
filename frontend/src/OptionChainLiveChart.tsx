@@ -251,6 +251,33 @@ export default function OptionChainLiveChart(props: Props) {
     const [orbStatus, setOrbStatus] =
         useState<OrbStatusResponse | null>(null);
 
+    // Read the global application theme.
+    const [isLightTheme, setIsLightTheme] = useState(
+        () =>
+            typeof document !== "undefined" &&
+            document.documentElement.dataset.theme === "light"
+    );
+
+    // Watch global data-theme changes from App.tsx.
+    useEffect(() => {
+        const root = document.documentElement;
+
+        const syncTheme = () => {
+            setIsLightTheme(root.dataset.theme === "light");
+        };
+
+        syncTheme();
+
+        const observer = new MutationObserver(syncTheme);
+
+        observer.observe(root, {
+            attributes: true,
+            attributeFilter: ["data-theme"],
+        });
+
+        return () => observer.disconnect();
+    }, []);
+
     const formatDisplayTime = useCallback((time: Time): string => {
         if (typeof time !== "number") return "";
 
@@ -617,6 +644,56 @@ export default function OptionChainLiveChart(props: Props) {
         isGroupVisible,
         removeTargetLine,
     ]);
+
+    // Apply global theme to the existing chart without recreating it.
+    useEffect(() => {
+        const chart = chartRef.current;
+        if (!chart) return;
+
+        const background = isLightTheme ? "#f7f9fc" : "#071522";
+        const textColor = isLightTheme ? "#334155" : "#8da6bd";
+        const gridColor = isLightTheme
+            ? "rgba(100,116,139,0.16)"
+            : "rgba(90,120,145,0.10)";
+        const borderColor = isLightTheme ? "#cbd5e1" : "#20384e";
+        const crosshairColor = isLightTheme ? "#64748b" : "#52718c";
+
+        chart.applyOptions({
+            layout: {
+                background: {
+                    type: ColorType.Solid,
+                    color: background,
+                },
+                textColor,
+            },
+
+            grid: {
+                vertLines: {
+                    color: gridColor,
+                },
+                horzLines: {
+                    color: gridColor,
+                },
+            },
+
+            rightPriceScale: {
+                borderColor,
+            },
+
+            timeScale: {
+                borderColor,
+            },
+
+            crosshair: {
+                vertLine: {
+                    color: crosshairColor,
+                },
+                horzLine: {
+                    color: crosshairColor,
+                },
+            },
+        });
+    }, [isLightTheme]);
 
     // Actual Kite NIFTY Index chart data.
     useEffect(() => {
@@ -1016,8 +1093,12 @@ export default function OptionChainLiveChart(props: Props) {
                     gap: "10px",
                     padding: "10px 12px",
                     marginBottom: "8px",
-                    background: "rgba(8, 27, 43, 0.85)",
-                    border: "1px solid #20384e",
+                    background: isLightTheme
+                        ? "#f1f5f9"
+                        : "rgba(8, 27, 43, 0.85)",
+                    border: isLightTheme
+                        ? "1px solid #cbd5e1"
+                        : "1px solid #20384e",
                     borderRadius: "6px",
                 }}
             >
@@ -1025,7 +1106,7 @@ export default function OptionChainLiveChart(props: Props) {
                     <small
                         style={{
                             display: "block",
-                            color: "#8da6bd",
+                            color: isLightTheme ? "#64748b" : "#8da6bd",
                             fontSize: "10px",
                             marginBottom: "5px",
                         }}
@@ -1049,7 +1130,7 @@ export default function OptionChainLiveChart(props: Props) {
                     <small
                         style={{
                             display: "block",
-                            color: "#8da6bd",
+                            color: isLightTheme ? "#64748b" : "#8da6bd",
                             fontSize: "10px",
                             marginBottom: "5px",
                         }}
@@ -1073,7 +1154,7 @@ export default function OptionChainLiveChart(props: Props) {
                     <small
                         style={{
                             display: "block",
-                            color: "#8da6bd",
+                            color: isLightTheme ? "#64748b" : "#8da6bd",
                             fontSize: "10px",
                             marginBottom: "5px",
                         }}
@@ -1095,7 +1176,7 @@ export default function OptionChainLiveChart(props: Props) {
                     <small
                         style={{
                             display: "block",
-                            color: "#8da6bd",
+                            color: isLightTheme ? "#64748b" : "#8da6bd",
                             fontSize: "10px",
                             marginTop: "4px",
                         }}

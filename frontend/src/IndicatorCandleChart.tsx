@@ -1,4 +1,3 @@
-
 import { useEffect, useRef, useState } from "react";
 import {
   createChart,
@@ -344,6 +343,33 @@ export default function IndicatorCandleChart({
   const range = useRef<LogicalRange | null>(null);
   const chartKey = useRef("");
 
+  // Global application theme
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    return document.documentElement.dataset.theme === "light"
+      ? "light"
+      : "dark";
+  });
+
+  // Listen for global theme changes
+  useEffect(() => {
+    const root = document.documentElement;
+
+    const observer = new MutationObserver(() => {
+      setTheme(
+        root.dataset.theme === "light" ? "light" : "dark"
+      );
+    });
+
+    observer.observe(root, {
+      attributes: true,
+      attributeFilter: ["data-theme"]
+    });
+
+    return () => observer.disconnect();
+  }, []);
+
+  const isLight = theme === "light";
+
   const marketSymbol = symbol.toUpperCase();
 
   const [instrument, setInstrument] = useState(
@@ -446,24 +472,35 @@ export default function IndicatorCandleChart({
 
     const chart = createChart(host.current, {
       autoSize: true,
+
       layout: {
         background: {
           type: ColorType.Solid,
-          color: "#06121e"
+          color: isLight ? "#ffffff" : "#06121e"
         },
-        textColor: "#9cb0c6",
+        textColor: isLight ? "#475569" : "#9cb0c6",
         fontSize: 10
       },
+
       grid: {
-        vertLines: { color: "#12283a" },
-        horzLines: { color: "#12283a" }
+        vertLines: {
+          color: isLight ? "#e8edf3" : "#12283a"
+        },
+        horzLines: {
+          color: isLight ? "#e8edf3" : "#12283a"
+        }
       },
+
       rightPriceScale: {
-        borderColor: "#1b3447"
+        borderColor: isLight ? "#cbd5e1" : "#1b3447",
+        textColor: isLight ? "#475569" : "#9cb0c6"
       },
+
       timeScale: {
         timeVisible: true,
-        borderColor: "#1b3447",
+        borderColor: isLight ? "#cbd5e1" : "#1b3447",
+        ticksVisible: true,
+
         tickMarkFormatter: (t: Time) =>
           new Date(Number(t) * 1000).toLocaleTimeString(
             "en-IN",
@@ -475,6 +512,7 @@ export default function IndicatorCandleChart({
             }
           )
       },
+
       localization: {
         timeFormatter: (t: Time) =>
           new Date(Number(t) * 1000).toLocaleString(
@@ -1234,7 +1272,8 @@ export default function IndicatorCandleChart({
     marketSymbol,
     isOptionChart,
     onIndicatorsUpdate,
-    onStatusUpdate
+    onStatusUpdate,
+    theme
   ]);
 
   const display = (key: string) =>
@@ -1382,7 +1421,8 @@ export default function IndicatorCandleChart({
         className="indicator-candle-host"
         ref={host}
         style={{
-          height: 300 + panes * 110
+          height: 300 + panes * 110,
+          background: isLight ? "#ffffff" : "#06121e"
         }}
       />
 
@@ -1419,7 +1459,7 @@ export default function IndicatorCandleChart({
             {key.replaceAll("_", " ").toUpperCase()}{" "}
             <b
               style={{
-                color: colors[key] || "#d4e0eb"
+                color: colors[key] || (isLight ? "#334155" : "#d4e0eb")
               }}
             >
               {display(key)}
