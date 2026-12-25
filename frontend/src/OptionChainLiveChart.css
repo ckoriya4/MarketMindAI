@@ -398,3 +398,167 @@
         grid-template-columns: 1fr;
     }
 }
+
+/* =====================================================
+   OPTION CHAIN LIVE CHART — LIGHT MODE
+   Dark Mode remains unchanged
+===================================================== */
+
+:root[data-theme="light"] .option-live-chart {
+    background: #ffffff;
+    border-color: #d8e3eb;
+    color: #203747;
+}
+
+/* Chart heading / title */
+:root[data-theme="light"] .option-live-chart-heading strong {
+    color: #172b3a;
+}
+
+:root[data-theme="light"] .option-live-chart-heading span {
+    color: #687d8c;
+}
+
+/* Live indicator */
+:root[data-theme="light"] .option-live-indicator {
+    color: #008e68 !important;
+}
+
+:root[data-theme="light"] .option-live-indicator i {
+    background: #00a879;
+    box-shadow: 0 0 7px rgba(0, 168, 121, 0.3);
+}
+
+/* Controls background and separator */
+:root[data-theme="light"] .option-live-controls {
+    border-top-color: #dce6ed;
+    border-bottom-color: #dce6ed;
+}
+
+:root[data-theme="light"] .option-live-control-group>span,
+:root[data-theme="light"] .option-live-controls label>span {
+    color: #607789;
+}
+
+/* Timeframe buttons */
+:root[data-theme="light"] .option-live-controls button,
+:root[data-theme="light"] .option-live-controls select {
+    background: #f3f7fa;
+    border-color: #cbd9e2;
+    color: #344e60;
+}
+
+:root[data-theme="light"] .option-live-controls button:hover {
+    background: #e7f0f5;
+    border-color: #9eb6c6;
+}
+
+/* Active timeframe */
+:root[data-theme="light"] .option-live-controls button.active {
+    background: #dff5ec;
+    border-color: #009d70;
+    color: #007d59;
+    font-weight: 800;
+}
+
+/* Chart meta / NIFTY title */
+:root[data-theme="light"] .option-live-chart-meta>strong {
+    color: #203747;
+}
+
+:root[data-theme="light"] .option-live-chart-meta span {
+    color: #344e60;
+}
+
+:root[data-theme="light"] .option-live-chart-meta small {
+    color: #718594;
+}
+
+:root[data-theme="light"] .option-live-chart-meta .positive {
+    color: #008f68;
+}
+
+:root[data-theme="light"] .option-live-chart-meta .negative {
+    color: #d83e5b;
+}
+
+/* Chart status */
+:root[data-theme="light"] .option-live-chart-status {
+    border-top-color: #dce6ed;
+    color: #687d8c;
+}
+
+/* Horizontal scrollbar */
+:root[data-theme="light"] .chart-horizontal-scroll {
+    scrollbar-color: #bdccd7 #eef3f6;
+    border-bottom-color: #dce6ed;
+}
+
+:root[data-theme="light"] .chart-horizontal-scroll::-webkit-scrollbar-track {
+    background: #eef3f6;
+}
+
+:root[data-theme="light"] .chart-horizontal-scroll::-webkit-scrollbar-thumb {
+    background: #bdccd7;
+}
+
+:root[data-theme="light"] .chart-horizontal-scroll::-webkit-scrollbar-thumb:hover {
+    background: #8da5b5;
+}
+
+/* Target lines */
+:root[data-theme="light"] .option-target-list {
+    border-top-color: #dce6ed;
+}
+
+:root[data-theme="light"] .option-target-item {
+    background: #f3f7fa;
+}
+
+:root[data-theme="light"] .option-target-item>span {
+    color: #344e60;
+}
+
+:root[data-theme="light"] .option-target-item>span small {
+    color: #718594;
+}
+
+/* Line groups */
+:root[data-theme="light"] .option-line-groups {
+    background: #f6f9fb;
+    border-color: #d8e3eb;
+}
+
+:root[data-theme="light"] .option-line-groups-heading {
+    color: #203747;
+}
+
+:root[data-theme="light"] .option-line-groups-heading span {
+    color: #718594;
+}
+
+:root[data-theme="light"] .option-line-group-btn {
+    background: #ffffff;
+    border-color: #d1dee6;
+    color: #203747;
+}
+
+:root[data-theme="light"] .option-line-group-btn small {
+    color: #718594;
+}
+
+:root[data-theme="light"] .option-line-group-btn>b {
+    color: #008f68;
+}
+
+:root[data-theme="light"] .option-line-group-btn.hidden {
+    background: #edf2f5;
+}
+
+:root[data-theme="light"] .option-line-group-btn.hidden>b {
+    color: #d83e5b;
+}
+
+:root[data-theme="light"] .option-line-help {
+    color: #687d8c;
+}
