@@ -986,3 +986,55 @@ def deliver_pending_events(limit=20):
             )
 
     return delivered
+
+# ---------------------------------------------------------------------
+# ALL ORB EVENTS FOR AUTO PAPER TRADING
+# ---------------------------------------------------------------------
+
+def get_orb_signal_events(trading_date):
+    """
+    Return all CALL BUY / PUT BUY ORB events for a trading date.
+    RETURN_TO_RANGE and opening-range notifications are excluded.
+    """
+    target_date = str(trading_date).strip()
+
+    if not target_date:
+        return []
+
+    with LOCK:
+        records = _records(ORB_EVENT_HISTORY_TAB)
+
+    events = []
+
+    for row in records:
+        if str(row.get("Trading Date", "")).strip() != target_date:
+            continue
+
+        event_type = str(row.get("Event Type", "")).strip().upper()
+        action = str(row.get("Action", "")).strip().upper()
+
+        if event_type != "ORB_SIGNAL":
+            continue
+
+        if action not in ("CALL BUY", "PUT BUY"):
+            continue
+
+        event_id = str(row.get("Event ID", "")).strip()
+
+        if not event_id:
+            continue
+
+        events.append({
+            "event_id": event_id,
+            "event_type": event_type,
+            "trading_date": target_date,
+            "event_time": row.get("Event Time", ""),
+            "action": action,
+            "atm_strike": row.get("ATM Strike", ""),
+            "expiry": row.get("Expiry", ""),
+            "option_type": row.get("Option Type", ""),
+            "trading_symbol": row.get("Trading Symbol", ""),
+            "nifty_spot": row.get("NIFTY Spot", ""),
+        })
+
+    return events

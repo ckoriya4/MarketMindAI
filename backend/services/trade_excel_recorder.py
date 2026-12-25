@@ -1,1363 +1,1261 @@
-"""MarketMind AI NIFTY Index ORB + WMA signal monitor.
 
-ORB:
-- Actual NSE:NIFTY 50 Index data from Kite.
-- Opening range: completed 09:15-09:30 NIFTY Index 15-minute candle.
-- Breakout and return detection: completed NIFTY Index 5-minute candle CLOSE.
-- CALL BUY when a completed 5-minute candle closes above opening high.
-- PUT BUY when a completed 5-minute candle closes below opening low.
-- After a breakout, one RETURN TO RANGE is sent when a completed 5-minute
-  candle closes back inside the opening range.
-- Another return is possible only after a new breakout.
-- Actual paired ATM CE/PE contracts and actual Kite option LTP are used.
-- RETURN TO RANGE includes the actual selected option's LTP at return time.
-- ORB state and event history are stored in Google Sheets.
+"""MarketMind AI - Google Sheets backed paper trading.
 
-WMA:
-- Actual NIFTY front-month futures completed 15-minute candles.
-- WMA8/SMA8 and MACD(6,26,9) from chart_indicators.enrich().
-- CALL/PUT require all conditions together.
-- Volume minimum: 2,000,000.
-- Separate Google Sheets state and history.
+Manual:
+- BUY at Kite best Ask.
+- SELL/EXIT at Kite best Bid.
 
-Legacy TradeExcelRecorder name retained for compatibility.
-No Excel files or PostgreSQL strategy storage.
+Automatic NIFTY ORB:
+- CALL BUY -> ATM + 50 CE.
+- PUT BUY -> ATM - 50 PE.
+- Exactly one Kite lot per automatic entry.
+- Entry at actual Kite best Ask.
+- Exit when actual Kite best Bid >= entry + 10 points.
+- One entry per User ID and ORB Event ID.
+
+Only actual Zerodha Kite quotes/depth are used.
+No real orders are placed.
+Google Sheets rows remain isolated by User ID.
 """
 
+import json
 import logging
-import math
 import threading
+import time
+import uuid
+from datetime import date, datetime, timezone, timedelta
 
-from datetime import datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, HTTPException
-
-from . import oi_signal as shared
-from .option_chain import INDEX, OPTION_EXCHANGE, listed
+from .kite_client import kite_manager
+from . import user_excel_store as store
 from . import orb_google_sheets as orb_sheet
+from ..auth.router import current_user
 
 
-log = logging.getLogger("marketmind.strategy_recorder")
+logger = logging.getLogger("marketmind.paper_trading")
 
-IST = ZoneInfo("Asia/Kolkata")
+IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+SHEET_NAME = "Paper Trading"
 
-SYMBOL = "NIFTY"
-EXCHANGE = OPTION_EXCHANGE[SYMBOL]
-SPOT_KEY = INDEX[SYMBOL]
+INDEX_EXCHANGE = {
+    "NIFTY": "NFO",
+    "BANKNIFTY": "NFO",
+    "FINNIFTY": "NFO",
+    "MIDCPNIFTY": "NFO",
+    "NIFTYNXT50": "NFO",
+    "SENSEX": "BFO",
+    "BANKEX": "BFO",
+}
 
-POLL_SECONDS = 3
-OPEN_TIME = time(9, 15)
-OPENING_END = time(9, 30)
-MARKET_CLOSE = time(15, 30)
+UNDERLYING_KEYS = {
+    "NIFTY": "NSE:NIFTY 50",
+    "BANKNIFTY": "NSE:NIFTY BANK",
+    "FINNIFTY": "NSE:NIFTY FIN SERVICE",
+    "MIDCPNIFTY": "NSE:NIFTY MID SELECT",
+    "NIFTYNXT50": "NSE:NIFTY NEXT 50",
+    "SENSEX": "BSE:SENSEX",
+    "BANKEX": "BSE:BANKEX",
+}
 
-OPENING_CANDLE_SECONDS = 15 * 60
-ORB_CANDLE_SECONDS = 5 * 60
+LEGACY_HEADERS = [
+    "Trade ID", "User ID", "Phone", "Date", "Entry Time", "Exit Time",
+    "Index", "Expiry", "Trading Symbol", "Exchange", "Strike",
+    "Option Type", "Lot Size", "Lots", "Quantity", "Buy Price",
+    "Entry Value", "Sell Price", "Exit Value", "Gross P&L", "Status",
+    "Stop Loss", "Target", "Exit Reason",
+]
 
-WMA_SYMBOL = "NIFTY_FUT"
-WMA_TIMEFRAME = "15m"
-WMA_CANDLE_SECONDS = 15 * 60
-WMA_VOLUME_MINIMUM = 2_000_000
+HEADERS = LEGACY_HEADERS + [
+    "Position Side",
+    "Remaining Lots",
+    "Remaining Quantity",
+    "Realized P&L",
+    "Exit Records",
+    "Auto Strategy",
+    "ORB Event ID",
+]
 
-_config_lock = threading.RLock()
+store.SHEETS[SHEET_NAME] = HEADERS
 
+router = APIRouter(prefix="/api/paper-trading", tags=["Paper Trading"])
 
-class RecorderConfig:
-    def __init__(self, enabled=True, poll_seconds=POLL_SECONDS):
-        self.enabled = bool(enabled)
-        self.poll_seconds = max(3, min(30, int(poll_seconds)))
+_INSTRUMENT_CACHE = {}
+_INSTRUMENT_CACHE_TIME = {}
+_INSTRUMENT_CACHE_TTL = 900
+_INSTRUMENT_LOCK = threading.RLock()
 
-
-_config = RecorderConfig()
-
-
-# =====================================================================
-# GENERAL HELPERS
-# =====================================================================
-
-def _numeric(value):
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
+# Auto worker caches prevent unnecessary Google Sheets reads.
+_AUTO_LOCK = threading.RLock()
+_AUTO_USERS_CACHE = []
+_AUTO_USERS_CACHE_TIME = 0.0
+_AUTO_EVENTS_CACHE = []
+_AUTO_EVENTS_CACHE_TIME = 0.0
+_AUTO_USERS_CACHE_TTL = 30
+_AUTO_EVENTS_CACHE_TTL = 6
+_AUTO_TARGET_POINTS = 10.0
 
 
 def _now():
     return datetime.now(IST)
 
 
-def _date_key(now=None):
-    return (now or _now()).date().isoformat()
+def _date_text():
+    return _now().strftime("%Y-%m-%d")
 
 
-def _as_ist(value):
+def _time_text():
+    return _now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _number(value):
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _expiry_date(value):
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
     if isinstance(value, str):
-        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if not isinstance(value, datetime):
-        raise ValueError("Invalid Kite timestamp.")
-    if value.tzinfo is None:
-        return value.replace(tzinfo=IST)
-    return value.astimezone(IST)
+        text = value.strip()
+        for parser in (
+            lambda x: date.fromisoformat(x[:10]),
+            lambda x: datetime.strptime(x, "%d-%b-%Y").date(),
+            lambda x: datetime.strptime(x, "%d-%B-%Y").date(),
+            lambda x: datetime.strptime(x, "%d-%m-%Y").date(),
+        ):
+            try:
+                return parser(text.upper())
+            except (ValueError, TypeError):
+                pass
+    return None
 
 
-def _valid_quote_time(quote):
+# ---------------------------------------------------------------------
+# Google Sheets helpers
+# ---------------------------------------------------------------------
+
+def _worksheet():
     try:
-        timestamp = shared.provider_time(
-            quote.get("timestamp") or quote.get("last_trade_time")
-        )
-        if timestamp is None:
-            return None
-        age = _now().timestamp() - float(timestamp)
-        if age < -5 or age > 90:
-            return None
-        return float(timestamp)
+        ws = store._ws(SHEET_NAME)
+        headers = store._headers(SHEET_NAME)
+        if headers != HEADERS:
+            raise HTTPException(
+                status_code=503,
+                detail="Paper Trading sheet headers do not match the expected schema.",
+            )
+        return ws
+    except HTTPException:
+        raise
     except Exception:
-        return None
+        logger.exception("Unable to access Paper Trading Google Sheet.")
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to access Paper Trading Google Sheet.",
+        ) from None
 
 
-def _format_option_name(underlying, expiry, strike, option_type):
-    expiry_text = str(expiry).strip()
+def _read_trade_records():
     try:
-        expiry_date = datetime.fromisoformat(
-            expiry_text.replace("Z", "+00:00")
-        )
-    except ValueError:
-        expiry_date = datetime.strptime(expiry_text[:10], "%d-%m-%Y")
-
-    option_label = {"CE": "CALL", "PE": "PUT"}.get(
-        str(option_type).strip().upper()
-    )
-    if option_label is None:
-        raise ValueError(f"Invalid option type: {option_type}")
-
-    strike_value = float(strike)
-    strike_text = (
-        str(int(strike_value))
-        if strike_value.is_integer()
-        else str(strike_value)
-    )
-    return (
-        f"{underlying} - {expiry_date.strftime('%d %b %Y')} "
-        f"- {strike_text} - {option_label}"
-    )
+        _worksheet()
+        return store._records(SHEET_NAME)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Unable to read Paper Trading records.")
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to read Paper Trading records.",
+        ) from None
 
 
-def _opening_datetime(now):
-    return datetime.combine(now.date(), OPEN_TIME).replace(tzinfo=IST)
-
-
-def _opening_end_datetime(now):
-    return datetime.combine(now.date(), OPENING_END).replace(tzinfo=IST)
-
-
-def _event_time(timestamp=None):
-    value = _now() if timestamp is None else datetime.fromtimestamp(
-        float(timestamp), IST
-    )
-    return value.astimezone(IST).isoformat()
-
-
-# =====================================================================
-# KITE INDEX DATA
-# =====================================================================
-
-def _get_nifty_index_token(kite):
-    """Find the actual NSE NIFTY 50 index instrument token."""
-    rows = kite.instruments("NSE")
-    for row in rows:
-        trading_symbol = str(row.get("tradingsymbol") or "").strip().upper()
-        name = str(row.get("name") or "").strip().upper()
-        instrument_type = str(
-            row.get("instrument_type") or ""
-        ).strip().upper()
+def _find_trade(trade_id, user_id):
+    ws = _worksheet()
+    for row_number, item in enumerate(_read_trade_records(), start=2):
         if (
-            trading_symbol == "NIFTY 50"
-            or (name == "NIFTY 50" and instrument_type == "INDICES")
+            str(item.get("Trade ID")) == str(trade_id)
+            and str(item.get("User ID")) == str(user_id)
         ):
-            token = row.get("instrument_token")
-            if token:
-                return int(token)
-    raise RuntimeError(
-        "NIFTY 50 index token not found in Kite NSE instruments."
-    )
+            row = dict(item)
+            row["Position Side"] = str(row.get("Position Side") or "BUY").upper()
+            return ws, row_number, row
+    return None, None, None
 
 
-def _get_live_spot(kite):
-    """Get fresh actual NIFTY 50 Index LTP for setup/contract selection."""
-    response = kite.quote([SPOT_KEY])
-    quote = response.get(SPOT_KEY, {})
-    spot = quote.get("last_price")
-    quote_time = _valid_quote_time(quote)
-    if not _numeric(spot) or spot <= 0 or quote_time is None:
-        raise RuntimeError("Fresh actual NIFTY Index LTP is unavailable.")
-    return float(spot), quote_time
+def _append_trade(row):
+    try:
+        _worksheet()
+        store._append(SHEET_NAME, {h: row.get(h, "") for h in HEADERS})
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Paper trade append failed.")
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to save paper trade in Google Sheets.",
+        ) from None
 
 
-def _get_opening_spot(kite, now):
-    """Recover actual 09:15 NIFTY Index candle open."""
-    token = _get_nifty_index_token(kite)
-    start = _opening_datetime(now)
-    candles = kite.historical_data(
-        token, start, start + timedelta(minutes=1), "minute"
-    )
-    for candle in candles or []:
-        candle_time = _as_ist(candle.get("date"))
-        if candle_time.hour == 9 and candle_time.minute == 15:
-            opening = candle.get("open")
-            if _numeric(opening) and opening > 0:
-                return float(opening)
-    raise RuntimeError(
-        "Actual NIFTY 09:15 opening spot candle is unavailable."
-    )
+def _update_trade(ws, row_number, updates):
+    try:
+        _worksheet()
+        store._update(SHEET_NAME, row_number, updates)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Paper trade update failed.")
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to update paper trade in Google Sheets.",
+        ) from None
 
 
-def _get_index_opening_range(kite, now):
-    """Get the actual completed 09:15-09:30 NIFTY Index candle."""
-    token = _get_nifty_index_token(kite)
-    candles = kite.historical_data(
-        token,
-        _opening_datetime(now),
-        _opening_end_datetime(now),
-        "15minute",
-    )
-    for candle in candles or []:
-        candle_time = _as_ist(candle.get("date"))
-        if candle_time.hour != 9 or candle_time.minute != 15:
+# ---------------------------------------------------------------------
+# Kite and market-session validation
+# ---------------------------------------------------------------------
+
+def _kite():
+    lock = getattr(kite_manager, "lock", _INSTRUMENT_LOCK)
+    with lock:
+        if not kite_manager.is_connected or not kite_manager.kite:
+            raise HTTPException(
+                status_code=503,
+                detail="Kite is not connected. Please login to Zerodha.",
+            )
+        return kite_manager.kite
+
+
+def _load_instruments(kite, exchange):
+    now = time.monotonic()
+    with _INSTRUMENT_LOCK:
+        cached = _INSTRUMENT_CACHE.get(exchange)
+        cached_at = _INSTRUMENT_CACHE_TIME.get(exchange, 0)
+        if cached is not None and now - cached_at < _INSTRUMENT_CACHE_TTL:
+            return cached
+        try:
+            instruments = kite.instruments(exchange)
+            if not isinstance(instruments, list):
+                raise ValueError("Invalid Kite instrument response.")
+            _INSTRUMENT_CACHE[exchange] = instruments
+            _INSTRUMENT_CACHE_TIME[exchange] = time.monotonic()
+            return instruments
+        except Exception:
+            logger.exception("Kite instrument lookup failed for %s", exchange)
+            if cached is not None:
+                return cached
+            raise HTTPException(
+                status_code=503,
+                detail="Unable to load Kite option instruments.",
+            ) from None
+
+
+def _get_contract(kite, exchange, trading_symbol, index=None):
+    if exchange not in ("NFO", "BFO"):
+        raise HTTPException(status_code=400, detail="Only NFO and BFO are supported.")
+    if index and INDEX_EXCHANGE.get(index.upper()) != exchange:
+        raise HTTPException(status_code=400, detail="Selected index and exchange do not match.")
+    for item in _load_instruments(kite, exchange):
+        if item.get("tradingsymbol") != trading_symbol:
             continue
-        high, low = candle.get("high"), candle.get("low")
-        opening, close = candle.get("open"), candle.get("close")
-        if not all(_numeric(v) for v in (high, low, opening, close)):
-            continue
-        if (
-            high <= 0 or low <= 0 or opening <= 0 or close <= 0
-            or high < low
-        ):
-            continue
-        return {
-            "time": candle_time.isoformat(),
-            "high": float(high),
-            "low": float(low),
-            "open": float(opening),
-            "close": float(close),
-            "token": token,
-        }
+        if item.get("instrument_type") not in ("CE", "PE"):
+            raise HTTPException(status_code=400, detail="Selected instrument is not a CE/PE option.")
+        if index and str(item.get("name", "")).upper() != index.upper():
+            raise HTTPException(status_code=400, detail="Contract does not belong to selected index.")
+        if not item.get("expiry"):
+            raise HTTPException(status_code=400, detail="Option expiry is unavailable.")
+        return item
+    raise HTTPException(status_code=404, detail="Option contract was not found in Kite.")
+
+
+def _quote_timestamp(quote):
+    value = quote.get("timestamp") or quote.get("last_trade_time")
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=IST)
+        return value.astimezone(IST)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=IST)
+            return parsed.astimezone(IST)
+        except ValueError:
+            return None
     return None
 
 
-def _get_completed_index_5m_candles(kite, state, now):
-    """Return actual completed 5-minute NIFTY Index candles after 09:30."""
-    token = int(state.get("Index Token") or _get_nifty_index_token(kite))
-    start = _opening_end_datetime(now)
-    candles = kite.historical_data(
-        token,
-        start,
-        now,
-        "5minute",
-    )
-    completed = []
-    now_epoch = now.timestamp()
-
-    for candle in candles or []:
-        candle_time = _as_ist(candle.get("date"))
-        if candle_time < start:
-            continue
-
-        candle_epoch = int(candle_time.timestamp())
-        # Kite timestamps mark candle start. Only process after its full
-        # five-minute interval has elapsed.
-        if candle_epoch + ORB_CANDLE_SECONDS > now_epoch:
-            continue
-
-        open_price = candle.get("open")
-        high = candle.get("high")
-        low = candle.get("low")
-        close = candle.get("close")
-        if not all(_numeric(v) for v in (open_price, high, low, close)):
-            continue
-        if (
-            open_price <= 0 or high <= 0 or low <= 0 or close <= 0
-            or high < max(open_price, close, low)
-            or low > min(open_price, close)
-        ):
-            continue
-
-        completed.append({
-            "time": candle_epoch,
-            "time_iso": candle_time.isoformat(),
-            "open": float(open_price),
-            "high": float(high),
-            "low": float(low),
-            "close": float(close),
-        })
-
-    unique = {c["time"]: c for c in completed}
-    return [unique[key] for key in sorted(unique)]
-
-
-# =====================================================================
-# ACTUAL ATM CONTRACT SELECTION
-# =====================================================================
-
-def _select_atm_contracts(kite, now, spot):
-    """Select actual listed paired CE/PE contracts nearest to live spot."""
-    rows = listed(kite, SYMBOL, now)
-    expiries = sorted({
-        shared.expiry_date(row["expiry"])
-        for row in rows if row.get("expiry")
-    })
-    if not expiries:
-        raise RuntimeError("No active NIFTY option expiry returned by Kite.")
-
-    selected_expiry = expiries[0]
-    contracts = {}
-    for row in rows:
-        if shared.expiry_date(row["expiry"]) != selected_expiry:
-            continue
-        option_type = str(row.get("instrument_type") or "").upper()
-        if option_type not in ("CE", "PE"):
-            continue
-        strike = float(row["strike"])
-        contracts.setdefault(strike, {})[option_type] = row
-
-    paired_strikes = [
-        strike for strike, pair in contracts.items()
-        if "CE" in pair and "PE" in pair
-    ]
-    if not paired_strikes:
-        raise RuntimeError("No paired CE/PE ATM contracts are listed by Kite.")
-
-    atm_strike = min(
-        paired_strikes, key=lambda strike: (abs(strike - spot), -strike)
-    )
-    ce, pe = contracts[atm_strike]["CE"], contracts[atm_strike]["PE"]
-    return {
-        "ATM Spot": float(spot),
-        "ATM Strike": atm_strike,
-        "Expiry": selected_expiry.isoformat(),
-        "CE Symbol": ce["tradingsymbol"],
-        "CE Token": int(ce["instrument_token"]),
-        "CE Exchange": ce.get("exchange") or EXCHANGE,
-        "PE Symbol": pe["tradingsymbol"],
-        "PE Token": int(pe["instrument_token"]),
-        "PE Exchange": pe.get("exchange") or EXCHANGE,
-    }
-
-
-# =====================================================================
-# ORB GOOGLE SHEETS STATE
-# =====================================================================
-
-def _ensure_daily_state(kite, now):
-    """Create the day's state after 09:30 using actual Kite data."""
-    trading_date = _date_key(now)
-    state = orb_sheet.get_state(trading_date)
-    if state:
-        return state
-    if now.time() < OPENING_END:
-        return None
-
-    spot, quote_time = _get_live_spot(kite)
-    contracts = _select_atm_contracts(kite, now, spot)
-    index_token = _get_nifty_index_token(kite)
-    opening = _get_index_opening_range(kite, now)
-    if not opening:
-        raise RuntimeError(
-            "Actual completed NIFTY 09:15-09:30 Index candle is unavailable."
+def _ensure_market_open(kite, index):
+    now = _now()
+    if now.weekday() >= 5 or not (
+        now.replace(hour=9, minute=15, second=0, microsecond=0)
+        <= now
+        <= now.replace(hour=15, minute=30, second=0, microsecond=0)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Market is closed. Paper BUY/SELL is allowed only during the live exchange session (09:15–15:30 IST).",
         )
-
-    state_data = {
-        "Trading Date": trading_date,
-        "Symbol": SYMBOL,
-        "ATM Spot": contracts["ATM Spot"],
-        "ATM Strike": contracts["ATM Strike"],
-        "Expiry": contracts["Expiry"],
-        "CE Symbol": contracts["CE Symbol"],
-        "CE Token": contracts["CE Token"],
-        "CE Exchange": contracts["CE Exchange"],
-        "PE Symbol": contracts["PE Symbol"],
-        "PE Token": contracts["PE Token"],
-        "PE Exchange": contracts["PE Exchange"],
-        "Index Instrument": SPOT_KEY,
-        "Index Token": index_token,
-        "Index Exchange": "NSE",
-        "NIFTY Opening High": opening["high"],
-        "NIFTY Opening Low": opening["low"],
-        "Opening Range Candle Time": opening["time"],
-        "Last Index LTP": spot,
-        "Last Index Quote Time": quote_time,
-        "ORB Cycle State": "WAITING_FOR_BREAKOUT",
-        "Last Breakout Side": "",
-        "Last Breakout Time": "",
-        "Last Breakout LTP": "",
-        "Last Range Return Time": "",
-        "Last Range Return LTP": "",
-        # Start just before the first post-opening-range 5m candle so
-        # the 09:30-09:35 candle is eligible for processing.
-        "Last Processed Index 5m Candle": (
-            int(_opening_end_datetime(now).timestamp()) - 1
-        ),
-        "Last Notified Signal": "",
-        "Last ORB Event ID": "",
-        "Opening Range Notification Sent": "FALSE",
-        "State": "READY",
-        "Updated At": _now().isoformat(),
-    }
-    orb_sheet.save_state(trading_date, state_data)
-    log.info(
-        "NIFTY Index ORB state created. Date=%s Spot=%.2f ATM=%s "
-        "Expiry=%s OpeningHigh=%.2f OpeningLow=%.2f",
-        trading_date, spot, contracts["ATM Strike"], contracts["Expiry"],
-        opening["high"], opening["low"],
-    )
-    return orb_sheet.get_state(trading_date) or state_data
+    key = UNDERLYING_KEYS.get(index.upper())
+    if not key:
+        raise HTTPException(status_code=400, detail="Unsupported index for live market validation.")
+    try:
+        quote = (kite.quote([key]) or {}).get(key) or {}
+    except Exception:
+        logger.exception("Underlying session quote failed for %s", key)
+        raise HTTPException(
+            status_code=503,
+            detail="Cannot verify live exchange session from Kite. Trading is blocked.",
+        ) from None
+    stamp = _quote_timestamp(quote)
+    if not stamp or (now - stamp).total_seconds() > 180 or stamp > now + timedelta(seconds=30):
+        raise HTTPException(
+            status_code=503,
+            detail="Kite underlying quote is stale or has no valid timestamp. Trading is blocked (possible exchange holiday).",
+        )
+    if _number(quote.get("last_price")) <= 0:
+        raise HTTPException(status_code=503, detail="Live underlying price is unavailable. Trading is blocked.")
 
 
-def _make_opening_range_message(state, now):
-    return (
-        "📊 MARKETMIND AI — NIFTY INDEX OPENING RANGE\n\n"
-        f"Date: {now.strftime('%d-%m-%Y')}\n"
-        f"Underlying: {SYMBOL}\n"
-        f"Index: {state.get('Index Instrument', SPOT_KEY)}\n"
-        f"NIFTY Spot at setup: {float(state['ATM Spot']):.2f}\n\n"
-        f"ATM Strike: {state['ATM Strike']}\n"
-        f"Expiry: {state['Expiry']}\n\n"
-        f"Opening 15m High: {float(state['NIFTY Opening High']):.2f}\n"
-        f"Opening 15m Low: {float(state['NIFTY Opening Low']):.2f}\n\n"
-        f"CALL Option: {state['CE Symbol']}\n"
-        f"PUT Option: {state['PE Symbol']}\n\n"
-        "Opening range source: Actual NSE NIFTY 50 Index 09:15-09:30 "
-        "15-minute Kite candle.\n"
-        "Breakout/return source: Completed actual NIFTY Index 5-minute "
-        "candle CLOSE."
-    )
+def _depth_price(quote, action):
+    depth = quote.get("depth") or {}
+    levels = depth.get("sell" if action == "BUY" else "buy") or []
+    side = "Ask" if action == "BUY" else "Bid"
+    if not levels:
+        raise ValueError(f"Kite best {side} is unavailable.")
+    price = _number(levels[0].get("price"))
+    quantity = int(_number(levels[0].get("quantity")))
+    if price <= 0 or quantity <= 0:
+        raise ValueError("Kite market-depth price or quantity is unavailable.")
+    return price, quantity
 
 
-def _ensure_opening_notification(state, now):
-    sent_flag = str(
-        state.get("Opening Range Notification Sent") or ""
-    ).strip().upper()
-    if sent_flag in ("TRUE", "YES", "1", "SENT"):
-        return state
-
-    trading_date = _date_key(now)
-    event_id = f"NIFTY-INDEX-ORB-OPENING-RANGE-{trading_date}"
-    message = _make_opening_range_message(state, now)
-    payload = {
-        "event_type": "OPENING_RANGE_NOTIFICATION",
-        "trading_date": trading_date,
-        "event_time": _now().isoformat(),
-        "underlying": SYMBOL,
-        "index_instrument": SPOT_KEY,
-        "nifty_spot": state.get("ATM Spot"),
-        "opening_high": state.get("NIFTY Opening High"),
-        "opening_low": state.get("NIFTY Opening Low"),
-        "atm_strike": state.get("ATM Strike"),
-        "expiry": state.get("Expiry"),
-        "message": message,
-    }
-    orb_sheet.queue_event(event_id, payload)
-    orb_sheet.save_state(
-        trading_date,
-        {
-            "Opening Range Notification Sent": "TRUE",
-            "Last ORB Event ID": event_id,
-            "Updated At": _now().isoformat(),
-        },
-    )
-    state["Opening Range Notification Sent"] = "TRUE"
-    return state
-
-
-# =====================================================================
-# OPTION PREMIUM
-# =====================================================================
-
-def _option_quote(kite, state, option_type):
-    """Fetch fresh actual Kite LTP for the selected CE or PE contract."""
-    prefix = "CE" if option_type == "CE" else "PE"
-    exchange = state[f"{prefix} Exchange"]
-    symbol = state[f"{prefix} Symbol"]
+def _quote(kite, exchange, symbol, action):
     key = f"{exchange}:{symbol}"
-    quote = kite.quote([key]).get(key, {})
-    ltp = quote.get("last_price")
-    quote_time = _valid_quote_time(quote)
-    if not _numeric(ltp) or ltp <= 0 or quote_time is None:
-        raise RuntimeError(
-            f"Fresh actual Kite option LTP unavailable for {symbol}."
-        )
-    return float(ltp), quote_time
-
-
-# =====================================================================
-# ORB TELEGRAM MESSAGES
-# =====================================================================
-
-def _make_orb_message(
-    action, option_type, state, opening_high, opening_low,
-    option_ltp, spot, signal_time,
-):
-    option_name = _format_option_name(
-        SYMBOL, state["Expiry"], state["ATM Strike"], option_type
-    )
-    return (
-        "🚨 MARKETMIND AI — NIFTY INDEX ORB SIGNAL\n\n"
-        f"Signal: {action}\n"
-        f"Underlying: {SYMBOL}\n"
-        f"Index: {SPOT_KEY}\n"
-        f"Buy Strike: {state['ATM Strike']}\n"
-        f"Option: {option_name}\n"
-        f"Option Symbol: {state[f'{option_type} Symbol']}\n"
-        f"Type: {'CALL' if option_type == 'CE' else 'PUT'}\n"
-        f"Expiry: {state['Expiry']}\n\n"
-        f"NIFTY Opening 15m High: {opening_high:.2f}\n"
-        f"NIFTY Opening 15m Low: {opening_low:.2f}\n"
-        f"Breakout 5m Candle Close: {spot:.2f}\n"
-        f"Option Buy Price: {option_ltp:.2f}\n"
-        f"Signal Time: {signal_time.strftime('%d-%m-%Y %H:%M:%S IST')}\n\n"
-        "Source: Actual Kite NIFTY Index completed 5-minute candle and "
-        "actual listed option LTP."
-    )
-
-
-def _make_range_return_message(
-    state, previous_signal, option_type, spot, opening_high,
-    opening_low, option_ltp, candle_time,
-):
-    event_time_ist = _as_ist(candle_time)
-    option_name = _format_option_name(
-        SYMBOL, state["Expiry"], state["ATM Strike"], option_type
-    )
-    return (
-        "🔄 MARKETMIND AI — RETURN TO RANGE\n\n"
-        "Signal: RETURN TO RANGE\n"
-        f"Previous Signal: {previous_signal}\n"
-        f"Underlying: {SYMBOL}\n"
-        f"Index: {SPOT_KEY}\n"
-        f"ATM Strike: {state['ATM Strike']}\n"
-        f"Expiry: {state['Expiry']}\n"
-        f"Option: {option_name}\n"
-        f"Option Symbol: {state[f'{option_type} Symbol']}\n"
-        f"Option Type: {'CALL' if option_type == 'CE' else 'PUT'}\n"
-        f"Current ATM Option Premium: ₹{option_ltp:.2f}\n\n"
-        f"NIFTY 5m Candle Close: {spot:.2f}\n"
-        f"Opening 15m High: {opening_high:.2f}\n"
-        f"Opening 15m Low: {opening_low:.2f}\n\n"
-        f"Return Candle Time: "
-        f"{event_time_ist.strftime('%d-%m-%Y %H:%M:%S IST')}\n\n"
-        "NIFTY Index completed a 5-minute candle close back inside the "
-        "morning opening range. Premium is the actual Kite option LTP "
-        "captured when the return was detected."
-    )
-
-
-# =====================================================================
-# ORB 5-MINUTE CANDLE STATE MACHINE
-# =====================================================================
-
-def _process_index_5m_candles(kite, state, now):
-    """Process each completed Index 5m candle once; never use option candles."""
-    candles = _get_completed_index_5m_candles(kite, state, now)
-    if not candles:
-        return False
-
-    trading_date = _date_key(now)
-    opening_high = float(state["NIFTY Opening High"])
-    opening_low = float(state["NIFTY Opening Low"])
-    if opening_high <= opening_low:
-        raise RuntimeError("Invalid NIFTY Index opening range.")
-
     try:
-        last_processed = int(float(
-            state.get("Last Processed Index 5m Candle") or 0
-        ))
-    except (TypeError, ValueError):
-        last_processed = 0
+        quote = (kite.quote([key]) or {}).get(key)
+    except Exception:
+        logger.exception("Kite quote failed for %s", key)
+        raise HTTPException(status_code=503, detail="Unable to fetch live Kite quote.") from None
+    if not quote:
+        raise HTTPException(status_code=503, detail="Kite did not return an option quote.")
+    try:
+        price, available = _depth_price(quote, action)
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=f"{exc} No trade was recorded.") from None
+    return price, quote, available
 
-    # Migration safety: if today's existing Sheets state predates the
-    # 5m-candle cursor, seed it with the latest completed candle. This
-    # prevents replaying old intraday breakouts/returns after deployment.
-    if last_processed <= 0:
-        latest_epoch = candles[-1]["time"]
-        orb_sheet.save_state(
-            trading_date,
-            {
-                "Last Processed Index 5m Candle": latest_epoch,
-                "Updated At": _now().isoformat(),
-            },
+
+def _batch_quotes(kite, positions):
+    keys = list(dict.fromkeys(
+        f"{p['exchange']}:{p['symbol']}"
+        for p in positions
+        if p.get("exchange") in ("NFO", "BFO") and p.get("symbol")
+    ))
+    if not keys:
+        return {}
+    try:
+        response = kite.quote(keys)
+        if not isinstance(response, dict):
+            return {}
+    except Exception:
+        logger.exception("Kite batch quote failed.")
+        return {}
+    result = {}
+    for p in positions:
+        key = f"{p.get('exchange')}:{p.get('symbol')}"
+        quote = response.get(key)
+        if not quote:
+            continue
+        try:
+            price, available = _depth_price(quote, p.get("action", "SELL"))
+            result[key] = {
+                "quote": quote,
+                "price": price,
+                "available_quantity": available,
+            }
+        except ValueError:
+            continue
+    return result
+
+
+# ---------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------
+
+class PaperTradeRequest(BaseModel):
+    exchange: str = Field(pattern=r"^(NFO|BFO)$")
+    trading_symbol: str = Field(min_length=3, max_length=80)
+    index: str = Field(default="", max_length=30)
+    lots: int = Field(default=1, ge=1, le=1000)
+    stop_loss: float | None = Field(default=None, gt=0)
+    target: float | None = Field(default=None, gt=0)
+
+
+class PaperSellRequest(BaseModel):
+    trade_id: str = Field(min_length=10, max_length=80)
+    lots: int = Field(ge=1, le=1000)
+    reason: str = Field(default="PARTIAL SELL", max_length=100)
+
+
+class PaperExitRequest(BaseModel):
+    trade_id: str = Field(min_length=10, max_length=80)
+    reason: str = Field(default="MANUAL EXIT", max_length=100)
+
+
+# ---------------------------------------------------------------------
+# Position helpers and preview
+# ---------------------------------------------------------------------
+
+def _remaining(row):
+    original_lots = int(_number(row.get("Lots")))
+    original_qty = int(_number(row.get("Quantity")))
+    rem_lots_value = row.get("Remaining Lots")
+    rem_qty_value = row.get("Remaining Quantity")
+    rem_lots = int(_number(rem_lots_value)) if str(rem_lots_value).strip() else original_lots
+    rem_qty = int(_number(rem_qty_value)) if str(rem_qty_value).strip() else original_qty
+    return max(0, rem_lots), max(0, rem_qty)
+
+
+def _exit_preview(kite, row, lots):
+    if str(row.get("Status", "")).upper() != "OPEN":
+        raise HTTPException(status_code=409, detail="This paper position is already closed.")
+    if str(row.get("Position Side") or "BUY").upper() != "BUY":
+        raise HTTPException(status_code=409, detail="Only BUY positions can be sold through this workflow.")
+    remaining_lots, remaining_qty = _remaining(row)
+    if lots < 1 or lots > remaining_lots:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot sell {lots} lots. Remaining lots: {remaining_lots}.",
         )
-        state["Last Processed Index 5m Candle"] = latest_epoch
-        state["Last Index LTP"] = candles[-1]["close"]
-        return True
-
-    cycle_state = str(
-        state.get("ORB Cycle State") or "WAITING_FOR_BREAKOUT"
-    ).strip().upper()
-    if cycle_state not in ("WAITING_FOR_BREAKOUT", "BREAKOUT_ACTIVE"):
-        cycle_state = "WAITING_FOR_BREAKOUT"
-
-    processed_any = False
-
-    for candle in candles:
-        candle_epoch = candle["time"]
-        if candle_epoch <= last_processed:
-            continue
-
-        close = candle["close"]
-        candle_dt = datetime.fromtimestamp(candle_epoch, IST)
-        candle_time_iso = candle_dt.isoformat()
-        updates = {
-            "Last Processed Index 5m Candle": candle_epoch,
-            "Last Index LTP": close,
-            "Last Index Quote Time": candle_epoch + ORB_CANDLE_SECONDS,
-            "Updated At": _now().isoformat(),
-        }
-
-        if cycle_state == "WAITING_FOR_BREAKOUT":
-            breakout_side = None
-            option_type = None
-            action = None
-
-            if close > opening_high:
-                breakout_side = "MORNING_HIGH"
-                option_type = "CE"
-                action = "CALL BUY"
-            elif close < opening_low:
-                breakout_side = "MORNING_LOW"
-                option_type = "PE"
-                action = "PUT BUY"
-
-            if breakout_side:
-                # Do not advance the candle cursor if quote/queue fails:
-                # the same candle can safely retry on the next poll.
-                option_ltp, option_quote_time = _option_quote(
-                    kite, state, option_type
-                )
-                event_id = (
-                    f"NIFTY-INDEX-ORB-{trading_date}-"
-                    f"{candle_epoch}-{breakout_side}"
-                )
-                message = _make_orb_message(
-                    action, option_type, state, opening_high, opening_low,
-                    option_ltp, close, candle_dt,
-                )
-                option_name = _format_option_name(
-                    SYMBOL, state["Expiry"], state["ATM Strike"], option_type
-                )
-                history = {
-                    "Event ID": event_id,
-                    "Trading Date": trading_date,
-                    "Signal Time": candle_dt.isoformat(),
-                    "Action": action,
-                    "Option Type": option_type,
-                    "ATM Strike": state["ATM Strike"],
-                    "Expiry": state["Expiry"],
-                    "Trading Symbol": state[f"{option_type} Symbol"],
-                    "Opening High": opening_high,
-                    "Opening Low": opening_low,
-                    "Breakout Side": breakout_side,
-                    "Breakout Candle Time": candle_dt.isoformat(),
-                    "Breakout Candle Close": close,
-                    "Buy Price": option_ltp,
-                    "Option LTP": option_ltp,
-                    "NIFTY Spot": close,
-                    "Option Quote Time": _event_time(option_quote_time),
-                }
-                payload = {
-                    "event_type": "ORB_SIGNAL",
-                    "trading_date": trading_date,
-                    "event_time": candle_dt.isoformat(),
-                    "action": action,
-                    "underlying": SYMBOL,
-                    "index_instrument": SPOT_KEY,
-                    "buy_strike": state["ATM Strike"],
-                    "option_type": option_type,
-                    "expiry": state["Expiry"],
-                    "trading_symbol": state[f"{option_type} Symbol"],
-                    "opening_high": opening_high,
-                    "opening_low": opening_low,
-                    "breakout_side": breakout_side,
-                    "nifty_spot": close,
-                    "option_ltp": option_ltp,
-                    "option_quote_time": _event_time(option_quote_time),
-                    "breakout_candle_time": candle_dt.isoformat(),
-                    "breakout_candle_close": close,
-                    "message": message,
-                    "history": history,
-                }
-                orb_sheet.queue_event(event_id, payload)
-
-                cycle_state = "BREAKOUT_ACTIVE"
-                updates.update({
-                    "ORB Cycle State": cycle_state,
-                    "Last Breakout Side": breakout_side,
-                    "Last Breakout Time": candle_dt.isoformat(),
-                    "Last Breakout LTP": close,
-                    "Last Notified Signal": action,
-                    "Last ORB Event ID": event_id,
-                    "State": "BREAKOUT_ACTIVE",
-                })
-                log.info(
-                    "NIFTY Index 5m breakout. Action=%s Close=%.2f "
-                    "High=%.2f Low=%.2f Option=%s Premium=%.2f",
-                    action, close, opening_high, opening_low,
-                    state[f"{option_type} Symbol"], option_ltp,
-                )
-
-        elif cycle_state == "BREAKOUT_ACTIVE":
-            # Inclusive range boundaries count as returned inside range.
-            if opening_low <= close <= opening_high:
-                previous_side = str(
-                    state.get("Last Breakout Side") or ""
-                ).strip().upper()
-                if previous_side not in ("MORNING_HIGH", "MORNING_LOW"):
-                    raise RuntimeError(
-                        "Cannot identify the previous ORB option side for return."
-                    )
-
-                option_type = "CE" if previous_side == "MORNING_HIGH" else "PE"
-                previous_signal = "CALL BUY" if option_type == "CE" else "PUT BUY"
-
-                # Fetch the matching ATM option's fresh LTP at return time.
-                # If this fails, do not queue or advance the candle cursor.
-                option_ltp, option_quote_time = _option_quote(
-                    kite, state, option_type
-                )
-                event_id = (
-                    f"NIFTY-INDEX-ORB-RETURN-{trading_date}-"
-                    f"{candle_epoch}-{previous_side}"
-                )
-                message = _make_range_return_message(
-                    state, previous_signal, option_type, close,
-                    opening_high, opening_low, option_ltp, candle_dt,
-                )
-                payload = {
-                    "event_type": "RETURN_TO_RANGE",
-                    "trading_date": trading_date,
-                    "event_time": candle_dt.isoformat(),
-                    "previous_signal": previous_signal,
-                    "underlying": SYMBOL,
-                    "index_instrument": SPOT_KEY,
-                    "nifty_spot": close,
-                    "opening_high": opening_high,
-                    "opening_low": opening_low,
-                    "atm_strike": state["ATM Strike"],
-                    "expiry": state["Expiry"],
-                    "option_type": option_type,
-                    "trading_symbol": state[f"{option_type} Symbol"],
-                    "option_ltp": option_ltp,
-                    "option_quote_time": _event_time(option_quote_time),
-                    "return_candle_time": candle_dt.isoformat(),
-                    "return_candle_close": close,
-                    "message": message,
-                    "history": {
-                        "Event ID": event_id,
-                        "Trading Date": trading_date,
-                        "Signal Time": candle_dt.isoformat(),
-                        "Action": "RETURN TO RANGE",
-                        "Previous Signal": previous_signal,
-                        "Option Type": option_type,
-                        "ATM Strike": state["ATM Strike"],
-                        "Expiry": state["Expiry"],
-                        "Trading Symbol": state[f"{option_type} Symbol"],
-                        "Option LTP": option_ltp,
-                        "NIFTY Spot": close,
-                        "Opening High": opening_high,
-                        "Opening Low": opening_low,
-                        "Return Candle Time": candle_dt.isoformat(),
-                    },
-                }
-                orb_sheet.queue_event(event_id, payload)
-
-                # This transition prevents another return until a fresh
-                # completed 5m candle breaks above/below the range again.
-                cycle_state = "WAITING_FOR_BREAKOUT"
-                updates.update({
-                    "ORB Cycle State": cycle_state,
-                    "Last Range Return Time": candle_dt.isoformat(),
-                    "Last Range Return LTP": close,
-                    "Last Range Return Option LTP": option_ltp,
-                    "Last Notified Signal": "RETURN TO RANGE",
-                    "Last ORB Event ID": event_id,
-                    "State": "READY",
-                })
-                log.info(
-                    "NIFTY Index returned inside opening range. "
-                    "Close=%.2f Option=%s Premium=%.2f",
-                    close, state[f"{option_type} Symbol"], option_ltp,
-                )
-
-        # Persist after every candle, including candles with no signal.
-        # queue_event is called before persisting a signal transition.
-        orb_sheet.save_state(trading_date, updates)
-        state.update(updates)
-        state["ORB Cycle State"] = cycle_state
-        last_processed = candle_epoch
-        processed_any = True
-
-    return processed_any
-
-
-# =====================================================================
-# WMA HELPERS - KEPT INDEPENDENT FROM ORB
-# =====================================================================
-
-def _completed_15m_candles(now):
-    """Fetch actual NIFTY_FUT chart candles and retain completed bars."""
-    from .services.chart_service import get_chart_data
-
-    chart = get_chart_data(
-        symbol=WMA_SYMBOL,
-        timeframe=WMA_TIMEFRAME,
-        count=500,
-        session=False,
-    )
-    if not isinstance(chart, dict):
-        raise RuntimeError("NIFTY futures chart response is invalid.")
-    if chart.get("source") != "kite":
-        raise RuntimeError("WMA source is not actual Kite data.")
-
-    instrument_token = chart.get("instrument_token")
-    if not instrument_token:
-        raise RuntimeError("Actual NIFTY futures instrument token is missing.")
-
-    instrument = str(chart.get("instrument") or "")
-    if "NFO" not in instrument.upper():
-        raise RuntimeError(f"Unexpected WMA futures instrument: {instrument}")
-
-    raw_candles = chart.get("candles")
-    if not isinstance(raw_candles, list):
-        raise RuntimeError("NIFTY futures candles are unavailable.")
-
-    completed = []
-    for candle in raw_candles:
-        candle_time = candle.get("time")
-        if not _numeric(candle_time):
-            continue
-        candle_epoch = int(candle_time)
-        if candle_epoch + WMA_CANDLE_SECONDS > now.timestamp():
-            continue
-
-        close = candle.get("close")
-        high = candle.get("high")
-        low = candle.get("low")
-        open_price = candle.get("open")
-        volume = candle.get("volume")
-        if not all(_numeric(v) for v in (
-            open_price, high, low, close, volume
-        )):
-            continue
-        if (
-            open_price <= 0 or high <= 0 or low <= 0 or close <= 0
-            or volume < 0
-            or high < max(open_price, close, low)
-            or low > min(open_price, close)
-        ):
-            continue
-        completed.append({
-            "time": candle_epoch,
-            "open": float(open_price),
-            "high": float(high),
-            "low": float(low),
-            "close": float(close),
-            "volume": float(volume),
-        })
-
-    unique = {c["time"]: c for c in completed}
-    return (
-        [unique[key] for key in sorted(unique)],
-        int(instrument_token),
-        instrument,
-    )
-
-
-def _indicator_value(enriched, *names):
-    """Read an indicator from the existing chart_indicators result."""
-    sources = []
-    if isinstance(enriched, dict):
-        sources.extend([
-            enriched.get("indicators"),
-            enriched.get("latest_tick"),
-            enriched,
-        ])
-    for source in sources:
-        if not isinstance(source, dict):
-            continue
-        for name in names:
-            value = source.get(name)
-            if _numeric(value):
-                return float(value)
-    return None
-
-
-def _calculate_completed_wma_indicators(candles):
-    """Use existing chart_indicators.enrich() calculation."""
-    from .chart_indicators import enrich
-
-    result = enrich(
-        {
-            "symbol": WMA_SYMBOL,
-            "timeframe": WMA_TIMEFRAME,
-            "source": "kite",
-            "candles": candles,
-        },
-        volume_supported=True,
-    )
-    wma8 = _indicator_value(result, "wma8", "WMA8")
-    sma8 = _indicator_value(result, "ma8", "sma8", "SMA8")
-    macd_line = _indicator_value(
-        result, "macd", "macd_line", "macdLine", "MACD"
-    )
-    macd_signal = _indicator_value(
-        result, "macd_signal", "macdSignal", "signal", "MACD Signal"
-    )
-    if any(v is None for v in (wma8, sma8, macd_line, macd_signal)):
-        raise RuntimeError(
-            "Completed-candle WMA/MACD indicator values are unavailable. "
-            "Check chart_indicators.enrich() output keys and warm-up history."
+    lot_size = int(_number(row.get("Lot Size")))
+    quantity = lot_size * lots
+    if lot_size <= 0 or quantity > remaining_qty:
+        raise HTTPException(status_code=409, detail="Stored remaining position quantity is inconsistent.")
+    exchange = str(row.get("Exchange") or "")
+    symbol = str(row.get("Trading Symbol") or "")
+    price, quote, available = _quote(kite, exchange, symbol, "SELL")
+    if available < quantity:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Insufficient Kite best Bid depth. Available: {available}, required: {quantity}.",
         )
+    entry_price = _number(row.get("Buy Price"))
+    pnl = round((price - entry_price) * quantity, 2)
     return {
-        "wma8": wma8,
-        "sma8": sma8,
-        "macd_line": macd_line,
-        "macd_signal": macd_signal,
+        "success": True,
+        "action": "SELL",
+        "trade_id": row.get("Trade ID"),
+        "trading_symbol": symbol,
+        "price": price,
+        "price_source": "Kite best Bid",
+        "entry_price": entry_price,
+        "quantity": quantity,
+        "lot_size": lot_size,
+        "lots": lots,
+        "remaining_lots": remaining_lots,
+        "remaining_quantity": remaining_qty,
+        "total_value": round(price * quantity, 2),
+        "estimated_pnl": pnl,
+        "available_quantity": available,
+        "quote_timestamp": str(quote.get("timestamp") or ""),
     }
 
 
-def _wma_action(values, volume):
-    """All directional conditions must be true together."""
-    wma_gap = values["wma8"] - values["sma8"]
-    macd_gap = values["macd_line"] - values["macd_signal"]
-    if volume < WMA_VOLUME_MINIMUM:
-        return None
-    if wma_gap >= 2 and macd_gap >= 2:
-        return "CALL BUY"
-    if wma_gap <= -2 and macd_gap <= -2:
-        return "PUT BUY"
-    return None
+@router.get("/quote")
+def paper_quote_preview(
+    action: str = Query(..., pattern=r"^(BUY|SELL|EXIT)$"),
+    exchange: str | None = None,
+    trading_symbol: str | None = None,
+    index: str = "",
+    lots: int = Query(default=1, ge=1, le=1000),
+    trade_id: str | None = None,
+    user=Depends(current_user),
+):
+    kite = _kite()
+    if action in ("SELL", "EXIT"):
+        if not trade_id:
+            raise HTTPException(status_code=400, detail="Trade ID is required for SELL/EXIT preview.")
+        with store.LOCK:
+            _, _, row = _find_trade(trade_id, user["id"])
+        if not row:
+            raise HTTPException(status_code=404, detail="Paper position not found.")
+        remaining_lots, _ = _remaining(row)
+        requested_lots = remaining_lots if action == "EXIT" else lots
+        if action == "EXIT":
+            lots = remaining_lots
+        result = _exit_preview(kite, row, requested_lots)
+        result["action"] = action
+        result["lots"] = requested_lots
+        result["remaining_lots_after"] = remaining_lots - requested_lots
+        return result
+
+    index = index.strip().upper()
+    if not exchange or not trading_symbol:
+        raise HTTPException(status_code=400, detail="Exchange and trading symbol are required.")
+    if not index:
+        raise HTTPException(status_code=400, detail="Index is required.")
+    _ensure_market_open(kite, index)
+    contract = _get_contract(kite, exchange, trading_symbol, index)
+    lot_size = int(_number(contract.get("lot_size")))
+    if lot_size <= 0:
+        raise HTTPException(status_code=400, detail="Invalid Kite lot size.")
+    quantity = lot_size * lots
+    price, quote, available = _quote(kite, exchange, trading_symbol, "BUY")
+    if available < quantity:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Insufficient Kite best Ask depth. Available: {available}, required: {quantity}.",
+        )
+    return {
+        "success": True,
+        "action": "BUY",
+        "trading_symbol": trading_symbol,
+        "price": price,
+        "price_source": "Kite best Ask",
+        "lot_size": lot_size,
+        "lots": lots,
+        "quantity": quantity,
+        "total_value": round(price * quantity, 2),
+        "available_quantity": available,
+        "quote_timestamp": str(quote.get("timestamp") or ""),
+    }
 
 
-def _make_wma_message(action, candle, values, instrument):
-    wma_gap = values["wma8"] - values["sma8"]
-    macd_gap = values["macd_line"] - values["macd_signal"]
-    candle_time = datetime.fromtimestamp(candle["time"], IST)
-    return (
-        "🚨 MARKETMIND AI — NIFTY FUT WMA SIGNAL\n\n"
-        f"Signal: {action}\n"
-        f"Instrument: {instrument}\n"
-        "Timeframe: 15 minutes\n\n"
-        f"WMA8: {values['wma8']:.2f}\n"
-        f"SMA8: {values['sma8']:.2f}\n"
-        f"WMA8 - SMA8: {wma_gap:.2f}\n\n"
-        f"MACD Line (6,26,9): {values['macd_line']:.2f}\n"
-        f"MACD Signal: {values['macd_signal']:.2f}\n"
-        f"MACD Line - Signal: {macd_gap:.2f}\n\n"
-        f"Completed Candle Close: {candle['close']:.2f}\n"
-        f"Volume: {candle['volume']:,.0f}\n"
-        f"Candle Time: {candle_time.strftime('%d-%m-%Y %H:%M:%S IST')}\n\n"
-        "All WMA, MACD and volume conditions matched.\n"
-        "Source: Actual Kite NIFTY futures completed candles."
+# ---------------------------------------------------------------------
+# Contract list
+# ---------------------------------------------------------------------
+
+@router.get("/contracts")
+def get_option_contracts(
+    index: str = Query(default="NIFTY"),
+    expiry: str | None = Query(default=None),
+    user=Depends(current_user),
+):
+    kite = _kite()
+    index = index.strip().upper()
+    exchange = INDEX_EXCHANGE.get(index)
+    if not exchange:
+        raise HTTPException(status_code=400, detail="Unsupported index.")
+    instruments = _load_instruments(kite, exchange)
+    today = _now().date()
+    matching, expiry_dates = [], set()
+    for item in instruments:
+        if str(item.get("name", "")).upper() != index:
+            continue
+        if item.get("instrument_type") not in ("CE", "PE"):
+            continue
+        exp = _expiry_date(item.get("expiry"))
+        strike = _number(item.get("strike"))
+        lot_size = int(_number(item.get("lot_size")))
+        symbol = item.get("tradingsymbol")
+        if not exp or exp < today or not symbol or strike <= 0 or lot_size <= 0:
+            continue
+        expiry_dates.add(exp)
+        matching.append((item, exp, strike, lot_size))
+    sorted_expiries = sorted(expiry_dates)
+    if not sorted_expiries:
+        raise HTTPException(status_code=404, detail=f"No future Kite option contracts found for {index}.")
+    if expiry:
+        selected = _expiry_date(expiry)
+        if not selected:
+            raise HTTPException(status_code=400, detail="Expiry must be YYYY-MM-DD.")
+        if selected not in expiry_dates:
+            raise HTTPException(status_code=404, detail="Selected expiry is not available in Kite.")
+    else:
+        selected = sorted_expiries[0]
+    by_strike = {}
+    for item, exp, strike, lot_size in matching:
+        if exp != selected:
+            continue
+        entry = by_strike.setdefault(float(strike), {"strike": float(strike), "CE": None, "PE": None})
+        entry[item["instrument_type"]] = {
+            "trading_symbol": item["tradingsymbol"],
+            "lot_size": lot_size,
+        }
+    contracts = [by_strike[k] for k in sorted(by_strike)]
+    atm = None
+    underlying_key = UNDERLYING_KEYS.get(index)
+    if underlying_key and contracts:
+        try:
+            q = (kite.quote([underlying_key]) or {}).get(underlying_key) or {}
+            spot = _number(q.get("last_price"))
+            if spot > 0:
+                atm = min(contracts, key=lambda x: abs(x["strike"] - spot))["strike"]
+        except Exception:
+            logger.warning("Unable to fetch spot for ATM selection: %s", index)
+    return {
+        "success": True,
+        "index": index,
+        "exchange": exchange,
+        "expiries": [x.isoformat() for x in sorted_expiries],
+        "selected_expiry": selected.isoformat(),
+        "atm_strike": atm,
+        "contracts": contracts,
+    }
+
+
+# ---------------------------------------------------------------------
+# BUY / partial SELL / full EXIT
+# ---------------------------------------------------------------------
+
+def buy_paper_trade(data: PaperTradeRequest, user):
+    kite = _kite()
+    index = data.index.strip().upper()
+    if not index:
+        raise HTTPException(status_code=400, detail="Index is required.")
+    _ensure_market_open(kite, index)
+    contract = _get_contract(kite, data.exchange, data.trading_symbol, index)
+    lot_size = int(_number(contract.get("lot_size")))
+    if lot_size <= 0:
+        raise HTTPException(status_code=400, detail="Invalid Kite contract lot size.")
+    quantity = lot_size * data.lots
+    price, quote, available = _quote(kite, data.exchange, data.trading_symbol, "BUY")
+    if available < quantity:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Insufficient Kite best Ask depth. Available: {available}, required: {quantity}.",
+        )
+    expiry = _expiry_date(contract.get("expiry"))
+    now = _now()
+    value = round(price * quantity, 2)
+    row = {
+        "Trade ID": str(uuid.uuid4()),
+        "User ID": str(user["id"]),
+        "Phone": user.get("phone", ""),
+        "Date": now.strftime("%Y-%m-%d"),
+        "Entry Time": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "Exit Time": "",
+        "Index": index,
+        "Expiry": expiry.isoformat() if expiry else "",
+        "Trading Symbol": data.trading_symbol,
+        "Exchange": data.exchange,
+        "Strike": contract.get("strike"),
+        "Option Type": contract.get("instrument_type"),
+        "Lot Size": lot_size,
+        "Lots": data.lots,
+        "Quantity": quantity,
+        "Buy Price": price,
+        "Entry Value": value,
+        "Sell Price": "",
+        "Exit Value": 0,
+        "Gross P&L": 0,
+        "Status": "OPEN",
+        "Stop Loss": data.stop_loss or "",
+        "Target": data.target or "",
+        "Exit Reason": "",
+        "Position Side": "BUY",
+        "Remaining Lots": data.lots,
+        "Remaining Quantity": quantity,
+        "Realized P&L": 0,
+        "Exit Records": "[]",
+        "Auto Strategy": "",
+        "ORB Event ID": "",
+    }
+    with store.LOCK:
+        _append_trade(row)
+    return {
+        "success": True,
+        "message": "Paper BUY recorded successfully.",
+        "trade": row,
+        "position_side": "BUY",
+        "entry_price": price,
+        "entry_value": value,
+        "lot_size": lot_size,
+        "lots": data.lots,
+        "quantity": quantity,
+        "total_value": value,
+        "fill_source": "Kite best Ask",
+        "quote_timestamp": str(quote.get("timestamp") or ""),
+    }
+
+
+def _record_sell(ws, row_number, row, lots, price, reason, quote_timestamp=""):
+    remaining_lots, remaining_qty = _remaining(row)
+    if lots < 1 or lots > remaining_lots:
+        raise ValueError("Requested lots exceed the remaining position.")
+    lot_size = int(_number(row.get("Lot Size")))
+    quantity = lot_size * lots
+    if lot_size <= 0 or quantity > remaining_qty:
+        raise ValueError("Stored remaining position quantity is inconsistent.")
+
+    entry_price = _number(row.get("Buy Price"))
+    realized = round((price - entry_price) * quantity, 2)
+    remaining_lots -= lots
+    remaining_qty -= quantity
+    cumulative_exit_value = round(_number(row.get("Exit Value")) + price * quantity, 2)
+    cumulative_realized = round(
+        _number(row.get("Realized P&L") or row.get("Gross P&L")) + realized,
+        2,
     )
 
-
-def _process_wma(now):
-    trading_date = _date_key(now)
-    candles, instrument_token, instrument = _completed_15m_candles(now)
-    if len(candles) < 34:
-        log.info(
-            "WMA waiting for indicator warm-up. Completed candles=%s",
-            len(candles),
-        )
-        return False
-
-    state = orb_sheet.get_wma_state(trading_date) or {}
-    last_processed = state.get("Last Processed 15m Candle")
     try:
-        last_processed = int(float(last_processed))
+        exit_records = json.loads(row.get("Exit Records") or "[]")
+        if not isinstance(exit_records, list):
+            exit_records = []
     except (TypeError, ValueError):
-        last_processed = 0
+        exit_records = []
 
-    previous_signal = str(
-        state.get("Last Notified Signal") or ""
-    ).strip().upper()
-    processed = False
+    exit_records.append({
+        "time": _time_text(),
+        "lots": lots,
+        "quantity": quantity,
+        "price": price,
+        "exit_value": round(price * quantity, 2),
+        "pnl": realized,
+        "reason": reason,
+        "quote_timestamp": str(quote_timestamp or ""),
+    })
 
-    for index, candle in enumerate(candles):
-        candle_epoch = candle["time"]
-        if candle_epoch <= last_processed:
-            continue
-        history_candles = candles[:index + 1]
-        if len(history_candles) < 34:
-            last_processed = candle_epoch
-            processed = True
-            continue
-
-        indicator_values = _calculate_completed_wma_indicators(
-            history_candles
-        )
-        action = _wma_action(indicator_values, candle["volume"])
-
-        if action and action != previous_signal:
-            event_id = (
-                f"NIFTY-FUT-WMA-{trading_date}-"
-                f"{candle_epoch}-{action.replace(' ', '-')}"
-            )
-            wma_gap = indicator_values["wma8"] - indicator_values["sma8"]
-            macd_gap = (
-                indicator_values["macd_line"]
-                - indicator_values["macd_signal"]
-            )
-            candle_time = datetime.fromtimestamp(candle_epoch, IST)
-            history = {
-                "Event ID": event_id,
-                "Trading Date": trading_date,
-                "Signal Time": _now().isoformat(),
-                "Action": action,
-                "Instrument": instrument,
-                "Instrument Token": instrument_token,
-                "Timeframe": WMA_TIMEFRAME,
-                "Candle Time": candle_time.isoformat(),
-                "Candle Close": candle["close"],
-                "WMA8": indicator_values["wma8"],
-                "SMA8": indicator_values["sma8"],
-                "WMA8 - SMA8": wma_gap,
-                "MACD Line": indicator_values["macd_line"],
-                "MACD Signal": indicator_values["macd_signal"],
-                "MACD Line - Signal": macd_gap,
-                "Volume": candle["volume"],
-            }
-            payload = {
-                "event_type": "WMA_SIGNAL",
-                "trading_date": trading_date,
-                "message": _make_wma_message(
-                    action, candle, indicator_values, instrument
-                ),
-                "history": history,
-            }
-            orb_sheet.queue_event(event_id, payload)
-            previous_signal = action
-            log.info(
-                "WMA signal event created. Action=%s Candle=%s",
-                action, candle_epoch,
-            )
-
-        last_processed = candle_epoch
-        processed = True
-        orb_sheet.save_wma_state(
-            trading_date,
-            {
-                "Last Processed 15m Candle": last_processed,
-                "Last Notified Signal": previous_signal,
-            },
-        )
-
-    if processed:
-        orb_sheet.save_wma_state(
-            trading_date,
-            {
-                "Last Processed 15m Candle": last_processed,
-                "Last Notified Signal": previous_signal,
-            },
-        )
-    return processed
-
-
-# =====================================================================
-# STATUS AND CONFIGURATION
-# =====================================================================
-
-def get_orb_status():
-    now = _now()
-    trading_date = _date_key(now)
-    state = orb_sheet.get_state(trading_date)
-    if not state:
-        return {
-            "strategy": "NIFTY_INDEX_ORB",
-            "status": (
-                "WAITING_FOR_OPENING_RANGE"
-                if now.time() < OPENING_END else "WAITING_FOR_SETUP"
+    updates = {
+        "Remaining Lots": remaining_lots,
+        "Remaining Quantity": remaining_qty,
+        "Exit Value": cumulative_exit_value,
+        "Sell Price": round(
+            cumulative_exit_value / max(
+                1, int(_number(row.get("Quantity"))) - remaining_qty
             ),
-            "trading_date": trading_date,
-            "underlying": SYMBOL,
-            "opening_high": None,
-            "opening_low": None,
-            "last_index_ltp": None,
-            "last_notified_signal": None,
-            "last_breakout_side": None,
-            "last_breakout_time": None,
-            "last_range_return_time": None,
-            "latest_event": None,
-            "source": "actual Kite NIFTY 50 Index",
-            "breakout_source": "completed NIFTY Index 5-minute candle close",
-            "storage": "Google Sheets",
-        }
-
-    latest_event = orb_sheet.get_latest_orb_event(trading_date)
+            4,
+        ),
+        "Realized P&L": cumulative_realized,
+        "Gross P&L": cumulative_realized,
+        "Exit Records": json.dumps(exit_records, separators=(",", ":")),
+        "Status": "CLOSED" if remaining_lots == 0 else "OPEN",
+        "Exit Time": _time_text() if remaining_lots == 0 else "",
+        "Exit Reason": reason if remaining_lots == 0 else "PARTIAL SELL",
+    }
+    _update_trade(ws, row_number, updates)
     return {
-        "strategy": "NIFTY_INDEX_ORB",
-        "status": state.get("State") or "INITIALIZING",
-        "trading_date": state.get("Trading Date"),
-        "underlying": SYMBOL,
-        "index_instrument": state.get("Index Instrument", SPOT_KEY),
-        "index_token": state.get("Index Token"),
-        "atm_spot": state.get("ATM Spot"),
-        "atm_strike": state.get("ATM Strike"),
-        "expiry": state.get("Expiry"),
-        "ce_symbol": state.get("CE Symbol"),
-        "pe_symbol": state.get("PE Symbol"),
-        "opening_high": state.get("NIFTY Opening High"),
-        "opening_low": state.get("NIFTY Opening Low"),
-        "last_index_ltp": state.get("Last Index LTP"),
-        "last_index_quote_time": state.get("Last Index Quote Time"),
-        "last_processed_5m_candle": state.get(
-            "Last Processed Index 5m Candle"
-        ),
-        "cycle_state": state.get("ORB Cycle State"),
-        "last_breakout_side": state.get("Last Breakout Side"),
-        "last_breakout_time": state.get("Last Breakout Time"),
-        "last_breakout_ltp": state.get("Last Breakout LTP"),
-        "last_range_return_time": state.get("Last Range Return Time"),
-        "last_range_return_ltp": state.get("Last Range Return LTP"),
-        "last_range_return_option_ltp": state.get(
-            "Last Range Return Option LTP"
-        ),
-        "last_notified_signal": state.get("Last Notified Signal"),
-        "opening_range_notification_sent": state.get(
-            "Opening Range Notification Sent"
-        ),
-        "latest_event": latest_event,
-        "source": "actual Kite NIFTY 50 Index",
-        "breakout_source": "completed NIFTY Index 5-minute candle close",
-        "storage": "Google Sheets",
+        "sold_lots": lots,
+        "sold_quantity": quantity,
+        "remaining_lots": remaining_lots,
+        "remaining_quantity": remaining_qty,
+        "exit_price": price,
+        "exit_value": round(price * quantity, 2),
+        "realized_pnl": realized,
+        "cumulative_realized_pnl": cumulative_realized,
+        "status": "CLOSED" if remaining_lots == 0 else "OPEN",
     }
 
 
-def get_wma_status():
+def sell_paper_trade(data: PaperSellRequest, user):
+    kite = _kite()
+    with store.LOCK:
+        ws, row_number, row = _find_trade(data.trade_id, user["id"])
+        if not row:
+            raise HTTPException(status_code=404, detail="Paper BUY position not found.")
+        if str(row.get("Position Side") or "BUY").upper() != "BUY":
+            raise HTTPException(status_code=409, detail="SELL is allowed only against a BUY position.")
+        if str(row.get("Status") or "").upper() != "OPEN":
+            raise HTTPException(status_code=409, detail="This position is already closed.")
+        index = str(row.get("Index") or "").upper()
+        _ensure_market_open(kite, index)
+        contract = _get_contract(
+            kite,
+            str(row.get("Exchange") or ""),
+            str(row.get("Trading Symbol") or ""),
+            index,
+        )
+        if (
+            str(contract.get("instrument_type")) != str(row.get("Option Type"))
+            or str(_expiry_date(contract.get("expiry"))) != str(_expiry_date(row.get("Expiry")))
+            or _number(contract.get("strike")) != _number(row.get("Strike"))
+        ):
+            raise HTTPException(status_code=409, detail="Stored option contract no longer matches the selected BUY position.")
+        result = _exit_preview(kite, row, data.lots)
+        recorded = _record_sell(
+            ws, row_number, row, data.lots,
+            result["price"], data.reason, result.get("quote_timestamp"),
+        )
+    return {
+        "success": True,
+        "message": "Paper SELL recorded successfully.",
+        "trade_id": data.trade_id,
+        **recorded,
+        "fill_source": "Kite best Bid",
+        "quote_timestamp": result.get("quote_timestamp"),
+    }
+
+
+def exit_paper_trade(data: PaperExitRequest, user):
+    with store.LOCK:
+        _, _, row = _find_trade(data.trade_id, user["id"])
+        if not row:
+            raise HTTPException(status_code=404, detail="Paper position not found.")
+        remaining_lots, _ = _remaining(row)
+    if remaining_lots <= 0:
+        raise HTTPException(status_code=409, detail="No remaining lots to exit.")
+    return sell_paper_trade(
+        PaperSellRequest(
+            trade_id=data.trade_id,
+            lots=remaining_lots,
+            reason=data.reason,
+        ),
+        user,
+    )
+
+
+# ---------------------------------------------------------------------
+# AUTOMATIC NIFTY ORB PAPER TRADING
+# ---------------------------------------------------------------------
+
+def _auto_users():
+    global _AUTO_USERS_CACHE, _AUTO_USERS_CACHE_TIME
+    now = time.monotonic()
+    if now - _AUTO_USERS_CACHE_TIME < _AUTO_USERS_CACHE_TTL:
+        return _AUTO_USERS_CACHE
+
+    getter = getattr(store, "get_all_active_users", None)
+    if not callable(getter):
+        raise RuntimeError(
+            "user_excel_store.get_all_active_users() is missing."
+        )
+
+    users = getter()
+    if not isinstance(users, list):
+        users = []
+
+    active = []
+    seen = set()
+    for user in users:
+        if not isinstance(user, dict):
+            continue
+        user_id = user.get("id")
+        if user_id is None or not user.get("is_active"):
+            continue
+        key = str(user_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        active.append(user)
+
+    _AUTO_USERS_CACHE = active
+    _AUTO_USERS_CACHE_TIME = time.monotonic()
+    return active
+
+
+def _auto_events(trading_date):
+    global _AUTO_EVENTS_CACHE, _AUTO_EVENTS_CACHE_TIME
+    now = time.monotonic()
+    if (
+        now - _AUTO_EVENTS_CACHE_TIME < _AUTO_EVENTS_CACHE_TTL
+        and _AUTO_EVENTS_CACHE
+        and str(_AUTO_EVENTS_CACHE[0].get("trading_date")) == trading_date
+    ):
+        return _AUTO_EVENTS_CACHE
+
+    getter = getattr(orb_sheet, "get_orb_signal_events", None)
+    if not callable(getter):
+        raise RuntimeError(
+            "orb_google_sheets.get_orb_signal_events() is missing."
+        )
+
+    events = getter(trading_date)
+    if not isinstance(events, list):
+        events = []
+
+    valid = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        action = str(event.get("action") or "").strip().upper()
+        event_id = str(event.get("event_id") or "").strip()
+        if action not in ("CALL BUY", "PUT BUY") or not event_id:
+            continue
+        valid.append(event)
+
+    _AUTO_EVENTS_CACHE = valid
+    _AUTO_EVENTS_CACHE_TIME = time.monotonic()
+    return valid
+
+
+def _auto_contract(kite, event):
+    action = str(event.get("action") or "").strip().upper()
+    try:
+        atm = float(event.get("atm_strike"))
+    except (TypeError, ValueError):
+        raise ValueError("ORB event has an invalid ATM strike.")
+
+    if action == "CALL BUY":
+        strike = atm + 50
+        option_type = "CE"
+    elif action == "PUT BUY":
+        strike = atm - 50
+        option_type = "PE"
+    else:
+        raise ValueError("Unsupported ORB action.")
+
+    expiry = _expiry_date(event.get("expiry"))
+    if not expiry:
+        raise ValueError("ORB event expiry is invalid.")
+
+    exchange = "NFO"
+    for item in _load_instruments(kite, exchange):
+        if (
+            str(item.get("name") or "").upper() == "NIFTY"
+            and str(item.get("instrument_type") or "").upper() == option_type
+            and _number(item.get("strike")) == strike
+            and _expiry_date(item.get("expiry")) == expiry
+        ):
+            lot_size = int(_number(item.get("lot_size")))
+            symbol = str(item.get("tradingsymbol") or "")
+            if not symbol or lot_size <= 0:
+                break
+            return {
+                "index": "NIFTY",
+                "exchange": exchange,
+                "symbol": symbol,
+                "strike": strike,
+                "option_type": option_type,
+                "expiry": expiry,
+                "lot_size": lot_size,
+            }
+
+    raise ValueError(
+        f"Kite NIFTY {strike:g} {option_type} contract not found for {expiry}."
+    )
+
+
+def _auto_event_already_traded(rows, user_id, event_id):
+    return any(
+        str(row.get("User ID")) == str(user_id)
+        and str(row.get("ORB Event ID") or "") == str(event_id)
+        for row in rows
+    )
+
+
+def _auto_buy_for_user(kite, user, event, contract):
+    user_id = str(user["id"])
+    event_id = str(event["event_id"])
+    symbol = contract["symbol"]
+    exchange = contract["exchange"]
+    lot_size = contract["lot_size"]
+
+    price, quote, available = _quote(kite, exchange, symbol, "BUY")
+    # Exactly one lot: automatic entries never accept a lot selector.
+    quantity = lot_size
+    if available < quantity:
+        logger.info(
+            "Auto ORB BUY skipped for user %s event %s: Ask depth %s < %s.",
+            user_id, event_id, available, quantity,
+        )
+        return False
+
     now = _now()
-    state = orb_sheet.get_wma_state(_date_key(now)) or {}
-    return {
-        "strategy": "NIFTY_FUT_WMA_MACD_VOLUME",
-        "status": (
-            "ACTIVE" if state.get("Last Processed 15m Candle")
-            else "WAITING_FOR_COMPLETED_CANDLES"
-        ),
-        "trading_date": _date_key(now),
-        "instrument": WMA_SYMBOL,
-        "timeframe": WMA_TIMEFRAME,
-        "volume_minimum": WMA_VOLUME_MINIMUM,
-        "last_processed_candle": state.get("Last Processed 15m Candle"),
-        "last_notified_signal": state.get("Last Notified Signal"),
-        "source": "actual Kite NIFTY futures candles",
-        "storage": "Google Sheets",
+    value = round(price * quantity, 2)
+    row = {
+        "Trade ID": str(uuid.uuid4()),
+        "User ID": user_id,
+        "Phone": user.get("phone", ""),
+        "Date": now.strftime("%Y-%m-%d"),
+        "Entry Time": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "Exit Time": "",
+        "Index": "NIFTY",
+        "Expiry": contract["expiry"].isoformat(),
+        "Trading Symbol": symbol,
+        "Exchange": exchange,
+        "Strike": contract["strike"],
+        "Option Type": contract["option_type"],
+        "Lot Size": lot_size,
+        "Lots": 1,
+        "Quantity": quantity,
+        "Buy Price": price,
+        "Entry Value": value,
+        "Sell Price": "",
+        "Exit Value": 0,
+        "Gross P&L": 0,
+        "Status": "OPEN",
+        "Stop Loss": "",
+        "Target": round(price + _AUTO_TARGET_POINTS, 2),
+        "Exit Reason": "",
+        "Position Side": "BUY",
+        "Remaining Lots": 1,
+        "Remaining Quantity": quantity,
+        "Realized P&L": 0,
+        "Exit Records": "[]",
+        "Auto Strategy": "NIFTY ORB AUTO",
+        "ORB Event ID": event_id,
     }
 
+    with store.LOCK:
+        # Recheck immediately before append to prevent duplicate entries.
+        current_rows = _read_trade_records()
+        if _auto_event_already_traded(current_rows, user_id, event_id):
+            return False
+        _append_trade(row)
 
-def initialize_db():
-    """Legacy function name; initializes Google Sheets only."""
-    orb_sheet.initialize()
+    logger.info(
+        "AUTO ORB PAPER BUY user=%s action=%s symbol=%s lots=1 "
+        "price=%.2f event=%s",
+        user_id, event.get("action"), symbol, price, event_id,
+    )
     return True
 
 
-def read_config():
-    with _config_lock:
-        return {
-            "enabled": _config.enabled,
-            "poll_seconds": _config.poll_seconds,
-            "instrument": SYMBOL,
-            "timeframe": "NIFTY Index completed 5m candle close",
-            "mode": "NIFTY_INDEX_ORB_AND_NIFTY_FUT_WMA",
-            "opening_time": "09:15",
-            "opening_range_end": "09:30",
-            "orb_breakout_source": "NIFTY Index completed 5-minute candle close",
-            "orb_poll_seconds": _config.poll_seconds,
-            "wma_instrument": WMA_SYMBOL,
-            "wma_timeframe": WMA_TIMEFRAME,
-            "wma_volume_minimum": WMA_VOLUME_MINIMUM,
-            "excel_enabled": False,
-            "postgresql_enabled": False,
-            "storage": "Google Sheets",
-        }
+def _auto_exit_open_positions(kite, rows):
+    positions = []
+    for row_number, row in enumerate(rows, start=2):
+        if (
+            str(row.get("Auto Strategy") or "").upper() != "NIFTY ORB AUTO"
+            or str(row.get("Status") or "").upper() != "OPEN"
+        ):
+            continue
+        remaining_lots, remaining_qty = _remaining(row)
+        if remaining_lots <= 0 or remaining_qty <= 0:
+            continue
+        positions.append({
+            "row_number": row_number,
+            "row": row,
+            "exchange": str(row.get("Exchange") or ""),
+            "symbol": str(row.get("Trading Symbol") or ""),
+            "action": "SELL",
+            "remaining_lots": remaining_lots,
+            "remaining_qty": remaining_qty,
+        })
 
+    quotes = _batch_quotes(kite, positions)
+    if not quotes:
+        return 0
 
-def save_config(data):
-    global _config
-    if not isinstance(data, dict):
-        raise ValueError("Configuration must be a dictionary.")
-    with _config_lock:
-        _config = RecorderConfig(
-            enabled=data.get("enabled", _config.enabled),
-            poll_seconds=data.get("poll_seconds", _config.poll_seconds),
-        )
-        return read_config()
+    exited = 0
+    ws = _worksheet()
+    for position in positions:
+        row = position["row"]
+        key = f"{position['exchange']}:{position['symbol']}"
+        md = quotes.get(key)
+        if not md:
+            continue
 
+        entry_price = _number(row.get("Buy Price"))
+        target_price = entry_price + _AUTO_TARGET_POINTS
+        bid_price = md["price"]
+        required_qty = position["remaining_qty"]
 
-def save_expiry_only(expiry):
-    # Expiry is automatically selected from actual Kite contracts.
-    return read_config()
-
-
-# =====================================================================
-# MONITOR
-# =====================================================================
-
-class TradeExcelRecorder:
-    """Legacy class name retained for main.py compatibility."""
-
-    def __init__(self):
-        self._stop = threading.Event()
-        self._thread = None
-        self._last_error_log = {}
-
-    def start(self):
-        if self._thread and self._thread.is_alive():
-            return
-        try:
-            initialize_db()
-        except Exception:
-            log.exception("Unable to initialize strategy Google Sheets tabs.")
-        self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._run,
-            name="mm-orb-wma-recorder",
-            daemon=True,
-        )
-        self._thread.start()
-        log.info("MarketMind NIFTY Index ORB + WMA monitor started.")
-
-    def stop(self):
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=10)
-        log.info("MarketMind ORB + WMA monitor stopped.")
-
-    def _run_orb(self, now):
-        if now.time() < OPENING_END or now.time() >= MARKET_CLOSE:
-            return False
-        kite = shared.kite_client()
-        state = _ensure_daily_state(kite, now)
-        if not state:
-            return False
-        if not all(
-            state.get(key) not in (None, "")
-            for key in (
-                "NIFTY Opening High", "NIFTY Opening Low",
-                "ATM Strike", "Expiry",
+        if bid_price < target_price:
+            continue
+        if md["available_quantity"] < required_qty:
+            logger.info(
+                "AUTO ORB EXIT waiting for Bid depth. trade=%s available=%s required=%s",
+                row.get("Trade ID"), md["available_quantity"], required_qty,
             )
+            continue
+
+        try:
+            with store.LOCK:
+                latest_ws, latest_row_number, latest_row = _find_trade(
+                    row.get("Trade ID"), row.get("User ID")
+                )
+                if not latest_row or str(latest_row.get("Status") or "").upper() != "OPEN":
+                    continue
+                latest_lots, latest_qty = _remaining(latest_row)
+                if latest_lots <= 0 or latest_qty <= 0:
+                    continue
+                # Re-check target and depth using the same live bid quote.
+                latest_entry = _number(latest_row.get("Buy Price"))
+                if bid_price < latest_entry + _AUTO_TARGET_POINTS:
+                    continue
+                if md["available_quantity"] < latest_qty:
+                    continue
+                _record_sell(
+                    latest_ws,
+                    latest_row_number,
+                    latest_row,
+                    latest_lots,
+                    bid_price,
+                    "AUTO TARGET +10",
+                    md["quote"].get("timestamp"),
+                )
+            exited += 1
+            logger.info(
+                "AUTO ORB PAPER EXIT user=%s symbol=%s bid=%.2f target=%.2f trade=%s",
+                row.get("User ID"), row.get("Trading Symbol"),
+                bid_price, target_price, row.get("Trade ID"),
+            )
+        except Exception:
+            logger.exception(
+                "Auto ORB exit failed for trade %s.", row.get("Trade ID")
+            )
+    return exited
+
+
+def process_orb_auto_trading():
+    """Process today's ORB events for every active user.
+
+    Called independently by the ORB/WMA recorder.
+    Failures are logged and do not place real orders.
+    """
+    if not _AUTO_LOCK.acquire(blocking=False):
+        return False
+
+    try:
+        now = _now()
+        if (
+            now.weekday() >= 5
+            or now.time() < datetime.strptime("09:15", "%H:%M").time()
+            or now.time() >= datetime.strptime("15:30", "%H:%M").time()
         ):
             return False
-        state = _ensure_opening_notification(state, now)
-        # ORB detection uses only completed NIFTY Index 5m candles.
-        # No CE/PE historical candles and no live spot-cross trigger.
-        _process_index_5m_candles(kite, state, now)
-        return True
 
-    def _run_wma(self, now):
-        if now.time() < OPEN_TIME or now.time() >= MARKET_CLOSE:
-            return False
-        return _process_wma(now)
+        kite = _kite()
+        _ensure_market_open(kite, "NIFTY")
 
-    def record_once(self):
-        now = _now()
-        if now.weekday() >= 5:
-            return False
-        if now.time() < OPEN_TIME or now.time() >= MARKET_CLOSE:
+        users = _auto_users()
+        if not users:
             return False
 
-        worked = False
-        try:
-            worked = self._run_orb(now) or worked
-            self._last_error_log.pop("orb", None)
-        except Exception as exc:
-            error_key = str(exc)
-            if error_key != self._last_error_log.get("orb"):
-                log.exception("NIFTY Index ORB cycle failed.")
-                self._last_error_log["orb"] = error_key
+        events = _auto_events(_date_text())
 
-        try:
-            worked = self._run_wma(now) or worked
-            self._last_error_log.pop("wma", None)
-        except Exception as exc:
-            error_key = str(exc)
-            if error_key != self._last_error_log.get("wma"):
-                log.exception("NIFTY futures WMA cycle failed.")
-                self._last_error_log["wma"] = error_key
+        with store.LOCK:
+            rows = _read_trade_records()
 
-        try:
-            orb_sheet.deliver_pending_events(limit=20)
-            self._last_error_log.pop("delivery", None)
-        except Exception as exc:
-            error_key = str(exc)
-            if error_key != self._last_error_log.get("delivery"):
-                log.exception("Strategy Telegram event delivery failed.")
-                self._last_error_log["delivery"] = error_key
-        return worked
+        # First manage exits for all existing automatic positions.
+        _auto_exit_open_positions(kite, rows)
 
-    def _run(self):
-        while not self._stop.is_set():
-            with _config_lock:
-                enabled = _config.enabled
-                poll_seconds = _config.poll_seconds
-            if enabled:
-                self.record_once()
-            self._stop.wait(poll_seconds)
+        # Then process signal events independently for every active user.
+        created = 0
+        for event in events:
+            try:
+                contract = _auto_contract(kite, event)
+            except Exception as exc:
+                logger.warning(
+                    "Auto ORB contract unavailable for event %s: %s",
+                    event.get("event_id"), exc,
+                )
+                continue
 
+            for user in users:
+                user_id = str(user["id"])
+                if _auto_event_already_traded(rows, user_id, event["event_id"]):
+                    continue
+                try:
+                    if _auto_buy_for_user(kite, user, event, contract):
+                        created += 1
+                        # Keep the local duplicate guard current for this scan.
+                        rows.append({
+                            "User ID": user_id,
+                            "ORB Event ID": event["event_id"],
+                        })
+                except Exception:
+                    logger.exception(
+                        "Auto ORB BUY failed. user=%s event=%s",
+                        user_id, event.get("event_id"),
+                    )
 
-# =====================================================================
-# SINGLETON + ROUTER COMPATIBILITY
-# =====================================================================
-
-trade_excel_recorder = TradeExcelRecorder()
-router = APIRouter()
-
-
-@router.get("/recorder-config")
-def get_recorder_config():
-    return read_config()
-
-
-@router.post("/recorder-config")
-def update_recorder_config(payload: dict):
-    try:
-        return save_config(payload)
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.put("/recorder-config")
-def replace_recorder_config(payload: dict):
-    try:
-        return save_config(payload)
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.get("/api/signals/atm-option-orb")
-def atm_option_orb_status():
-    try:
-        return get_orb_status()
+        return bool(created)
     except Exception:
-        log.exception("Unable to read ORB status from Google Sheets.")
-        raise HTTPException(
-            status_code=503,
-            detail="Google Sheets ORB status is temporarily unavailable.",
-        ) from None
+        logger.exception("Auto ORB paper trading cycle failed.")
+        return False
+    finally:
+        _AUTO_LOCK.release()
 
 
-@router.get("/api/signals/wma")
-def wma_signal_status():
-    try:
-        return get_wma_status()
-    except Exception:
-        log.exception("Unable to read WMA status from Google Sheets.")
-        raise HTTPException(
-            status_code=503,
-            detail="Google Sheets WMA status is temporarily unavailable.",
-        ) from None
+# ---------------------------------------------------------------------
+# Status and P&L
+# ---------------------------------------------------------------------
+
+def get_paper_trades(user):
+    kite = _kite()
+    today = _date_text()
+    with store.LOCK:
+        rows = _read_trade_records()
+    own_today = [
+        dict(r) for r in rows
+        if str(r.get("User ID")) == str(user["id"])
+        and str(r.get("Date", ""))[:10] == today
+    ]
+    quote_requests = []
+    for row in own_today:
+        if str(row.get("Status") or "").upper() == "OPEN":
+            quote_requests.append({
+                "exchange": str(row.get("Exchange") or ""),
+                "symbol": str(row.get("Trading Symbol") or ""),
+                "action": "SELL",
+            })
+    quotes = _batch_quotes(kite, quote_requests)
+    open_positions = []
+    closed_pnl = 0.0
+    open_pnl = 0.0
+    for row in own_today:
+        status = str(row.get("Status") or "").upper()
+        position_side = str(row.get("Position Side") or "BUY").upper()
+        realized = _number(row.get("Realized P&L") or row.get("Gross P&L"))
+        closed_pnl += realized
+        if status != "OPEN":
+            continue
+        remaining_lots, remaining_qty = _remaining(row)
+        entry_price = _number(row.get("Buy Price"))
+        key = f"{row.get('Exchange')}:{row.get('Trading Symbol')}"
+        md = quotes.get(key)
+        item = {
+            **row,
+            "Position Side": position_side,
+            "Remaining Lots": remaining_lots,
+            "Remaining Quantity": remaining_qty,
+            "entry_price": entry_price,
+            "entry_value": round(entry_price * remaining_qty, 2),
+            "realized_pnl": realized,
+            "ltp": None,
+            "current_value": None,
+            "unrealized_pnl": None,
+            "price_source": "Live depth unavailable",
+        }
+        if md and position_side == "BUY" and remaining_qty > 0:
+            price = md["price"]
+            unrealized = round((price - entry_price) * remaining_qty, 2)
+            item.update({
+                "ltp": price,
+                "current_value": round(price * remaining_qty, 2),
+                "unrealized_pnl": unrealized,
+                "price_source": "Kite best Bid",
+                "quote_timestamp": str(md["quote"].get("timestamp") or ""),
+            })
+            open_pnl += unrealized
+        open_positions.append(item)
+    return {
+        "success": True,
+        "date": today,
+        "currency": "INR",
+        "open_positions": open_positions,
+        "today_closed_pnl": round(closed_pnl, 2),
+        "today_realized_pnl": round(closed_pnl, 2),
+        "today_open_pnl": round(open_pnl, 2),
+        "today_total_pnl": round(closed_pnl + open_pnl, 2),
+        "trades": [
+            {
+                **r,
+                "Position Side": str(r.get("Position Side") or "BUY").upper(),
+                "Remaining Lots": _remaining(r)[0],
+                "Remaining Quantity": _remaining(r)[1],
+                "Realized P&L": _number(r.get("Realized P&L") or r.get("Gross P&L")),
+            }
+            for r in own_today
+        ],
+    }
 
 
-def start_trade_excel_recorder():
-    trade_excel_recorder.start()
+# ---------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------
+
+@router.get("/status")
+def paper_status(user=Depends(current_user)):
+    return get_paper_trades(user)
 
 
-def stop_trade_excel_recorder():
-    trade_excel_recorder.stop()
+@router.post("/buy")
+def paper_buy(data: PaperTradeRequest, user=Depends(current_user)):
+    return buy_paper_trade(data, user)
+
+
+@router.post("/sell")
+def paper_sell(data: PaperSellRequest, user=Depends(current_user)):
+    return sell_paper_trade(data, user)
+
+
+@router.post("/exit")
+def paper_exit(data: PaperExitRequest, user=Depends(current_user)):
+    return exit_paper_trade(data, user)

@@ -959,3 +959,26 @@ def get_all_telegram_users():
 # Do not call initialize() here. Importing this module must not trigger a
 # burst of Google Sheets API reads during Uvicorn startup.
 # Tabs are loaded lazily on first actual storage operation.
+
+# =====================================================
+# ALL ACTIVE USERS - AUTO PAPER TRADING
+# =====================================================
+
+def get_all_active_users():
+    """
+    Return every active registered user.
+    Telegram verification is NOT required.
+    """
+    users = []
+
+    for row in _records("Registered Users", force=True):
+        user = _user(row)
+
+        if (
+            user
+            and user.get("is_active")
+            and user.get("id") is not None
+        ):
+            users.append(user)
+
+    return users
