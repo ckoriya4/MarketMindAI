@@ -203,3 +203,28 @@ canvas {
         min-width: 320px;
     }
 }
+
+/* LIGHT MODE — Vertical & Horizontal Scrollbar */
+:root[data-theme="light"] * {
+    scrollbar-color: #c3d0da #f1f5f8;
+    scrollbar-width: thin;
+}
+
+:root[data-theme="light"] *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+:root[data-theme="light"] *::-webkit-scrollbar-track {
+    background: #f1f5f8;
+}
+
+:root[data-theme="light"] *::-webkit-scrollbar-thumb {
+    background: #c3d0da;
+    border-radius: 10px;
+    border: 2px solid #f1f5f8;
+}
+
+:root[data-theme="light"] *::-webkit-scrollbar-thumb:hover {
+    background: #91a5b4;
+}
