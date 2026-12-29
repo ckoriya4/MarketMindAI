@@ -1,11 +1,220 @@
-.option-action-stack {grid-area:options;display:flex;flex-direction:column;gap:8px;min-width:0;}
-.direct-alert-panel {min-width:0;padding:10px;}
-.direct-alert-banner {display:flex;flex-direction:column;gap:6px;padding:11px;border:1px solid #7b6328;background:#2a2414;color:#ffce55;border-radius:5px;font-size:12px;}
-.direct-alert-banner.call {background:#073d30;border-color:#00b98a;color:#37e8b4;}
-.direct-alert-banner.put {background:#411b28;border-color:#dc3d60;color:#ff91a7;}
-.direct-alert-banner span {font-size:10px;line-height:1.5;}
-.direct-alert-rules {display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0;font-size:10px;}
-.direct-alert-rules>div {display:flex;flex-direction:column;gap:6px;border:1px solid #1b3d4f;padding:8px;border-radius:4px;}
-.direct-alert-note {font-size:9px;color:#91aebf;line-height:1.6;margin:8px 0;overflow-wrap:anywhere;}
-.direct-alert-last {display:flex;flex-direction:column;gap:6px;border:1px solid #33516b;padding:9px;margin:10px 0;font-size:10px;}
-.direct-alert-last small {font-size:9px;color:#9ab2c3;line-height:1.5;}
+.option-action-stack {
+    grid-area: options;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.direct-alert-panel {
+    min-width: 0;
+    padding: 10px;
+}
+
+.direct-alert-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 11px;
+    border: 1px solid #7b6328;
+    background: #2a2414;
+    color: #ffce55;
+    border-radius: 5px;
+    font-size: 12px;
+}
+
+.direct-alert-banner.call {
+    background: #073d30;
+    border-color: #00b98a;
+    color: #37e8b4;
+}
+
+.direct-alert-banner.put {
+    background: #411b28;
+    border-color: #dc3d60;
+    color: #ff91a7;
+}
+
+.direct-alert-banner span {
+    font-size: 10px;
+    line-height: 1.5;
+}
+
+.direct-alert-rules {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin: 10px 0;
+    font-size: 10px;
+}
+
+.direct-alert-rules>div {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border: 1px solid #1b3d4f;
+    padding: 8px;
+    border-radius: 4px;
+}
+
+.direct-alert-note {
+    font-size: 9px;
+    color: #91aebf;
+    line-height: 1.6;
+    margin: 8px 0;
+    overflow-wrap: anywhere;
+}
+
+.direct-alert-last {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border: 1px solid #33516b;
+    padding: 9px;
+    margin: 10px 0;
+    font-size: 10px;
+}
+
+.direct-alert-last small {
+    font-size: 9px;
+    color: #9ab2c3;
+    line-height: 1.5;
+}
+
+/* Direct Alert Panel - Light Mode */
+
+:root[data-theme="light"] .direct-alert-panel {
+    background: #ffffff;
+    color: #26364d;
+    border-color: #dce4ee;
+}
+
+:root[data-theme="light"] .direct-alert-panel .panel-title {
+    color: #26364d;
+}
+
+/* CALL / PUT / WAIT banner */
+:root[data-theme="light"] .direct-alert-banner {
+    background: #fff8e6;
+    color: #946200;
+    border-color: #e8cb82;
+}
+
+:root[data-theme="light"] .direct-alert-banner.call {
+    background: #e8faf3;
+    color: #087c5b;
+    border-color: #8bd9bd;
+}
+
+:root[data-theme="light"] .direct-alert-banner.put {
+    background: #fff0f2;
+    color: #c02e4b;
+    border-color: #efabb9;
+}
+
+:root[data-theme="light"] .direct-alert-banner span {
+    color: inherit;
+}
+
+/* Four rule checks */
+:root[data-theme="light"] .direct-alert-rules>div {
+    background: #f8fafc;
+    border: 1px solid #dce4ee;
+    color: #26364d;
+}
+
+:root[data-theme="light"] .direct-alert-rules strong {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .direct-alert-rules .positive {
+    color: #07845d;
+}
+
+:root[data-theme="light"] .direct-alert-rules .muted {
+    color: #94a3b8;
+}
+
+/* Notes */
+:root[data-theme="light"] .direct-alert-note {
+    color: #64748b;
+}
+
+/* Last recorded alert */
+:root[data-theme="light"] .direct-alert-last {
+    background: #f8fafc;
+    color: #26364d;
+    border: 1px solid #dce4ee;
+}
+
+:root[data-theme="light"] .direct-alert-last strong,
+:root[data-theme="light"] .direct-alert-last b {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .direct-alert-last span,
+:root[data-theme="light"] .direct-alert-last small {
+    color: #64748b;
+}
+
+/* Browser notification button */
+:root[data-theme="light"] .direct-alert-panel button {
+    background: #eaf3ff;
+    color: #175985;
+    border: 1px solid #cbd8e8;
+    border-radius: 4px;
+}
+
+:root[data-theme="light"] .direct-alert-panel button:hover {
+    background: #dceeff;
+}
+
+/* Direct Alert Panel - Additional Light Mode refinements */
+
+:root[data-theme="light"] .direct-alert-panel {
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+:root[data-theme="light"] .direct-alert-rules>div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+:root[data-theme="light"] .direct-alert-rules>div>span {
+    color: #64748b;
+}
+
+:root[data-theme="light"] .direct-alert-rules>div>span.positive {
+    color: #07845d;
+}
+
+:root[data-theme="light"] .direct-alert-rules>div>span.muted {
+    color: #94a3b8;
+}
+
+:root[data-theme="light"] .direct-alert-last {
+    border-radius: 5px;
+    overflow-wrap: anywhere;
+}
+
+:root[data-theme="light"] .direct-alert-panel button {
+    cursor: pointer;
+    font-size: 10px;
+    padding: 6px 10px;
+}
+
+:root[data-theme="light"] .direct-alert-panel button:focus-visible {
+    outline: 2px solid #1686c7;
+    outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+    .direct-alert-rules {
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+    }
+
+    .direct-alert-rules>div {
+        padding: 6px;
+    }
+}

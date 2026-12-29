@@ -154,6 +154,7 @@ export default function LiveCrudeOilPanel() {
 
             <div className="crude-head">
                 <div className="oil-icon">♜</div>
+
                 <div>
                     <span className="muted tiny">
                         WTI / Brent · EIA daily · USD/barrel

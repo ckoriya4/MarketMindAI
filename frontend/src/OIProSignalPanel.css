@@ -1,19 +1,267 @@
-.option-action-stack {grid-area:options;display:flex;flex-direction:column;gap:8px;min-width:0;}
-.oi-pro-panel {padding:10px;min-width:0;}
-.oi-pro-banner {display:flex;flex-direction:column;gap:6px;padding:11px;border:1px solid #6d5a25;background:#282314;border-radius:5px;color:#ffcf60;font-size:11px;}
-.oi-pro-banner.call {color:#31e5b4;border-color:#00b68b;background:#07382c;}
-.oi-pro-banner.put {color:#ff93a7;border-color:#dd4162;background:#371a26;}
-.oi-pro-banner small,.oi-pro-banner span {font-size:10px;line-height:1.5;}
-.oi-pro-types {display:flex;flex-wrap:wrap;gap:5px;margin:9px 0;font-size:9px;}
-.oi-pro-types span {border:1px solid #21485c;border-radius:3px;padding:5px;color:#92aebe;}
-.oi-pro-types .active {color:#ffda76;border-color:#a48122;}
-.oi-pro-metrics {display:grid;grid-template-columns:1fr 1fr;gap:7px;font-size:10px;}
-.oi-pro-metrics span {border:1px solid #1b3a4b;padding:8px;}
-.oi-pro-metrics b {display:block;margin-top:4px;font-size:14px;}
-.oi-pro-note {font-size:9px;line-height:1.6;color:#91aebf;margin:8px 0;overflow-wrap:anywhere;}
-.oi-pro-panel summary {cursor:pointer;font-size:10px;margin:8px 0;}
-.oi-pro-checks {display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:9px;}
-.oi-pro-checks>div {display:flex;flex-direction:column;gap:5px;}
-.oi-pro-event {display:flex;flex-direction:column;gap:5px;border:1px solid #24485c;padding:8px;margin:8px 0;font-size:10px;}
-.oi-pro-event small {font-size:9px;line-height:1.5;color:#95adbd;}
-.oi-pro-log {display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:9px;margin:8px 0;}
+.option-action-stack {
+    grid-area: options;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.oi-pro-panel {
+    padding: 10px;
+    min-width: 0;
+}
+
+/* Signal banner - Dark Mode */
+.oi-pro-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 11px;
+    border: 1px solid #6d5a25;
+    background: #282314;
+    border-radius: 5px;
+    color: #ffcf60;
+    font-size: 11px;
+}
+
+.oi-pro-banner.call {
+    color: #31e5b4;
+    border-color: #00b68b;
+    background: #07382c;
+}
+
+.oi-pro-banner.put {
+    color: #ff93a7;
+    border-color: #dd4162;
+    background: #371a26;
+}
+
+.oi-pro-banner small,
+.oi-pro-banner span {
+    font-size: 10px;
+    line-height: 1.5;
+}
+
+/* Signal types */
+.oi-pro-types {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin: 9px 0;
+    font-size: 9px;
+}
+
+.oi-pro-types span {
+    border: 1px solid #21485c;
+    border-radius: 3px;
+    padding: 5px;
+    color: #92aebe;
+}
+
+.oi-pro-types .active {
+    color: #ffda76;
+    border-color: #a48122;
+}
+
+/* Metrics */
+.oi-pro-metrics {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+    font-size: 10px;
+}
+
+.oi-pro-metrics span {
+    border: 1px solid #1b3a4b;
+    padding: 8px;
+}
+
+.oi-pro-metrics b {
+    display: block;
+    margin-top: 4px;
+    font-size: 14px;
+}
+
+/* Notes */
+.oi-pro-note {
+    font-size: 9px;
+    line-height: 1.6;
+    color: #91aebf;
+    margin: 8px 0;
+    overflow-wrap: anywhere;
+}
+
+/* Expandable checks */
+.oi-pro-panel summary {
+    cursor: pointer;
+    font-size: 10px;
+    margin: 8px 0;
+}
+
+.oi-pro-checks {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    font-size: 9px;
+}
+
+.oi-pro-checks>div {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+/* Event history */
+.oi-pro-event {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    border: 1px solid #24485c;
+    padding: 8px;
+    margin: 8px 0;
+    font-size: 10px;
+}
+
+.oi-pro-event small {
+    font-size: 9px;
+    line-height: 1.5;
+    color: #95adbd;
+}
+
+/* Paper outcome */
+.oi-pro-log {
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    flex-wrap: wrap;
+    font-size: 9px;
+    margin: 8px 0;
+}
+
+/* ==================================
+   LIGHT MODE
+================================== */
+
+:root[data-theme="light"] .oi-pro-panel {
+    background: #ffffff;
+    color: #26364d;
+    border-color: #dce4ee;
+}
+
+/* Signal banner */
+:root[data-theme="light"] .oi-pro-banner {
+    background: #fff8e6;
+    color: #946200;
+    border-color: #e8cb82;
+}
+
+:root[data-theme="light"] .oi-pro-banner.call {
+    background: #e8faf3;
+    color: #087c5b;
+    border-color: #8bd9bd;
+}
+
+:root[data-theme="light"] .oi-pro-banner.put {
+    background: #fff0f2;
+    color: #c02e4b;
+    border-color: #efabb9;
+}
+
+:root[data-theme="light"] .oi-pro-banner small,
+:root[data-theme="light"] .oi-pro-banner span {
+    color: inherit;
+    opacity: 0.85;
+}
+
+/* Signal types */
+:root[data-theme="light"] .oi-pro-types span {
+    background: #f8fafc;
+    color: #64748b;
+    border-color: #dce4ee;
+}
+
+:root[data-theme="light"] .oi-pro-types .active {
+    background: #fff5d9;
+    color: #946200;
+    border-color: #e8cb82;
+}
+
+/* Metrics */
+:root[data-theme="light"] .oi-pro-metrics span {
+    background: #f8fafc;
+    color: #64748b;
+    border-color: #dce4ee;
+}
+
+:root[data-theme="light"] .oi-pro-metrics b {
+    color: #26364d;
+}
+
+/* Notes */
+:root[data-theme="light"] .oi-pro-note {
+    color: #64748b;
+}
+
+/* Checks */
+:root[data-theme="light"] .oi-pro-checks>div {
+    background: #f8fafc;
+    border: 1px solid #dce4ee;
+    padding: 7px;
+    border-radius: 4px;
+}
+
+:root[data-theme="light"] .oi-pro-checks b {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .oi-pro-checks .positive {
+    color: #07845d;
+}
+
+:root[data-theme="light"] .oi-pro-checks .muted {
+    color: #94a3b8;
+}
+
+/* Event history */
+:root[data-theme="light"] .oi-pro-event {
+    background: #f8fafc;
+    color: #26364d;
+    border-color: #dce4ee;
+}
+
+:root[data-theme="light"] .oi-pro-event small {
+    color: #64748b;
+}
+
+/* Paper outcome */
+:root[data-theme="light"] .oi-pro-log {
+    background: #f8fafc;
+    color: #334155;
+    padding: 7px;
+    border: 1px solid #dce4ee;
+    border-radius: 4px;
+}
+
+/* Buttons */
+:root[data-theme="light"] .oi-pro-panel button {
+    background: #eaf3ff;
+    color: #175985;
+    border: 1px solid #cbd8e8;
+    border-radius: 4px;
+    padding: 5px 9px;
+    cursor: pointer;
+}
+
+:root[data-theme="light"] .oi-pro-panel button:hover {
+    background: #dceeff;
+}
+
+/* Summary */
+:root[data-theme="light"] .oi-pro-panel summary {
+    color: #334155;
+}
+
+/* Panel title */
+:root[data-theme="light"] .oi-pro-panel .panel-title {
+    color: #26364d;
+}

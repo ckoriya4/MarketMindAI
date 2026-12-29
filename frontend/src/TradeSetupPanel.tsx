@@ -223,7 +223,6 @@ export default function TradeSetupPanel({
 
     return (
         <section className="panel trade-action-panel">
-
             <div className="panel-title">
                 OPTION BUY / SELL · SETUP SCORES
             </div>
@@ -244,7 +243,6 @@ export default function TradeSetupPanel({
             </label>
 
             <div className="action-score-grid">
-
                 {names.map((name) => {
                     const card = data?.cards.find(
                         (c) =>
@@ -277,7 +275,6 @@ export default function TradeSetupPanel({
                         </article>
                     );
                 })}
-
             </div>
 
             {error && (
@@ -285,7 +282,6 @@ export default function TradeSetupPanel({
                     {error}
                 </p>
             )}
-
         </section>
     );
 }

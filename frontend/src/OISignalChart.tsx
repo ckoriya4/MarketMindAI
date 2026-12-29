@@ -103,6 +103,27 @@ const istTime = (t: number) =>
 
 const number = (n: number) => n.toLocaleString("en-IN");
 
+function getOIChartTheme() {
+  const isLight =
+    document.documentElement.getAttribute("data-theme") === "light";
+
+  if (isLight) {
+    return {
+      background: "#ffffff",
+      text: "#475569",
+      grid: "#e8edf4",
+      border: "#d5deea"
+    };
+  }
+
+  return {
+    background: "#06121e",
+    text: "#9cb0c6",
+    grid: "#12283a",
+    border: "#1b3447"
+  };
+}
+
 export default function OISignalChart({
   symbol = "NIFTY",
   expiry,
@@ -160,29 +181,31 @@ export default function OISignalChart({
 
   const [now, setNow] = useState(Date.now());
 
-  // Initialize chart and attach the horizontal scrollbar.
+  // Initialize chart, apply current theme and watch theme changes.
   useEffect(() => {
     if (!el.current) return;
+
+    const theme = getOIChartTheme();
 
     const c = createChart(el.current, {
       autoSize: true,
       layout: {
         background: {
           type: ColorType.Solid,
-          color: "#06121e"
+          color: theme.background
         },
-        textColor: "#9cb0c6",
+        textColor: theme.text,
         fontSize: 10
       },
       grid: {
-        vertLines: { color: "#12283a" },
-        horzLines: { color: "#12283a" }
+        vertLines: { color: theme.grid },
+        horzLines: { color: theme.grid }
       },
       timeScale: {
         timeVisible: true,
         secondsVisible: true,
         tickMarkFormatter: (t: Time) => istTime(Number(t)),
-        borderColor: "#1b3447",
+        borderColor: theme.border,
         fixLeftEdge: false,
         fixRightEdge: false,
         lockVisibleTimeRangeOnResize: false,
@@ -207,11 +230,47 @@ export default function OISignalChart({
         timeFormatter: (t: Time) => istTime(Number(t))
       },
       rightPriceScale: {
-        borderColor: "#1b3447"
+        borderColor: theme.border
       }
     });
 
     chart.current = c;
+
+    // Update chart colors whenever the app theme changes.
+    const themeObserver = new MutationObserver(() => {
+      const nextTheme = getOIChartTheme();
+
+      c.applyOptions({
+        layout: {
+          background: {
+            type: ColorType.Solid,
+            color: nextTheme.background
+          },
+          textColor: nextTheme.text
+        },
+        grid: {
+          vertLines: { color: nextTheme.grid },
+          horzLines: { color: nextTheme.grid }
+        },
+        timeScale: {
+          borderColor: nextTheme.border
+        },
+        rightPriceScale: {
+          borderColor: nextTheme.border
+        }
+      });
+
+      // Keep the custom left price scale border purple.
+      c.priceScale("left").applyOptions({
+        visible: true,
+        borderColor: "#a974ed"
+      });
+    });
+
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"]
+    });
 
     // Attach native horizontal scrollbar.
     if (scrollHost.current) {
@@ -253,6 +312,8 @@ export default function OISignalChart({
     });
 
     return () => {
+      themeObserver.disconnect();
+
       scrollbar.current?.destroy();
       scrollbar.current = null;
 
@@ -586,7 +647,6 @@ export default function OISignalChart({
     }
 
     // Set the full session extent for the native scrollbar.
-    // sessionData provides minute anchors from session.open to session.close.
     const sessionMinutes = Math.floor(
       (data.session.close - data.session.open) / 60
     ) + 1;
@@ -1016,7 +1076,7 @@ export default function OISignalChart({
           padding: "5px 0 8px"
         }}
       >
-        <small style={{ color: "#9cb0c6", marginRight: 3 }}>
+        <small style={{ color: "var(--oi-control-text, #9cb0c6)", marginRight: 3 }}>
           View:
         </small>
 
@@ -1027,10 +1087,14 @@ export default function OISignalChart({
             aria-pressed={chartWindow === window}
             onClick={() => setChartWindow(window)}
             style={{
-              border: `1px solid ${chartWindow === window ? "#35c7ff" : "#29465b"}`,
+              border: `1px solid var(--oi-control-border, ${chartWindow === window ? "#35c7ff" : "#29465b"})`,
               borderRadius: 4,
-              background: chartWindow === window ? "#12364b" : "#091a27",
-              color: chartWindow === window ? "#65d5ff" : "#a9bfd0",
+              background: chartWindow === window
+                ? "var(--oi-control-active-bg, #12364b)"
+                : "var(--oi-control-bg, #091a27)",
+              color: chartWindow === window
+                ? "var(--oi-control-active-text, #65d5ff)"
+                : "var(--oi-control-text, #a9bfd0)",
               padding: "4px 10px",
               fontSize: 11,
               fontWeight: chartWindow === window ? 700 : 500,
@@ -1041,7 +1105,7 @@ export default function OISignalChart({
           </button>
         ))}
 
-        <small style={{ color: "#71899d", marginLeft: 4 }}>
+        <small style={{ color: "var(--oi-control-text, #71899d)", marginLeft: 4 }}>
           Auto refresh: 3 sec
         </small>
       </div>
@@ -1111,7 +1175,9 @@ export default function OISignalChart({
               zIndex: 5,
               border: `1px solid ${item.color}`,
               borderRadius: 3,
-              background: visible[item.key] ? item.color : "#102230",
+              background: visible[item.key]
+                ? item.color
+                : "var(--oi-hidden-bg, #102230)",
               color: visible[item.key] ? "#03121c" : item.color,
               padding: "3px 5px",
               fontSize: 9,
@@ -1145,7 +1211,7 @@ export default function OISignalChart({
                 cx={p.x}
                 cy={p.y}
                 r={7}
-                fill="#06121e"
+                fill="var(--oi-marker-bg, #06121e)"
                 stroke={p.direction === "CALL" ? "#00d6a3" : "#ff4566"}
                 strokeWidth={2}
               />
@@ -1165,12 +1231,12 @@ export default function OISignalChart({
               top: 12,
               left: 12,
               pointerEvents: "none",
-              background: "#111e2cee",
-              border: "1px solid #284457",
+              background: "var(--oi-tooltip-bg, #111e2cee)",
+              border: "1px solid var(--oi-tooltip-border, #284457)",
               borderRadius: 5,
               padding: "8px 10px",
               fontSize: 11,
-              color: "#dbe8f2",
+              color: "var(--oi-tooltip-text, #dbe8f2)",
               zIndex: 3
             }}
           >

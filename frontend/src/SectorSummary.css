@@ -112,3 +112,92 @@
     outline: 1px solid #00b89c;
     outline-offset: 2px;
 }
+
+/* ==================================
+   SECTOR SUMMARY - LIGHT MODE
+================================== */
+
+:root[data-theme="light"] .sector-summary {
+    border-top-color: #dce4ee;
+}
+
+:root[data-theme="light"] .sector-summary-heading {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .sector-summary-heading .muted {
+    color: #64748b;
+}
+
+:root[data-theme="light"] .sector-summary-heading .amber {
+    color: #b7790b;
+}
+
+/* Scroll area */
+:root[data-theme="light"] .sector-summary-scroll {
+    scrollbar-color: #a8bfd3 #f1f5f9;
+}
+
+/* Table heading */
+:root[data-theme="light"] .sector-summary-scroll th {
+    background: #f1f5f9;
+    color: #475569;
+    border-bottom: 1px solid #dce4ee;
+}
+
+/* Table cells */
+:root[data-theme="light"] .sector-summary-scroll td {
+    color: #334155;
+    border-bottom-color: #e8edf4;
+}
+
+/* Sector names */
+:root[data-theme="light"] .sector-summary-name {
+    color: #26364d;
+}
+
+/* Stock count and quoted count */
+:root[data-theme="light"] .sector-summary-scroll small {
+    color: #64748b;
+}
+
+/* Stock share progress */
+:root[data-theme="light"] .sector-share-track {
+    background: #e2e8f0;
+}
+
+:root[data-theme="light"] .sector-share-track>div {
+    background: #0789aa;
+}
+
+/* Positive / negative / unchanged */
+:root[data-theme="light"] .sector-summary .positive {
+    color: #07845d;
+}
+
+:root[data-theme="light"] .sector-summary .negative {
+    color: #d12f50;
+}
+
+:root[data-theme="light"] .sector-summary .amber {
+    color: #b7790b;
+}
+
+:root[data-theme="light"] .sector-summary .muted {
+    color: #64748b;
+}
+
+/* Scrollbar */
+:root[data-theme="light"] .sector-summary-scroll::-webkit-scrollbar-track {
+    background: #f1f5f9;
+}
+
+:root[data-theme="light"] .sector-summary-scroll::-webkit-scrollbar-thumb {
+    background: #a8bfd3;
+    border-color: #f1f5f9;
+}
+
+/* Keyboard focus */
+:root[data-theme="light"] .sector-summary-scroll:focus-visible {
+    outline-color: #0789aa;
+}

@@ -3624,3 +3624,234 @@ footer {
     background: #9eb5d4;
     border-color: #edf2f8;
 }
+
+/* OI Status Notification - Dark Mode defaults */
+:root {
+    --oi-status-detail: #a9bfd0;
+    --oi-status-dismiss-bg: #102230;
+    --oi-status-dismiss-text: #dbe8f2;
+    --oi-status-dismiss-border: #29465b;
+}
+
+/* OI Status Notification - Light Mode */
+:root[data-theme="light"] {
+    --oi-status-detail: #475569;
+    --oi-status-dismiss-bg: #f1f5f9;
+    --oi-status-dismiss-text: #334155;
+    --oi-status-dismiss-border: #cbd5e1;
+}
+
+.oi-status-details {
+    color: var(--oi-status-detail);
+}
+
+.oi-status-dismiss {
+    cursor: pointer;
+    background: var(--oi-status-dismiss-bg);
+    color: var(--oi-status-dismiss-text);
+    border: 1px solid var(--oi-status-dismiss-border);
+    border-radius: 4px;
+    padding: 0 5px;
+    font-size: 14px;
+    line-height: 18px;
+}
+
+/* Unified Confluence gauge theme variables */
+
+/* Dark Mode defaults */
+:root {
+    --gauge-card-bg: #071725;
+    --gauge-track: #20384e;
+    --gauge-inner-bg: #071725;
+    --gauge-score-text: #dce9f5;
+    --gauge-muted-text: #8da6bd;
+    --gauge-label-text: #b6c8d8;
+}
+
+/* Light Mode */
+:root[data-theme="light"] {
+    --gauge-card-bg: #ffffff;
+    --gauge-track: #e4eaf2;
+    --gauge-inner-bg: #ffffff;
+    --gauge-score-text: #26364d;
+    --gauge-muted-text: #64748b;
+    --gauge-label-text: #475569;
+}
+
+/* OI CHART THEME VARIABLES */
+
+/* Dark Mode defaults */
+:root {
+    --oi-chart-bg: #06121e;
+    --oi-chart-text: #9cb0c6;
+    --oi-chart-grid: #12283a;
+    --oi-chart-border: #1b3447;
+
+    --oi-control-bg: #091a27;
+    --oi-control-active-bg: #12364b;
+    --oi-control-border: #29465b;
+    --oi-control-text: #a9bfd0;
+    --oi-control-active-text: #65d5ff;
+
+    --oi-hidden-bg: #102230;
+    --oi-tooltip-bg: #111e2c;
+    --oi-tooltip-border: #284457;
+    --oi-tooltip-text: #dbe8f2;
+    --oi-marker-bg: #06121e;
+}
+
+/* Light Mode */
+:root[data-theme="light"] {
+    --oi-chart-bg: #ffffff;
+    --oi-chart-text: #475569;
+    --oi-chart-grid: #e8edf4;
+    --oi-chart-border: #d5deea;
+
+    --oi-control-bg: #f1f5fa;
+    --oi-control-active-bg: #dceeff;
+    --oi-control-border: #cbd8e8;
+    --oi-control-text: #475569;
+    --oi-control-active-text: #0879bd;
+
+    --oi-hidden-bg: #e8edf4;
+    --oi-tooltip-bg: #ffffff;
+    --oi-tooltip-border: #cbd8e8;
+    --oi-tooltip-text: #26364d;
+    --oi-marker-bg: #ffffff;
+}
+
+/* OI panel Light Mode text and controls */
+:root[data-theme="light"] .oi-signal {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .oi-signal .oi-heading,
+:root[data-theme="light"] .oi-signal .oi-caption,
+:root[data-theme="light"] .oi-signal .oi-values {
+    color: #475569;
+}
+
+:root[data-theme="light"] .oi-signal select {
+    background: #ffffff;
+    color: #26364d;
+    border: 1px solid #cbd5e1;
+}
+
+:root[data-theme="light"] .oi-signal select option {
+    background: #ffffff;
+    color: #26364d;
+}
+
+/* OI PRO - Dark Mode defaults */
+:root {
+    --oi-pro-panel-bg: #071725;
+    --oi-pro-panel-text: #dce9f5;
+    --oi-pro-muted: #8da6bd;
+    --oi-pro-border: #20384e;
+    --oi-pro-card-bg: #0b1e2e;
+    --oi-pro-check-bg: #0a1b29;
+    --oi-pro-button-bg: #12364b;
+    --oi-pro-button-text: #dce9f5;
+    --oi-pro-button-border: #29465b;
+    --oi-pro-summary: #b6c8d8;
+}
+
+/* oicrossoveralerts */
+
+/* Dark Mode defaults */
+.oi-crossover-alerts {
+    border: 1px solid #25485c;
+    border-radius: 5px;
+    padding: 8px;
+    margin: 8px 0;
+    font-size: 11px;
+    background: #071725;
+    color: #dce9f5;
+}
+
+.oi-crossover-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.oi-crossover-controls button,
+.oi-crossover-result button {
+    cursor: pointer;
+    padding: 5px 9px;
+    border: 1px solid #29465b;
+    border-radius: 4px;
+    background: #12364b;
+    color: #dce9f5;
+    font-size: 10px;
+}
+
+.oi-crossover-controls span {
+    color: #a9bfd0;
+}
+
+.oi-crossover-description {
+    color: #91aebf;
+    line-height: 1.6;
+    margin-top: 8px;
+}
+
+.oi-crossover-result {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 8px;
+    line-height: 1.6;
+}
+
+.oi-crossover-result.call {
+    color: #00d6a3;
+}
+
+.oi-crossover-result.put {
+    color: #ff4566;
+}
+
+.oi-crossover-result small {
+    color: #91aebf;
+}
+
+/* Light Mode */
+:root[data-theme="light"] .oi-crossover-alerts {
+    background: #ffffff;
+    color: #26364d;
+    border-color: #dce4ee;
+}
+
+:root[data-theme="light"] .oi-crossover-controls button,
+:root[data-theme="light"] .oi-crossover-result button {
+    background: #eaf3ff;
+    color: #175985;
+    border-color: #cbd8e8;
+}
+
+:root[data-theme="light"] .oi-crossover-controls span {
+    color: #475569;
+}
+
+:root[data-theme="light"] .oi-crossover-description {
+    color: #64748b;
+}
+
+:root[data-theme="light"] .oi-crossover-result.call {
+    color: #07845d;
+}
+
+:root[data-theme="light"] .oi-crossover-result.put {
+    color: #d12f50;
+}
+
+:root[data-theme="light"] .oi-crossover-result small {
+    color: #64748b;
+}
+
+:root[data-theme="light"] .oi-crossover-controls button:hover,
+:root[data-theme="light"] .oi-crossover-result button:hover {
+    background: #dceeff;
+}

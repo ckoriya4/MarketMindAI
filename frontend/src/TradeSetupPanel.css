@@ -131,3 +131,55 @@
         font-size: 25px;
     }
 }
+
+/* TRADE SETUP - LIGHT MODE */
+
+:root[data-theme="light"] .trade-action-panel {
+    background: #ffffff;
+    color: #26364d;
+    border-color: #dce4ee;
+}
+
+:root[data-theme="light"] .trade-action-panel .panel-title {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .trade-action-panel .action-budget {
+    color: #475569;
+}
+
+:root[data-theme="light"] .trade-action-panel .action-budget input {
+    background: #ffffff;
+    color: #26364d;
+    border: 1px solid #cbd5e1;
+}
+
+:root[data-theme="light"] .trade-action-panel .action-budget input::placeholder {
+    color: #94a3b8;
+}
+
+:root[data-theme="light"] .trade-action-panel .action-score-card {
+    background: #f8fafc;
+    border-color: #dce4ee;
+    color: #26364d;
+}
+
+:root[data-theme="light"] .trade-action-panel .action-score-card strong {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .trade-action-panel .action-score-card>span {
+    color: #64748b;
+}
+
+:root[data-theme="light"] .trade-action-panel .half-clock-track {
+    stroke: #dce4ee;
+}
+
+:root[data-theme="light"] .trade-action-panel .half-clock-percentage {
+    fill: #26364d;
+}
+
+:root[data-theme="light"] .trade-action-panel .action-panel-note {
+    color: #b4233c;
+}
