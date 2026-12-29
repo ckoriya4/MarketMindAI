@@ -43,29 +43,52 @@ export default function CrudePriceChart({
   useEffect(() => {
     if (!container.current || !scroll.current) return;
 
+    const getThemeColors = () => {
+      const styles = getComputedStyle(document.documentElement);
+      const isLight =
+        document.documentElement.getAttribute("data-theme") === "light";
+
+      return {
+        background:
+          styles.getPropertyValue("--crude-chart-bg").trim() ||
+          (isLight ? "#ffffff" : "#06121e"),
+        text:
+          styles.getPropertyValue("--crude-chart-text").trim() ||
+          (isLight ? "#475569" : "#9cb0c6"),
+        grid:
+          styles.getPropertyValue("--crude-chart-grid").trim() ||
+          (isLight ? "#e8edf4" : "#12283a"),
+        border:
+          styles.getPropertyValue("--crude-chart-border").trim() ||
+          (isLight ? "#d5deea" : "#1b3447")
+      };
+    };
+
+    const colors = getThemeColors();
+
     const chart = createChart(container.current, {
       autoSize: true,
 
       layout: {
         background: {
           type: ColorType.Solid,
-          color: "#06121e"
+          color: colors.background
         },
-        textColor: "#9cb0c6",
+        textColor: colors.text,
         fontSize: 10
       },
 
       grid: {
-        vertLines: { color: "#12283a" },
-        horzLines: { color: "#12283a" }
+        vertLines: { color: colors.grid },
+        horzLines: { color: colors.grid }
       },
 
       rightPriceScale: {
-        borderColor: "#1b3447"
+        borderColor: colors.border
       },
 
       timeScale: {
-        borderColor: "#1b3447",
+        borderColor: colors.border,
         timeVisible: intraday,
         secondsVisible: false,
 
@@ -115,7 +138,42 @@ export default function CrudePriceChart({
 
     previous.current = "";
 
+    // Update chart colors when Light/Dark theme changes.
+    const observer = new MutationObserver(() => {
+      const next = getThemeColors();
+
+      chart.applyOptions({
+        layout: {
+          background: {
+            type: ColorType.Solid,
+            color: next.background
+          },
+          textColor: next.text
+        },
+
+        grid: {
+          vertLines: { color: next.grid },
+          horzLines: { color: next.grid }
+        },
+
+        rightPriceScale: {
+          borderColor: next.border
+        },
+
+        timeScale: {
+          borderColor: next.border
+        }
+      });
+    });
+
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"]
+    });
+
     return () => {
+      observer.disconnect();
+
       controller.current?.destroy();
       controller.current = null;
 
@@ -152,10 +210,10 @@ export default function CrudePriceChart({
     controller.current?.setExtent(values.length);
 
     const key = `${instrument}:${values.length
-        ? new Date(values[0].time * 1000)
-          .toISOString()
-          .slice(0, 10)
-        : "empty"
+      ? new Date(values[0].time * 1000)
+        .toISOString()
+        .slice(0, 10)
+      : "empty"
       }`;
 
     if (previous.current !== key) {
