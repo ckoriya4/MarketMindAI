@@ -1,7 +1,7 @@
-
 import KiteLoginButton from "./KiteLoginButton";
 import TradeSetupPanel from "./TradeSetupPanel";
 import PaperTradingPanel from "./PaperTradingPanel";
+import AutoPaperTradingPanel from "./AutoPaperTradingPanel";
 
 import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 
@@ -201,7 +201,6 @@ function DashboardApp() {
   const [optionType, setOptionType] = useState<"CE" | "PE">("CE");
 
   const [tradeMode, setTradeMode] = useState("Manual");
-  const [auto, setAuto] = useState(false);
   const [alerts, setAlerts] = useState(true);
   const [sound, setSound] = useState(true);
   const [notice, setNotice] = useState("");
@@ -1585,6 +1584,7 @@ function DashboardApp() {
                 />
               </div>
 
+              {/* TRADING CONTROL */}
               <section className="panel trading">
                 <PanelTitle>TRADING CONTROL</PanelTitle>
 
@@ -1593,24 +1593,20 @@ function DashboardApp() {
                     <button
                       key={m}
                       className={tradeMode === m ? "selected" : ""}
-                      onClick={() => {
-                        setTradeMode(m);
-
-                        if (m === "Auto (AI)") {
-                          setAuto(false);
-                        }
-
-                        if (m === "Manual") {
-                          setAuto(false);
-                        }
-                      }}
+                      onClick={() => setTradeMode(m)}
                     >
                       {m}
                     </button>
                   ))}
                 </div>
 
-                {tradeMode === "Paper" ? (
+                {tradeMode === "Auto (AI)" ? (
+                  <AutoPaperTradingPanel
+                    token={token || ""}
+                    selectedMarket={selectedMarket}
+                    onMarketChange={handleMarketChange}
+                  />
+                ) : tradeMode === "Paper" ? (
                   <PaperTradingPanel
                     token={token || ""}
                     selectedMarket={selectedMarket}
@@ -1618,44 +1614,7 @@ function DashboardApp() {
                   />
                 ) : (
                   <>
-                    <h3>
-                      {tradeMode === "Auto (AI)"
-                        ? "Auto Trading Settings"
-                        : "Manual Trading Settings"}
-                    </h3>
-
-                    <div className="setting-row">
-                      <span>Enable Auto Trade</span>
-                      <button
-                        className={`toggle ${auto ? "on" : ""}`}
-                        onClick={() => {
-                          setAuto(!auto);
-
-                          if (!auto) {
-                            notify("UI demo only: live auto-trading is not connected.");
-                          }
-                        }}
-                      >
-                        <i />
-                      </button>
-                    </div>
-
-                    {[
-                      "Confirmation|Strict Confirmation",
-                      "Risk per Trade|1%",
-                      "Risk / Reward|1:2",
-                      "Max Trades / Day|3",
-                      "Daily Loss Limit|₹2,000",
-                      "Order Authorization|Confirm before order",
-                      "Auto Exit|SL + Target + Trailing"
-                    ].map(x => (
-                      <label className="setting-select" key={x}>
-                        {x.split("|")[0]}
-                        <select>
-                          <option>{x.split("|")[1]}</option>
-                        </select>
-                      </label>
-                    ))}
+                    <h3>Manual Trading Settings</h3>
 
                     <div className="switch-row">
                       <button onClick={() => setAlerts(!alerts)}>
@@ -1941,20 +1900,20 @@ function DashboardApp() {
                   <button
                     key={m}
                     className={tradeMode === m ? "selected" : ""}
-                    onClick={() => {
-                      setTradeMode(m);
-
-                      if (m === "Auto (AI)" || m === "Manual") {
-                        setAuto(false);
-                      }
-                    }}
+                    onClick={() => setTradeMode(m)}
                   >
                     {m}
                   </button>
                 ))}
               </div>
 
-              {tradeMode === "Paper" ? (
+              {tradeMode === "Auto (AI)" ? (
+                <AutoPaperTradingPanel
+                  token={token || ""}
+                  selectedMarket={selectedMarket}
+                  onMarketChange={handleMarketChange}
+                />
+              ) : tradeMode === "Paper" ? (
                 <PaperTradingPanel
                   token={token || ""}
                   selectedMarket={selectedMarket}
@@ -1962,22 +1921,7 @@ function DashboardApp() {
                 />
               ) : (
                 <>
-                  <h3>
-                    {tradeMode === "Auto (AI)"
-                      ? "Auto Trading Settings"
-                      : "Manual Trading Settings"}
-                  </h3>
-
-                  <div className="setting-row">
-                    <span>Enable Auto Trade</span>
-
-                    <button
-                      className={`toggle ${auto ? "on" : ""}`}
-                      onClick={() => setAuto(!auto)}
-                    >
-                      <i />
-                    </button>
-                  </div>
+                  <h3>Manual Trading Settings</h3>
 
                   <div className="switch-row">
                     <button onClick={() => setAlerts(!alerts)}>

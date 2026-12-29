@@ -11,6 +11,8 @@ Rules:
 - Manual trades are stored only in the "Paper Trading" sheet.
 - Automatic ORB trading is handled by auto_paper_trading.py.
 - No real Zerodha orders are placed.
+- BUY, SELL and EXIT are allowed only during live market hours.
+- Manual SELL is always user-controlled; stored SL/Target do not block it.
 """
 
 import json
@@ -63,9 +65,6 @@ LEGACY_HEADERS = [
     "Stop Loss", "Target", "Exit Reason",
 ]
 
-# Keep existing sheet columns compatible with the current Google Sheet.
-# Auto Strategy and ORB Event ID are legacy columns only.
-# Manual API never reads or writes Auto Trading records.
 HEADERS = LEGACY_HEADERS + [
     "Position Side",
     "Remaining Lots",
@@ -158,11 +157,7 @@ def _expiry_date(value):
 
 
 def _is_manual_trade(row):
-    """
-    Exclude legacy Auto Trading rows from Manual Trading.
-
-    Manual rows must have empty Auto Strategy and ORB Event ID.
-    """
+    """Exclude legacy Auto Trading records from Manual Trading."""
 
     auto_strategy = str(
         row.get("Auto Strategy") or ""
@@ -397,9 +392,7 @@ def _load_instruments(kite, exchange):
 
             _INSTRUMENT_CACHE[exchange] = instruments
 
-            _INSTRUMENT_CACHE_TIME[exchange] = (
-                time.monotonic()
-            )
+            _INSTRUMENT_CACHE_TIME[exchange] = time.monotonic()
 
             return instruments
 
@@ -486,7 +479,7 @@ def _get_contract(
 
 
 # ---------------------------------------------------------------------
-# Live quote validation
+# Live market validation
 # ---------------------------------------------------------------------
 
 def _quote_timestamp(quote):
@@ -554,7 +547,16 @@ def _validate_quote_timestamp(quote):
 
 def _ensure_market_open(kite, index):
 
+    index = str(index or "").strip().upper()
+
     now = _now()
+
+    if index not in INDEX_EXCHANGE:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported index for market validation.",
+        )
 
     if (
         now.weekday() >= 5
@@ -578,20 +580,12 @@ def _ensure_market_open(kite, index):
         raise HTTPException(
             status_code=403,
             detail=(
-                "Market is closed. Paper BUY/SELL is allowed "
-                "only during the live exchange session "
-                "(09:15–15:30 IST)."
+                "Market is closed. Manual Paper BUY/SELL is allowed "
+                "only during the live exchange session (09:15–15:30 IST)."
             ),
         )
 
-    key = UNDERLYING_KEYS.get(index.upper())
-
-    if not key:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported index for live market validation.",
-        )
+    key = UNDERLYING_KEYS.get(index)
 
     try:
 
@@ -642,11 +636,7 @@ def _depth_price(quote, action):
         "sell" if action == "BUY" else "buy"
     ) or []
 
-    side = (
-        "Ask"
-        if action == "BUY"
-        else "Bid"
-    )
+    side = "Ask" if action == "BUY" else "Bid"
 
     if not levels:
 
@@ -654,9 +644,7 @@ def _depth_price(quote, action):
             f"Kite best {side} is unavailable."
         )
 
-    price = _number(
-        levels[0].get("price")
-    )
+    price = _number(levels[0].get("price"))
 
     quantity = int(
         _number(levels[0].get("quantity"))
@@ -784,7 +772,6 @@ def _batch_quotes(kite, positions):
             }
 
         except ValueError:
-
             continue
 
     return result
@@ -923,13 +910,15 @@ def _validate_stored_option(row, contract):
         != _number(row.get("Strike"))
         or str(contract.get("tradingsymbol"))
         != str(row.get("Trading Symbol"))
+        or int(_number(contract.get("lot_size")))
+        != int(_number(row.get("Lot Size")))
     ):
 
         raise HTTPException(
             status_code=409,
             detail=(
-                "Stored option contract does not match "
-                "this BUY Trade ID."
+                "Stored option contract, strike, expiry or lot size "
+                "does not match this original BUY Trade ID."
             ),
         )
 
@@ -1108,6 +1097,14 @@ def paper_quote_preview(
                 detail="Manual paper position not found.",
             )
 
+        # Validate live market before SELL/EXIT preview.
+        index = str(row.get("Index") or "").upper()
+
+        _ensure_market_open(
+            kite,
+            index,
+        )
+
         remaining_lots, _ = _remaining(row)
 
         requested_lots = (
@@ -1215,13 +1212,9 @@ def paper_quote_preview(
 @router.get("/contracts")
 def get_option_contracts(
 
-    index: str = Query(
-        default="NIFTY"
-    ),
+    index: str = Query(default="NIFTY"),
 
-    expiry: str | None = Query(
-        default=None
-    ),
+    expiry: str | None = Query(default=None),
 
     user=Depends(current_user),
 ):
@@ -1251,26 +1244,15 @@ def get_option_contracts(
 
     for item in instruments:
 
-        if str(
-            item.get("name", "")
-        ).upper() != index:
+        if str(item.get("name", "")).upper() != index:
             continue
 
         if item.get("instrument_type") not in ("CE", "PE"):
             continue
 
-        exp = _expiry_date(
-            item.get("expiry")
-        )
-
-        strike = _number(
-            item.get("strike")
-        )
-
-        lot_size = int(
-            _number(item.get("lot_size"))
-        )
-
+        exp = _expiry_date(item.get("expiry"))
+        strike = _number(item.get("strike"))
+        lot_size = int(_number(item.get("lot_size")))
         symbol = item.get("tradingsymbol")
 
         if (
@@ -1297,18 +1279,13 @@ def get_option_contracts(
 
         raise HTTPException(
             status_code=404,
-            detail=(
-                f"No future Kite option contracts found for {index}."
-            ),
+            detail=f"No future Kite option contracts found for {index}.",
         )
 
     if expiry:
 
         try:
-
-            selected = date.fromisoformat(
-                expiry[:10]
-            )
+            selected = date.fromisoformat(expiry[:10])
 
         except ValueError:
 
@@ -1325,7 +1302,6 @@ def get_option_contracts(
             )
 
     else:
-
         selected = sorted_expiries[0]
 
     by_strike = {}
@@ -1366,17 +1342,13 @@ def get_option_contracts(
                 kite.quote([underlying_key]) or {}
             ).get(underlying_key) or {}
 
-            spot = _number(
-                quote.get("last_price")
-            )
+            spot = _number(quote.get("last_price"))
 
             if spot > 0:
 
                 atm = min(
                     contracts,
-                    key=lambda item: abs(
-                        item["strike"] - spot
-                    ),
+                    key=lambda item: abs(item["strike"] - spot),
                 )["strike"]
 
         except Exception:
@@ -1404,10 +1376,7 @@ def get_option_contracts(
 # MANUAL BUY
 # ---------------------------------------------------------------------
 
-def buy_paper_trade(
-    data: PaperTradeRequest,
-    user,
-):
+def buy_paper_trade(data: PaperTradeRequest, user):
 
     kite = _kite()
 
@@ -1420,10 +1389,7 @@ def buy_paper_trade(
             detail="Index is required.",
         )
 
-    _ensure_market_open(
-        kite,
-        index,
-    )
+    _ensure_market_open(kite, index)
 
     contract = _get_contract(
         kite,
@@ -1432,9 +1398,7 @@ def buy_paper_trade(
         index,
     )
 
-    lot_size = int(
-        _number(contract.get("lot_size"))
-    )
+    lot_size = int(_number(contract.get("lot_size")))
 
     if lot_size <= 0:
 
@@ -1462,16 +1426,9 @@ def buy_paper_trade(
             ),
         )
 
-    expiry = _expiry_date(
-        contract.get("expiry")
-    )
-
+    expiry = _expiry_date(contract.get("expiry"))
     now = _now()
-
-    value = round(
-        price * quantity,
-        2,
-    )
+    value = round(price * quantity, 2)
 
     row = {
         "Trade ID": str(uuid.uuid4()),
@@ -1508,7 +1465,6 @@ def buy_paper_trade(
     }
 
     with store.LOCK:
-
         _append_trade(row)
 
     return {
@@ -1532,10 +1488,7 @@ def buy_paper_trade(
 # MANUAL PARTIAL SELL
 # ---------------------------------------------------------------------
 
-def sell_paper_trade(
-    data: PaperSellRequest,
-    user,
-):
+def sell_paper_trade(data: PaperSellRequest, user):
 
     kite = _kite()
 
@@ -1550,9 +1503,7 @@ def sell_paper_trade(
 
             raise HTTPException(
                 status_code=404,
-                detail=(
-                    "Manual Paper BUY position not found for this user."
-                ),
+                detail="Manual Paper BUY position not found for this user.",
             )
 
         if (
@@ -1562,38 +1513,22 @@ def sell_paper_trade(
 
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    "SELL is allowed only against "
-                    "its original BUY position."
-                ),
+                detail="SELL is allowed only against its original BUY position.",
             )
 
-        if (
-            str(row.get("Status") or "").upper()
-            != "OPEN"
-        ):
+        if str(row.get("Status") or "").upper() != "OPEN":
 
             raise HTTPException(
                 status_code=409,
                 detail="This position is already closed.",
             )
 
-        index = str(
-            row.get("Index") or ""
-        ).upper()
+        index = str(row.get("Index") or "").upper()
 
-        _ensure_market_open(
-            kite,
-            index,
-        )
+        _ensure_market_open(kite, index)
 
-        exchange = str(
-            row.get("Exchange") or ""
-        )
-
-        symbol = str(
-            row.get("Trading Symbol") or ""
-        )
+        exchange = str(row.get("Exchange") or "")
+        symbol = str(row.get("Trading Symbol") or "")
 
         contract = _get_contract(
             kite,
@@ -1602,10 +1537,7 @@ def sell_paper_trade(
             index,
         )
 
-        _validate_stored_option(
-            row,
-            contract,
-        )
+        _validate_stored_option(row, contract)
 
         result = _exit_preview(
             kite,
@@ -1616,26 +1548,17 @@ def sell_paper_trade(
         quantity = result["quantity"]
         price = result["price"]
 
-        entry_price = _number(
-            row.get("Buy Price")
-        )
+        entry_price = _number(row.get("Buy Price"))
 
         realized = round(
             (price - entry_price) * quantity,
             2,
         )
 
-        remaining_lots = (
-            result["remaining_lots"] - data.lots
-        )
+        remaining_lots = result["remaining_lots"] - data.lots
+        remaining_qty = result["remaining_quantity"] - quantity
 
-        remaining_qty = (
-            result["remaining_quantity"] - quantity
-        )
-
-        previous_exit_value = _number(
-            row.get("Exit Value")
-        )
+        previous_exit_value = _number(row.get("Exit Value"))
 
         previous_realized = _number(
             row.get("Realized P&L")
@@ -1663,7 +1586,6 @@ def sell_paper_trade(
                 exit_records = []
 
         except (TypeError, ValueError):
-
             exit_records = []
 
         exit_records.append({
@@ -1671,22 +1593,14 @@ def sell_paper_trade(
             "lots": data.lots,
             "quantity": quantity,
             "price": price,
-            "exit_value": round(
-                price * quantity,
-                2,
-            ),
+            "exit_value": round(price * quantity, 2),
             "pnl": realized,
             "reason": data.reason,
             "price_source": "Kite best Bid",
         })
 
-        original_quantity = int(
-            _number(row.get("Quantity"))
-        )
-
-        sold_quantity = (
-            original_quantity - remaining_qty
-        )
+        original_quantity = int(_number(row.get("Quantity")))
+        sold_quantity = original_quantity - remaining_qty
 
         updates = {
             "Remaining Lots": remaining_lots,
@@ -1702,28 +1616,14 @@ def sell_paper_trade(
                 exit_records,
                 separators=(",", ":"),
             ),
-            "Status": (
-                "CLOSED"
-                if remaining_lots == 0
-                else "OPEN"
-            ),
-            "Exit Time": (
-                _time_text()
-                if remaining_lots == 0
-                else ""
-            ),
+            "Status": "CLOSED" if remaining_lots == 0 else "OPEN",
+            "Exit Time": _time_text() if remaining_lots == 0 else "",
             "Exit Reason": (
-                data.reason
-                if remaining_lots == 0
-                else "PARTIAL SELL"
+                data.reason if remaining_lots == 0 else "PARTIAL SELL"
             ),
         }
 
-        _update_trade(
-            ws,
-            row_number,
-            updates,
-        )
+        _update_trade(ws, row_number, updates)
 
     return {
         "success": True,
@@ -1735,17 +1635,10 @@ def sell_paper_trade(
         "remaining_lots": remaining_lots,
         "remaining_quantity": remaining_qty,
         "exit_price": price,
-        "exit_value": round(
-            price * quantity,
-            2,
-        ),
+        "exit_value": round(price * quantity, 2),
         "realized_pnl": realized,
         "cumulative_realized_pnl": cumulative_realized,
-        "status": (
-            "CLOSED"
-            if remaining_lots == 0
-            else "OPEN"
-        ),
+        "status": "CLOSED" if remaining_lots == 0 else "OPEN",
         "fill_source": "Kite best Bid",
         "quote_timestamp": result.get("quote_timestamp"),
     }
@@ -1755,10 +1648,7 @@ def sell_paper_trade(
 # MANUAL EXIT ALL
 # ---------------------------------------------------------------------
 
-def exit_paper_trade(
-    data: PaperExitRequest,
-    user,
-):
+def exit_paper_trade(data: PaperExitRequest, user):
 
     with store.LOCK:
 
@@ -1802,7 +1692,6 @@ def get_paper_trades(user):
     today = _date_text()
 
     with store.LOCK:
-
         rows = _read_trade_records()
 
     own_today = [
@@ -1822,14 +1711,9 @@ def get_paper_trades(user):
             "action": "SELL",
         }
         for row in own_today
-        if (
-            str(row.get("Status") or "").upper()
-            == "OPEN"
-        )
+        if str(row.get("Status") or "").upper() == "OPEN"
     ]
 
-    # History and realized P&L must remain accessible even if Kite
-    # temporarily disconnects. Only live unrealized P&L needs Kite.
     quotes = {}
 
     try:
@@ -1855,9 +1739,7 @@ def get_paper_trades(user):
 
     for row in own_today:
 
-        status = str(
-            row.get("Status") or ""
-        ).upper()
+        status = str(row.get("Status") or "").upper()
 
         position_side = str(
             row.get("Position Side") or "BUY"
@@ -1875,10 +1757,7 @@ def get_paper_trades(user):
             continue
 
         remaining_lots, remaining_qty = _remaining(row)
-
-        entry_price = _number(
-            row.get("Buy Price")
-        )
+        entry_price = _number(row.get("Buy Price"))
 
         key = (
             f"{row.get('Exchange')}:"
@@ -1893,10 +1772,7 @@ def get_paper_trades(user):
             "Remaining Lots": remaining_lots,
             "Remaining Quantity": remaining_qty,
             "entry_price": entry_price,
-            "entry_value": round(
-                entry_price * remaining_qty,
-                2,
-            ),
+            "entry_value": round(entry_price * remaining_qty, 2),
             "realized_pnl": realized,
             "ltp": None,
             "current_value": None,
@@ -1904,11 +1780,7 @@ def get_paper_trades(user):
             "price_source": "Live depth unavailable",
         }
 
-        if (
-            market
-            and position_side == "BUY"
-            and remaining_qty > 0
-        ):
+        if market and position_side == "BUY" and remaining_qty > 0:
 
             price = market["price"]
 
@@ -1919,10 +1791,7 @@ def get_paper_trades(user):
 
             item.update({
                 "ltp": price,
-                "current_value": round(
-                    price * remaining_qty,
-                    2,
-                ),
+                "current_value": round(price * remaining_qty, 2),
                 "unrealized_pnl": unrealized,
                 "price_source": "Kite best Bid",
                 "quote_timestamp": market["quote_timestamp"],
@@ -1937,22 +1806,10 @@ def get_paper_trades(user):
         "date": today,
         "currency": "INR",
         "open_positions": open_positions,
-        "today_closed_pnl": round(
-            closed_pnl,
-            2,
-        ),
-        "today_realized_pnl": round(
-            closed_pnl,
-            2,
-        ),
-        "today_open_pnl": round(
-            open_pnl,
-            2,
-        ),
-        "today_total_pnl": round(
-            closed_pnl + open_pnl,
-            2,
-        ),
+        "today_closed_pnl": round(closed_pnl, 2),
+        "today_realized_pnl": round(closed_pnl, 2),
+        "today_open_pnl": round(open_pnl, 2),
+        "today_total_pnl": round(closed_pnl + open_pnl, 2),
         "trades": [
             {
                 **row,
@@ -1977,10 +1834,7 @@ def get_paper_trades(user):
 # ---------------------------------------------------------------------
 
 @router.get("/status")
-def paper_status(
-    user=Depends(current_user),
-):
-
+def paper_status(user=Depends(current_user)):
     return get_paper_trades(user)
 
 
@@ -1989,11 +1843,7 @@ def paper_buy(
     data: PaperTradeRequest,
     user=Depends(current_user),
 ):
-
-    return buy_paper_trade(
-        data,
-        user,
-    )
+    return buy_paper_trade(data, user)
 
 
 @router.post("/sell")
@@ -2001,11 +1851,7 @@ def paper_sell(
     data: PaperSellRequest,
     user=Depends(current_user),
 ):
-
-    return sell_paper_trade(
-        data,
-        user,
-    )
+    return sell_paper_trade(data, user)
 
 
 @router.post("/exit")
@@ -2013,8 +1859,4 @@ def paper_exit(
     data: PaperExitRequest,
     user=Depends(current_user),
 ):
-
-    return exit_paper_trade(
-        data,
-        user,
-    )
+    return exit_paper_trade(data, user)
