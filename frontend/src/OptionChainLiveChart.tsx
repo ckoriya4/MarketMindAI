@@ -88,6 +88,7 @@ const LINE_GROUP_COLORS: Record<LineGroup, string> = {
 };
 
 const POLL_MS = 3000;
+const REQUEST_TIMEOUT_MS = 25000;
 const CHART_CANDLE_COUNT = 10000;
 const INITIAL_VISIBLE_BARS = 60;
 
@@ -199,6 +200,14 @@ function getOrbEventTime(status: OrbStatusResponse | null): string {
     return "—";
 }
 
+function createApiUrl(path: string): URL {
+    return new URL(apiUrl(path), window.location.origin);
+}
+
+function isAbortError(error: unknown): boolean {
+    return error instanceof Error && error.name === "AbortError";
+}
+
 export default function OptionChainLiveChart(props: Props) {
     void props;
 
@@ -251,14 +260,12 @@ export default function OptionChainLiveChart(props: Props) {
     const [orbStatus, setOrbStatus] =
         useState<OrbStatusResponse | null>(null);
 
-    // Read the global application theme.
     const [isLightTheme, setIsLightTheme] = useState(
         () =>
             typeof document !== "undefined" &&
             document.documentElement.dataset.theme === "light"
     );
 
-    // Watch global data-theme changes from App.tsx.
     useEffect(() => {
         const root = document.documentElement;
 
@@ -700,18 +707,26 @@ export default function OptionChainLiveChart(props: Props) {
         let active = true;
 
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
         let controller: AbortController | undefined;
 
         const fetchCandles = async () => {
+            if (!active) return;
+
             const requestController = new AbortController();
             controller = requestController;
+
+            let timedOut = false;
+
+            timeoutTimer = setTimeout(() => {
+                timedOut = true;
+                requestController.abort();
+            }, REQUEST_TIMEOUT_MS);
 
             try {
                 setLoading(true);
 
-                const url = new URL(
-                    apiUrl("/api/chart/candles")
-                );
+                const url = createApiUrl("/api/chart/candles");
 
                 url.searchParams.set("symbol", "NIFTY");
                 url.searchParams.set("timeframe", timeframe);
@@ -725,6 +740,8 @@ export default function OptionChainLiveChart(props: Props) {
 
                 const data =
                     (await response.json()) as ChartApiResponse;
+
+                if (!active) return;
 
                 if (!response.ok) {
                     throw new Error(
@@ -742,8 +759,6 @@ export default function OptionChainLiveChart(props: Props) {
                         "Actual Kite NIFTY 50 Index candles are unavailable."
                     );
                 }
-
-                if (!active) return;
 
                 const validCandles = data.candles
                     .map((candle) => ({
@@ -889,13 +904,13 @@ export default function OptionChainLiveChart(props: Props) {
                     `Kite live · ${validCandles.length} actual NIFTY 50 candles · ${timeframe}`
                 );
             } catch (error) {
-                if (
-                    active &&
-                    !(
-                        error instanceof Error &&
-                        error.name === "AbortError"
-                    )
-                ) {
+                if (!active) return;
+
+                if (timedOut) {
+                    setStatus(
+                        "Kite NIFTY 50 chart request timed out after 25 seconds."
+                    );
+                } else if (!isAbortError(error)) {
                     setStatus(
                         error instanceof Error
                             ? error.message
@@ -903,8 +918,14 @@ export default function OptionChainLiveChart(props: Props) {
                     );
                 }
             } finally {
+                if (timeoutTimer) {
+                    clearTimeout(timeoutTimer);
+                    timeoutTimer = undefined;
+                }
+
                 if (active) {
                     setLoading(false);
+
                     timer = setTimeout(
                         fetchCandles,
                         POLL_MS
@@ -919,6 +940,8 @@ export default function OptionChainLiveChart(props: Props) {
             active = false;
 
             if (timer) clearTimeout(timer);
+            if (timeoutTimer) clearTimeout(timeoutTimer);
+
             controller?.abort();
         };
     }, [
@@ -932,15 +955,25 @@ export default function OptionChainLiveChart(props: Props) {
         let active = true;
 
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
         let controller: AbortController | undefined;
 
         const fetchOrbStatus = async () => {
+            if (!active) return;
+
             const requestController = new AbortController();
             controller = requestController;
 
+            let timedOut = false;
+
+            timeoutTimer = setTimeout(() => {
+                timedOut = true;
+                requestController.abort();
+            }, REQUEST_TIMEOUT_MS);
+
             try {
                 const response = await fetch(
-                    apiUrl("/api/signals/atm-option-orb"),
+                    createApiUrl("/api/signals/atm-option-orb").toString(),
                     {
                         signal: requestController.signal,
                         cache: "no-store",
@@ -971,16 +1004,19 @@ export default function OptionChainLiveChart(props: Props) {
                     setOrbStatus(data);
                 }
             } catch (error) {
-                if (
-                    active &&
-                    !(
-                        error instanceof Error &&
-                        error.name === "AbortError"
-                    )
-                ) {
-                    // Keep the last valid ORB status.
+                if (!active) return;
+
+                if (timedOut) {
+                    // Keep the last valid ORB status after timeout.
+                } else if (!isAbortError(error)) {
+                    // Keep the last valid ORB status after API errors.
                 }
             } finally {
+                if (timeoutTimer) {
+                    clearTimeout(timeoutTimer);
+                    timeoutTimer = undefined;
+                }
+
                 if (active) {
                     timer = setTimeout(
                         fetchOrbStatus,
@@ -996,6 +1032,8 @@ export default function OptionChainLiveChart(props: Props) {
             active = false;
 
             if (timer) clearTimeout(timer);
+            if (timeoutTimer) clearTimeout(timeoutTimer);
+
             controller?.abort();
         };
     }, []);
@@ -1191,7 +1229,6 @@ export default function OptionChainLiveChart(props: Props) {
                 ref={containerRef}
             />
 
-            {/* Same native scrollbar used by IndicatorCandleChart */}
             <div
                 className="chart-horizontal-scroll"
                 ref={scrollHostRef}

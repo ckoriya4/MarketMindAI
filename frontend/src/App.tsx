@@ -1,3 +1,4 @@
+
 import KiteLoginButton from "./KiteLoginButton";
 import TradeSetupPanel from "./TradeSetupPanel";
 import PaperTradingPanel from "./PaperTradingPanel";
@@ -42,6 +43,7 @@ import CrossoverSignalPanel from "./CrossoverSignalPanel";
 import AuthGate, { useAuth } from "./AuthGate";
 
 const THEME_STORAGE_KEY = "marketmind_theme";
+const API_TIMEOUT_MS = 25000;
 
 const navItems = [
   "Dashboard",
@@ -147,7 +149,6 @@ function DashboardApp() {
   const [theme, setTheme] = useState<"dark" | "light">(() => {
     try {
       const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
-
       return savedTheme === "light" ? "light" : "dark";
     } catch {
       return "dark";
@@ -206,7 +207,10 @@ function DashboardApp() {
   const [notice, setNotice] = useState("");
 
   const [chainError, setChainError] = useState("");
+
+  // Option Chain request management.
   const chainRequest = useRef(0);
+  const chainController = useRef<AbortController | null>(null);
 
   // Dashboard અને Option Chain બંને માટે એક જ shared data state.
   const [chainData, setChainData] = useState<OptionChainData | null>(null);
@@ -229,6 +233,7 @@ function DashboardApp() {
   const [scannerSector, setScannerSector] = useState("All Sectors");
   const [scannerSort, setScannerSort] = useState("Strongest");
 
+  // Keep selected strike valid for the current option chain.
   useEffect(() => {
     const strikes = chainData?.strikes?.map(s => s.strike) ?? [];
 
@@ -258,21 +263,33 @@ function DashboardApp() {
     });
   }, [chainData?.atm_strike, chainData?.strikes]);
 
+  // Stock Scanner live quotes polling.
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let controller: AbortController | undefined;
+    let controller: AbortController | null = null;
 
     const fetchQuotes = async () => {
       const requestController = new AbortController();
       controller = requestController;
-      const timeout = setTimeout(() => requestController.abort(), 25000);
+
+      const timeout = window.setTimeout(
+        () => requestController.abort(),
+        API_TIMEOUT_MS
+      );
 
       try {
-        const response = await fetch(
+        const url = new URL(
           apiUrl("/api/market/quotes"),
-          { signal: requestController.signal }
+          window.location.origin
         );
+
+        const response = await fetch(url.toString(), {
+          signal: requestController.signal,
+          headers: {
+            Accept: "application/json"
+          }
+        });
 
         const data = await response.json();
 
@@ -280,7 +297,7 @@ function DashboardApp() {
           throw new Error(
             typeof data.detail === "string"
               ? data.detail
-              : `Stock API error: ${response.status}. Check /api/market/quotes in your browser.`
+              : `Stock API error: ${response.status}. Check /api/market/quotes.`
           );
         }
 
@@ -316,7 +333,7 @@ function DashboardApp() {
           setNotice(message);
         }
       } finally {
-        clearTimeout(timeout);
+        window.clearTimeout(timeout);
 
         if (active) {
           timer = setTimeout(fetchQuotes, 5000);
@@ -397,8 +414,10 @@ function DashboardApp() {
 
     const market = optionMarkets.find(m => m.symbol === symbol);
 
-    // જૂના market ની pending request અવગણાશે.
+    // Cancel previous market's pending request.
     chainRequest.current++;
+    chainController.current?.abort();
+    chainController.current = null;
 
     setSelectedMarket(symbol);
     setSelectedExpiry("");
@@ -510,8 +529,22 @@ function DashboardApp() {
     async (exp?: string, rangeCount: number = strikeRange) => {
       const requestId = ++chainRequest.current;
 
+      // Cancel older pending option-chain request.
+      chainController.current?.abort();
+
+      const controller = new AbortController();
+      chainController.current = controller;
+
+      const timeout = window.setTimeout(() => {
+        controller.abort();
+      }, API_TIMEOUT_MS);
+
       try {
-        const url = new URL(apiUrl("/api/options/chain"));
+        // Correct URL handling for both relative and absolute API URLs.
+        const url = new URL(
+          apiUrl("/api/options/chain"),
+          window.location.origin
+        );
 
         url.searchParams.set("symbol", selectedMarket);
 
@@ -524,34 +557,23 @@ function DashboardApp() {
         url.searchParams.set("num_strikes", String(rangeCount));
 
         const res = await fetch(url.toString(), {
-          signal: AbortSignal.timeout(25000)
+          signal: controller.signal,
+          headers: {
+            Accept: "application/json"
+          }
         });
 
         if (requestId !== chainRequest.current) return;
 
-        if (res.ok) {
-          const data: OptionChainData = await res.json();
+        const result = await res.json();
 
-          if (requestId !== chainRequest.current) return;
+        if (requestId !== chainRequest.current) return;
 
-          setChainError("");
-          setChainData(data);
-
-          if (!selectedExpiry && data.selected_expiry) {
-            setSelectedExpiry(data.selected_expiry);
-          }
-
-          setBackendOnline(true);
-        } else {
-          const result = await res.json();
-
-          if (requestId !== chainRequest.current) return;
-
-          // છેલ્લો successful data રાખવો; error message અલગથી બતાવવો.
+        if (!res.ok) {
           setChainError(
             typeof result.detail === "string"
               ? result.detail
-              : "Live option chain unavailable"
+              : `Live option chain unavailable (${res.status})`
           );
 
           if (res.status === 422 && selectedExpiry) {
@@ -559,13 +581,39 @@ function DashboardApp() {
           }
 
           setBackendOnline(false);
+          return;
         }
-      } catch {
+
+        const data = result as OptionChainData;
+
+        setChainError("");
+        setChainData(data);
+
+        if (!selectedExpiry && data.selected_expiry) {
+          setSelectedExpiry(data.selected_expiry);
+        }
+
+        setBackendOnline(true);
+      } catch (error) {
         if (requestId !== chainRequest.current) return;
 
-        // Timeout/network error વખતે છેલ્લો successful data clear નહીં થાય.
-        setChainError("Live option chain request failed or timed out.");
+        if (error instanceof Error && error.name === "AbortError") {
+          setChainError("Live option chain request timed out or was cancelled.");
+        } else {
+          setChainError(
+            error instanceof Error
+              ? error.message
+              : "Live option chain request failed."
+          );
+        }
+
         setBackendOnline(false);
+      } finally {
+        window.clearTimeout(timeout);
+
+        if (chainController.current === controller) {
+          chainController.current = null;
+        }
       }
     },
     [selectedExpiry, strikeRange, selectedMarket]
@@ -576,11 +624,12 @@ function DashboardApp() {
 
     setIsRefreshing(true);
 
-    const exp = selectedExpiry || chainData?.selected_expiry;
-
-    await fetchOptionChain(exp, strikeRange);
-
-    setIsRefreshing(false);
+    try {
+      const exp = selectedExpiry || chainData?.selected_expiry;
+      await fetchOptionChain(exp, strikeRange);
+    } finally {
+      setIsRefreshing(false);
+    }
   };
 
   // Single polling loop: બંને pages ને દરેક 6 seconds માં same data મળે છે.
@@ -589,6 +638,8 @@ function DashboardApp() {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     const poll = async () => {
+      if (!active) return;
+
       await fetchOptionChain(selectedExpiry, strikeRange);
 
       if (active) {
@@ -601,7 +652,10 @@ function DashboardApp() {
     return () => {
       active = false;
       clearTimeout(timer);
+
       chainRequest.current++;
+      chainController.current?.abort();
+      chainController.current = null;
     };
   }, [fetchOptionChain, selectedExpiry, strikeRange]);
 
