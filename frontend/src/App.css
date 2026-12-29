@@ -3855,3 +3855,34 @@ footer {
 :root[data-theme="light"] .oi-crossover-result button:hover {
     background: #dceeff;
 }
+
+/* scrollbar-stalying */
+/* Dark Mode - existing behavior */
+.chart-horizontal-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #247d94 #061521;
+}
+
+/* Light Mode */
+:root[data-theme="light"] .chart-horizontal-scroll {
+    background: #f1f5f9;
+    scrollbar-color: #a8bfd3 #f1f5f9;
+}
+
+:root[data-theme="light"] .chart-horizontal-scroll::-webkit-scrollbar {
+    height: 8px;
+}
+
+:root[data-theme="light"] .chart-horizontal-scroll::-webkit-scrollbar-track {
+    background: #f1f5f9;
+}
+
+:root[data-theme="light"] .chart-horizontal-scroll::-webkit-scrollbar-thumb {
+    background: #a8bfd3;
+    border: 2px solid #f1f5f9;
+    border-radius: 8px;
+}
+
+:root[data-theme="light"] .chart-scroll-spacer {
+    background: transparent;
+}
