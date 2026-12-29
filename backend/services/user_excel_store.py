@@ -1,3 +1,4 @@
+
 """MarketMind AI - Google Sheets-backed authentication storage.
 
 Required environment:
@@ -42,6 +43,28 @@ SHEETS = {
         "User ID", "OTP Hash", "OTP Salt", "Expires At",
         "Attempts", "Last Sent At", "Send Count",
     ],
+    "Auto Paper Trading": [
+        "Record Type",
+        "User ID",
+        "Enabled",
+        "Event ID",
+        "Trading Date",
+        "Signal Time",
+        "Action",
+        "Trading Symbol",
+        "Option Type",
+        "Strike",
+        "Expiry",
+        "Lot Size",
+        "Buy Price",
+        "Buy Time",
+        "Sell Price",
+        "Sell Time",
+        "Quantity",
+        "P&L",
+        "Status",
+        "Updated At",
+    ],
 }
 
 _client = None
@@ -60,21 +83,27 @@ _LOGIN_HISTORY_CLEANED_DATE = None
 def _api_call(func, *args, **kwargs):
     """Retry quota and transient server errors with bounded backoff."""
     delays = (1, 2, 4, 8, 12)
+
     for attempt in range(len(delays) + 1):
         try:
             return func(*args, **kwargs)
+
         except gspread.exceptions.APIError as exc:
             response = getattr(exc, "response", None)
             status = getattr(response, "status_code", None)
             message = str(exc)
+
             retryable = (
                 status == 429
                 or status in (500, 502, 503, 504)
                 or "[429]" in message
             )
+
             if not retryable or attempt >= len(delays):
                 raise
+
             delay = delays[attempt]
+
             log.warning(
                 "Google Sheets API temporary error (%s). "
                 "Retry %s/%s in %s seconds.",
@@ -83,6 +112,7 @@ def _api_call(func, *args, **kwargs):
                 len(delays),
                 delay,
             )
+
             time.sleep(delay)
 
 
@@ -115,12 +145,16 @@ def _sheet_time(value=None):
     """Convert a datetime into an ISO timestamp in IST."""
     if value is None:
         value = _now()
+
     if isinstance(value, str):
         value = _parse_time(value)
+
     if not isinstance(value, datetime):
         raise ValueError("Invalid datetime value.")
+
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
+
     return value.astimezone(IST).isoformat(timespec="seconds")
 
 
@@ -128,6 +162,7 @@ def _parse_time(value):
     """Parse UTC/IST timestamps and return a UTC-aware datetime."""
     if value is None or value == "":
         return None
+
     if isinstance(value, datetime):
         dt = value
     else:
@@ -137,9 +172,11 @@ def _parse_time(value):
             )
         except (TypeError, ValueError):
             return None
+
     # Legacy naive timestamps are interpreted as IST.
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=IST)
+
     return dt.astimezone(timezone.utc)
 
 
@@ -154,8 +191,10 @@ def _normalize_phone(phone):
 def _bool(value, default=False):
     if isinstance(value, bool):
         return value
+
     if value in ("", None):
         return default
+
     return str(value).strip().lower() in ("true", "1", "yes", "y")
 
 
@@ -198,8 +237,10 @@ def _sheet_client():
             info,
             scopes=["https://www.googleapis.com/auth/spreadsheets"],
         )
+
         _client = gspread.authorize(credentials)
         _spreadsheet = _api_call(_client.open_by_key, sheet_id)
+
         return _spreadsheet
 
 
@@ -212,6 +253,7 @@ def _load_worksheet_index():
         return
 
     book = _sheet_client()
+
     for worksheet in _api_call(book.worksheets):
         _worksheets[worksheet.title] = worksheet
 
@@ -226,20 +268,25 @@ def _ws(name):
 
         if name not in _worksheets:
             expected = SHEETS[name]
+
             worksheet = _api_call(
                 _sheet_client().add_worksheet,
                 title=name,
                 rows=1000,
                 cols=max(20, len(expected)),
             )
+
             _worksheets[name] = worksheet
+
             _api_call(
                 worksheet.update,
                 values=[expected],
                 range_name="A1",
             )
+
             _headers_cache[name] = list(expected)
             _invalidate(name)
+
             return worksheet
 
         worksheet = _worksheets[name]
@@ -253,15 +300,19 @@ def _ws(name):
                     values=[SHEETS[name]],
                     range_name="A1",
                 )
+
                 current = list(SHEETS[name])
+
             else:
                 missing = [
                     header
                     for header in SHEETS[name]
                     if header not in current
                 ]
+
                 if missing:
                     current = current + missing
+
                     _api_call(
                         worksheet.update,
                         values=[current],
@@ -282,6 +333,7 @@ def initialize():
     """
     with LOCK:
         _load_worksheet_index()
+
         for name in SHEETS:
             _ws(name)
 
@@ -322,11 +374,14 @@ def _records(name, force=False):
             default_blank="",
             value_render_option="UNFORMATTED_VALUE",
         )
+
         clean_rows = [dict(row) for row in rows]
+
         _records_cache[name] = {
             "time": time.monotonic(),
             "rows": clean_rows,
         }
+
         return [dict(row) for row in clean_rows]
 
 
@@ -369,7 +424,9 @@ def _append(name, data):
         values,
         value_input_option="RAW",
     )
+
     _invalidate(name)
+
     return True
 
 
@@ -390,6 +447,7 @@ def _update(name, row_number, data):
         range_name=f"A{row_number}",
         value_input_option="RAW",
     )
+
     _invalidate(name)
 
 
@@ -503,12 +561,15 @@ def create_pending_registration(
             "Phone",
             phone,
         )
+
         now = _now()
 
         for row_number, row in reversed(pending_matches):
             expiry = _parse_time(row.get("Token Expires At"))
+
             if expiry and expiry > now:
                 raise ValueError("REGISTRATION_ALREADY_PENDING")
+
             _delete("Pending Registrations", row_number)
 
         _append(
@@ -538,6 +599,7 @@ def get_pending_by_phone(phone):
             "Phone",
             _normalize_phone(phone),
         )
+
         return _pending(row)
 
 
@@ -548,14 +610,17 @@ def get_pending_by_token(token_hash):
             "Token Hash",
             token_hash,
         )
+
         return _pending(row)
 
 
 def get_pending_registration(phone=None, token_hash=None):
     if token_hash:
         return get_pending_by_token(token_hash)
+
     if phone:
         return get_pending_by_phone(phone)
+
     return None
 
 
@@ -596,6 +661,7 @@ def update_pending_telegram(
             return False
 
         old_chat = str(row.get("Telegram Chat ID") or "").strip()
+
         if old_chat and old_chat != str(chat_id):
             return False
 
@@ -612,6 +678,7 @@ def update_pending_telegram(
                 "OTP Send Count": send_count + 1,
             },
         )
+
         return True
 
 
@@ -631,6 +698,7 @@ def increment_registration_attempts(phone):
             row_number,
             {"OTP Attempts": _int(row.get("OTP Attempts")) + 1},
         )
+
         return True
 
 
@@ -642,7 +710,11 @@ def complete_registration(phone):
     phone = _normalize_phone(phone)
 
     with LOCK:
-        row_number, row = _find("Pending Registrations", "Phone", phone)
+        row_number, row = _find(
+            "Pending Registrations",
+            "Phone",
+            phone,
+        )
 
         if not row_number:
             return None
@@ -667,6 +739,7 @@ def complete_registration(phone):
             return None
 
         user_id = _next_user_id()
+
         user_row = {
             "User ID": user_id,
             "Full Name": row.get("Full Name"),
@@ -684,6 +757,7 @@ def complete_registration(phone):
 
         _append("Registered Users", user_row)
         _delete("Pending Registrations", row_number)
+
         return _user(user_row)
 
 
@@ -698,19 +772,27 @@ def get_user_by_phone(phone):
             "Phone",
             _normalize_phone(phone),
         )
+
         return _user(row)
 
 
 def get_user_by_id(user_id):
     with LOCK:
-        _, row = _find("Registered Users", "User ID", user_id)
+        _, row = _find(
+            "Registered Users",
+            "User ID",
+            user_id,
+        )
+
         return _user(row)
 
 
 def get_telegram_user_by_phone(phone):
     user = get_user_by_phone(phone)
+
     if user and user.get("telegram_verified"):
         return user
+
     return None
 
 
@@ -720,7 +802,11 @@ def get_telegram_user_by_phone(phone):
 
 def update_password(user_id, password_hash):
     with LOCK:
-        row_number, _ = _find("Registered Users", "User ID", user_id)
+        row_number, _ = _find(
+            "Registered Users",
+            "User ID",
+            user_id,
+        )
 
         if not row_number:
             return False
@@ -730,12 +816,17 @@ def update_password(user_id, password_hash):
             row_number,
             {"Password Hash": password_hash},
         )
+
         return True
 
 
 def set_user_active(user_id, is_active):
     with LOCK:
-        row_number, _ = _find("Registered Users", "User ID", user_id)
+        row_number, _ = _find(
+            "Registered Users",
+            "User ID",
+            user_id,
+        )
 
         if not row_number:
             return False
@@ -745,6 +836,7 @@ def set_user_active(user_id, is_active):
             row_number,
             {"Is Active": bool(is_active)},
         )
+
         return True
 
 
@@ -775,6 +867,7 @@ def _cleanup_old_login_history():
 
         for row_number, row in enumerate(rows, start=2):
             parsed = _parse_time(row.get("Timestamp"))
+
             if not parsed or parsed.astimezone(IST).date() != today:
                 delete_row_numbers.append(row_number)
 
@@ -793,6 +886,7 @@ def _cleanup_old_login_history():
             ranges.append((start, previous))
 
             requests = []
+
             for first_row, last_row in reversed(ranges):
                 requests.append({
                     "deleteDimension": {
@@ -809,6 +903,7 @@ def _cleanup_old_login_history():
                 _sheet_client().batch_update,
                 {"requests": requests},
             )
+
             _invalidate("Login History")
 
         _LOGIN_HISTORY_CLEANED_DATE = today
@@ -835,6 +930,7 @@ def record_login(user_id, phone, status):
                 "User ID",
                 user_id,
             )
+
             if row_number:
                 _update(
                     "Registered Users",
@@ -851,13 +947,23 @@ def record_login(user_id, phone, status):
 
 def get_password_reset(user_id):
     with LOCK:
-        _, row = _find("Password Reset", "User ID", user_id)
+        _, row = _find(
+            "Password Reset",
+            "User ID",
+            user_id,
+        )
+
         return _reset(row)
 
 
 def save_password_reset(user_id, otp_hash, otp_salt, expires_at):
     with LOCK:
-        row_number, row = _find("Password Reset", "User ID", user_id)
+        row_number, row = _find(
+            "Password Reset",
+            "User ID",
+            user_id,
+        )
+
         now = _now()
 
         if row_number:
@@ -883,6 +989,7 @@ def save_password_reset(user_id, otp_hash, otp_salt, expires_at):
                     "Send Count": count + 1,
                 },
             )
+
         else:
             _append(
                 "Password Reset",
@@ -902,7 +1009,11 @@ def save_password_reset(user_id, otp_hash, otp_salt, expires_at):
 
 def increment_reset_attempts(user_id):
     with LOCK:
-        row_number, row = _find("Password Reset", "User ID", user_id)
+        row_number, row = _find(
+            "Password Reset",
+            "User ID",
+            user_id,
+        )
 
         if not row_number:
             return False
@@ -912,17 +1023,23 @@ def increment_reset_attempts(user_id):
             row_number,
             {"Attempts": _int(row.get("Attempts")) + 1},
         )
+
         return True
 
 
 def delete_password_reset(user_id):
     with LOCK:
-        row_number, _ = _find("Password Reset", "User ID", user_id)
+        row_number, _ = _find(
+            "Password Reset",
+            "User ID",
+            user_id,
+        )
 
         if not row_number:
             return False
 
         _delete("Password Reset", row_number)
+
         return True
 
 
@@ -955,11 +1072,6 @@ def get_all_telegram_users():
     return users
 
 
-# IMPORTANT:
-# Do not call initialize() here. Importing this module must not trigger a
-# burst of Google Sheets API reads during Uvicorn startup.
-# Tabs are loaded lazily on first actual storage operation.
-
 # =====================================================
 # ALL ACTIVE USERS - AUTO PAPER TRADING
 # =====================================================
@@ -982,3 +1094,79 @@ def get_all_active_users():
             users.append(user)
 
     return users
+
+
+# =====================================================
+# AUTO PAPER TRADING SETTINGS
+# =====================================================
+
+def get_auto_paper_trading_enabled(user_id):
+    """
+    Return whether Auto Paper Trading is enabled for this user.
+
+    Default is OFF. Each user has an independent setting.
+    """
+    if user_id is None:
+        return False
+
+    with LOCK:
+        rows = _records("Auto Paper Trading", force=True)
+
+        for row in reversed(rows):
+            if (
+                str(row.get("Record Type", "")).strip().upper() == "SETTING"
+                and _same_value(
+                    "User ID",
+                    row.get("User ID"),
+                    user_id,
+                )
+            ):
+                return _bool(row.get("Enabled"), False)
+
+        return False
+
+
+def set_auto_paper_trading_enabled(user_id, enabled):
+    """
+    Save an individual user's Auto Paper Trading ON/OFF setting.
+
+    Setting rows are stored in the separate Auto Paper Trading worksheet.
+    Trade rows will use Record Type = TRADE.
+    """
+    if user_id is None:
+        raise ValueError("INVALID_USER_ID")
+
+    with LOCK:
+        rows = _records("Auto Paper Trading", force=True)
+
+        for row_number, row in enumerate(rows, start=2):
+            if (
+                str(row.get("Record Type", "")).strip().upper() == "SETTING"
+                and _same_value(
+                    "User ID",
+                    row.get("User ID"),
+                    user_id,
+                )
+            ):
+                _update(
+                    "Auto Paper Trading",
+                    row_number,
+                    {
+                        "Enabled": bool(enabled),
+                        "Updated At": _sheet_time(),
+                    },
+                )
+
+                return True
+
+        _append(
+            "Auto Paper Trading",
+            {
+                "Record Type": "SETTING",
+                "User ID": user_id,
+                "Enabled": bool(enabled),
+                "Updated At": _sheet_time(),
+            },
+        )
+
+        return True

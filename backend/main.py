@@ -22,6 +22,12 @@ from pydantic import BaseModel
 from .services.option_chart_service import get_option_chart_data
 from .services.paper_trading import router as paper_trading_router
 
+# Separate Auto Paper Trading service.
+from .services.auto_paper_trading import (
+    router as auto_paper_trading_router,
+    process_auto_paper_trading,
+)
+
 # ---------------------------------------------------------
 # ENVIRONMENT
 # ---------------------------------------------------------
@@ -81,7 +87,6 @@ from .auth.telegram_router import router as telegram_router
 from .services.telegram_service import configure_telegram_webhook
 
 # ATM Option ORB recorder.
-# Legacy module/class names are retained for compatibility.
 from .services.trade_excel_recorder import (
     router as trade_excel_router,
     trade_excel_recorder,
@@ -92,6 +97,43 @@ from .services.nifty_option_recorder import (
     router as nifty_option_recorder_router,
     nifty_option_recorder,
 )
+
+
+# ---------------------------------------------------------
+# AUTO PAPER TRADING WORKER
+# ---------------------------------------------------------
+
+AUTO_PAPER_TRADING_INTERVAL = 3
+
+
+async def auto_paper_trading_worker():
+
+    print(
+        "[AutoPaperTrading] Background worker started."
+    )
+
+    while True:
+
+        try:
+
+            await asyncio.to_thread(
+                process_auto_paper_trading
+            )
+
+        except asyncio.CancelledError:
+
+            raise
+
+        except Exception as exc:
+
+            print(
+                "[AutoPaperTrading] Worker error:",
+                str(exc),
+            )
+
+        await asyncio.sleep(
+            AUTO_PAPER_TRADING_INTERVAL
+        )
 
 
 # ---------------------------------------------------------
@@ -136,6 +178,8 @@ def get_allowed_origins():
 async def lifespan(app: FastAPI):
 
     print("[MarketMind] Starting dashboard services...")
+
+    auto_worker_task = None
 
     # -----------------------------------------------------
     # CONFIGURE TELEGRAM WEBHOOK
@@ -274,6 +318,27 @@ async def lifespan(app: FastAPI):
         )
 
     # -----------------------------------------------------
+    # START SEPARATE AUTO PAPER TRADING WORKER
+    # -----------------------------------------------------
+
+    try:
+
+        auto_worker_task = asyncio.create_task(
+            auto_paper_trading_worker()
+        )
+
+        print(
+            "[MarketMind] Separate Auto Paper Trading worker requested."
+        )
+
+    except Exception as exc:
+
+        print(
+            "[MarketMind] Auto Paper Trading startup warning:",
+            str(exc),
+        )
+
+    # -----------------------------------------------------
     # APPLICATION RUNNING
     # -----------------------------------------------------
 
@@ -286,6 +351,33 @@ async def lifespan(app: FastAPI):
         print(
             "[MarketMind] Stopping dashboard services..."
         )
+
+        # -------------------------------------------------
+        # STOP AUTO PAPER TRADING WORKER
+        # -------------------------------------------------
+
+        if auto_worker_task is not None:
+
+            auto_worker_task.cancel()
+
+            try:
+
+                await auto_worker_task
+
+            except asyncio.CancelledError:
+
+                pass
+
+            except Exception as exc:
+
+                print(
+                    "[MarketMind] Auto Paper Trading shutdown warning:",
+                    str(exc),
+                )
+
+            print(
+                "[MarketMind] Auto Paper Trading worker stopped."
+            )
 
         # -------------------------------------------------
         # STOP ATM OPTION ORB RECORDER
@@ -418,13 +510,16 @@ app.include_router(auth_router)
 app.include_router(telegram_router)
 
 # ORB recorder configuration/status routes.
-# Existing router import retained for compatibility.
 app.include_router(trade_excel_router)
 
 # NIFTY option snapshot recorder status API.
 app.include_router(nifty_option_recorder_router)
 
+# Manual Paper Trading - separate sheet.
 app.include_router(paper_trading_router)
+
+# Auto Paper Trading - separate sheet and API.
+app.include_router(auto_paper_trading_router)
 
 
 # ---------------------------------------------------------
@@ -746,6 +841,7 @@ def chart_candles(
 
     return data
 
+
 # ---------------------------------------------------------
 # SELECTED OPTION CONTRACT CHART
 # ---------------------------------------------------------
@@ -875,9 +971,6 @@ print(
     "[CORS] Allowed origins:",
     allowed_origins,
 )
-
-# Wrap the complete FastAPI application.
-# CORS headers will also be applied to error responses.
 
 app = CORSMiddleware(
     app=app,

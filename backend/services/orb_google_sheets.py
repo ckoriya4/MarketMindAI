@@ -1,13 +1,14 @@
-
 """Google Sheets storage for MarketMind AI Index ORB and WMA strategies.
 
+Storage rules:
 - No PostgreSQL is used by this module.
-- Telegram IDs are never stored in event or history sheets.
-- ORB breakout is based on NIFTY Index LTP, not CE/PE candles.
-- Opening range, breakout, and return events are stored in Google Sheets
-  immediately when queued, before Telegram delivery.
-- Events are broadcast to currently verified Telegram recipients.
-- WMA storage and delivery compatibility is preserved.
+- Telegram IDs are never stored in strategy queue or history sheets.
+- New Telegram events are stored in Strategy Telegram Queue.
+- NIFTY ATM ORB Events is retained but no new rows are written there.
+- ORB Event History is retained but no new rows are written there.
+- ORB BUY signals are saved immediately in ORB Signal History.
+- Auto Paper Trading reads ORB Signal History.
+- WMA storage and Telegram delivery compatibility is preserved.
 """
 
 import json
@@ -28,12 +29,25 @@ from .telegram_service import send_telegram_message
 log = logging.getLogger("marketmind.strategy_google_sheets")
 IST = ZoneInfo("Asia/Kolkata")
 
+
+# ---------------------------------------------------------------------
+# GOOGLE SHEETS TABS
+# ---------------------------------------------------------------------
+
 STATE_TAB = "NIFTY ATM ORB"
+
+# Legacy tabs retained for old data compatibility.
+# IMPORTANT: This module does not write new rows to these tabs.
 EVENT_TAB = "NIFTY ATM ORB Events"
-ORB_HISTORY_TAB = "ORB Signal History"
 ORB_EVENT_HISTORY_TAB = "ORB Event History"
+
+# New Telegram queue.
+TELEGRAM_QUEUE_TAB = "Strategy Telegram Queue"
+
+ORB_HISTORY_TAB = "ORB Signal History"
 WMA_HISTORY_TAB = "WMA Signal History"
 WMA_STATE_TAB = "WMA Signal State"
+
 
 ORB_EVENT_TYPES = {
     "ORB_SIGNAL",
@@ -46,7 +60,7 @@ ORB_EVENT_TYPES = {
 
 
 # ---------------------------------------------------------------------
-# ORB DAILY STATE
+# ORB DAILY STATE HEADERS
 # ---------------------------------------------------------------------
 
 STATE_HEADERS = [
@@ -108,10 +122,10 @@ STATE_HEADERS = [
 
 
 # ---------------------------------------------------------------------
-# GLOBAL TELEGRAM EVENT QUEUE
+# TELEGRAM QUEUE HEADERS
 # ---------------------------------------------------------------------
 
-EVENT_HEADERS = [
+TELEGRAM_QUEUE_HEADERS = [
     "Event ID",
     "Event Type",
     "Trading Date",
@@ -126,7 +140,7 @@ EVENT_HEADERS = [
 
 
 # ---------------------------------------------------------------------
-# ORB BUY SIGNAL HISTORY
+# ORB BUY SIGNAL HISTORY HEADERS
 # ---------------------------------------------------------------------
 
 ORB_HISTORY_HEADERS = [
@@ -150,33 +164,7 @@ ORB_HISTORY_HEADERS = [
 
 
 # ---------------------------------------------------------------------
-# ALL ORB EVENTS HISTORY
-# ---------------------------------------------------------------------
-
-ORB_EVENT_HISTORY_HEADERS = [
-    "Event ID",
-    "Event Type",
-    "Trading Date",
-    "Event Time",
-    "Action",
-    "Previous Signal",
-    "Underlying",
-    "Index Instrument",
-    "NIFTY Spot",
-    "Opening High",
-    "Opening Low",
-    "Breakout Side",
-    "ATM Strike",
-    "Expiry",
-    "Option Type",
-    "Trading Symbol",
-    "Option LTP",
-    "Message",
-]
-
-
-# ---------------------------------------------------------------------
-# WMA HISTORY
+# WMA HISTORY HEADERS
 # ---------------------------------------------------------------------
 
 WMA_HISTORY_HEADERS = [
@@ -208,7 +196,7 @@ WMA_STATE_HEADERS = [
 
 
 # ---------------------------------------------------------------------
-# TIME
+# TIME HELPERS
 # ---------------------------------------------------------------------
 
 def _now_ist():
@@ -250,10 +238,42 @@ def _normalise_event_time(value):
 
 
 # ---------------------------------------------------------------------
+# TELEGRAM ID SANITIZATION
+# ---------------------------------------------------------------------
+
+def _remove_telegram_ids(value):
+    """Remove Telegram/chat ID fields before saving payload JSON."""
+    if isinstance(value, dict):
+        cleaned = {}
+
+        for key, item in value.items():
+            normalized = str(key).strip().lower().replace("-", "_").replace(" ", "_")
+
+            if (
+                "telegram_chat_id" in normalized
+                or "telegram_id" in normalized
+                or normalized in ("chat_id", "chatid")
+            ):
+                continue
+
+            cleaned[key] = _remove_telegram_ids(item)
+
+        return cleaned
+
+    if isinstance(value, list):
+        return [
+            _remove_telegram_ids(item)
+            for item in value
+        ]
+
+    return value
+
+
+# ---------------------------------------------------------------------
 # WORKSHEET HEADER MANAGEMENT
 # ---------------------------------------------------------------------
 
-def _ensure_headers(tab, headers, clear_legacy_events=False):
+def _ensure_headers(tab, headers):
     """Create a worksheet or safely append missing headers."""
     ws = _ws(tab)
     current = ws.row_values(1)
@@ -263,21 +283,6 @@ def _ensure_headers(tab, headers, clear_legacy_events=False):
             values=[headers],
             range_name="A1",
             value_input_option="RAW",
-        )
-        return ws
-
-    if clear_legacy_events and "Telegram Chat ID" in current:
-        # Remove old recipient-specific event data.
-        ws.clear()
-
-        ws.update(
-            values=[headers],
-            range_name="A1",
-            value_input_option="RAW",
-        )
-
-        log.warning(
-            "Legacy event queue cleared to remove stored Telegram IDs."
         )
         return ws
 
@@ -304,34 +309,41 @@ def _ensure_headers(tab, headers, clear_legacy_events=False):
 # ---------------------------------------------------------------------
 
 def initialize():
-    """Register and initialize all Google Sheets worksheets."""
+    """Initialize active tabs without modifying the two retired ORB tabs."""
     with LOCK:
         SHEETS[STATE_TAB] = STATE_HEADERS
-        SHEETS[EVENT_TAB] = EVENT_HEADERS
+        SHEETS[TELEGRAM_QUEUE_TAB] = TELEGRAM_QUEUE_HEADERS
         SHEETS[ORB_HISTORY_TAB] = ORB_HISTORY_HEADERS
-        SHEETS[ORB_EVENT_HISTORY_TAB] = ORB_EVENT_HISTORY_HEADERS
         SHEETS[WMA_HISTORY_TAB] = WMA_HISTORY_HEADERS
         SHEETS[WMA_STATE_TAB] = WMA_STATE_HEADERS
 
+        # Active tabs only.
         _ensure_headers(STATE_TAB, STATE_HEADERS)
 
         _ensure_headers(
-            EVENT_TAB,
-            EVENT_HEADERS,
-            clear_legacy_events=True,
+            TELEGRAM_QUEUE_TAB,
+            TELEGRAM_QUEUE_HEADERS,
         )
-
-        _ensure_headers(ORB_HISTORY_TAB, ORB_HISTORY_HEADERS)
 
         _ensure_headers(
-            ORB_EVENT_HISTORY_TAB,
-            ORB_EVENT_HISTORY_HEADERS,
+            ORB_HISTORY_TAB,
+            ORB_HISTORY_HEADERS,
         )
 
-        _ensure_headers(WMA_HISTORY_TAB, WMA_HISTORY_HEADERS)
-        _ensure_headers(WMA_STATE_TAB, WMA_STATE_HEADERS)
+        _ensure_headers(
+            WMA_HISTORY_TAB,
+            WMA_HISTORY_HEADERS,
+        )
 
-    log.info("Index ORB and WMA Google Sheets tabs are ready.")
+        _ensure_headers(
+            WMA_STATE_TAB,
+            WMA_STATE_HEADERS,
+        )
+
+    log.info(
+        "Strategy Google Sheets initialized. "
+        "Legacy ORB event tabs are read/write disabled."
+    )
 
 
 # ---------------------------------------------------------------------
@@ -354,7 +366,11 @@ def _upsert(tab, headers, key, value, payload):
         ws = _ensure_headers(tab, headers)
         records = _records(tab)
 
-        row_number = _row_number(records, key, value)
+        row_number = _row_number(
+            records,
+            key,
+            value,
+        )
 
         data = dict(payload)
         data[key] = value
@@ -459,12 +475,13 @@ def save_wma_state(trading_date, values):
 
 
 # ---------------------------------------------------------------------
-# EVENT QUEUE
+# TELEGRAM QUEUE HELPERS
 # ---------------------------------------------------------------------
 
 def _find_event(event_id):
+    """Find an event only in the new Telegram queue."""
     for number, row in enumerate(
-        _records(EVENT_TAB),
+        _records(TELEGRAM_QUEUE_TAB),
         start=2,
     ):
         if (
@@ -476,95 +493,12 @@ def _find_event(event_id):
     return None, None
 
 
-def queue_event(event_id, payload):
-    """Queue one event and save ORB event history immediately.
-
-    ORB history is written before Telegram delivery. This means an
-    event remains visible in Google Sheets even if Telegram delivery
-    fails or must be retried.
-
-    Duplicate queue calls also attempt to repair missing ORB history.
-    """
-    if not isinstance(payload, dict):
-        raise ValueError("Event payload must be a dictionary.")
-
-    event_id = str(event_id).strip()
-
-    if not event_id:
-        raise ValueError("Event ID cannot be empty.")
-
-    message = str(
-        payload.get("message") or ""
-    ).strip()
-
-    if not message:
-        raise ValueError("Telegram event message is empty.")
-
-    event_type = str(
-        payload.get("event_type") or "ORB_SIGNAL"
-    ).strip().upper()
-
-    now = _now_ist()
-
-    # Queue insertion and duplicate detection.
-    with LOCK:
-        ws = _ensure_headers(EVENT_TAB, EVENT_HEADERS)
-
-        existing_number, _ = _find_event(event_id)
-
-        if existing_number is None:
-            row = {
-                "Event ID": event_id,
-                "Event Type": event_type,
-                "Trading Date": payload.get("trading_date", ""),
-                "Message": message,
-                "Payload JSON": json.dumps(
-                    payload,
-                    ensure_ascii=False,
-                    default=str,
-                ),
-                "Status": "pending",
-                "Attempts": 0,
-                "Last Error": "",
-                "Created At": now,
-                "Updated At": now,
-            }
-
-            headers = ws.row_values(1)
-
-            ws.append_row(
-                [
-                    row.get(header, "")
-                    for header in headers
-                ],
-                value_input_option="RAW",
-            )
-
-    # Save ORB event history outside the queue lock.
-    # _save_history_once acquires LOCK itself.
-    if event_type in ORB_EVENT_TYPES:
-        try:
-            _save_orb_event_history(event_id, payload)
-
-        except Exception:
-            log.exception(
-                "Could not save ORB event history immediately. "
-                "EventID=%s EventType=%s",
-                event_id,
-                event_type,
-            )
-            raise
-
-    return 1
-
-
-# ---------------------------------------------------------------------
-# EVENT UPDATE
-# ---------------------------------------------------------------------
-
 def _update_event(row_number, values):
     with LOCK:
-        ws = _ensure_headers(EVENT_TAB, EVENT_HEADERS)
+        ws = _ensure_headers(
+            TELEGRAM_QUEUE_TAB,
+            TELEGRAM_QUEUE_HEADERS,
+        )
 
         headers = ws.row_values(1)
         old = ws.row_values(row_number)
@@ -628,8 +562,12 @@ def _save_history_once(tab, headers, event_id, payload):
     return True
 
 
-def _event_history_payload(event_id, payload):
-    """Map ORB event payload fields to event-history columns."""
+# ---------------------------------------------------------------------
+# ORB SIGNAL HISTORY MAPPING
+# ---------------------------------------------------------------------
+
+def _orb_signal_history_payload(event_id, payload):
+    """Map an ORB signal to the existing ORB Signal History columns."""
     history = payload.get("history")
 
     if not isinstance(history, dict):
@@ -638,154 +576,197 @@ def _event_history_payload(event_id, payload):
     merged = dict(payload)
     merged.update(history)
 
-    event_type = str(
-        payload.get("event_type") or ""
-    ).strip().upper()
+    def pick(*keys, default=""):
+        for key in keys:
+            value = merged.get(key)
 
-    event_time = (
-        merged.get("event_time")
-        or merged.get("return_time")
-        or merged.get("signal_time")
-        or merged.get("breakout_time")
-        or merged.get("opening_range_time")
-        or merged.get("signal_at")
-    )
+            if value is not None and value != "":
+                return value
 
-    action = str(
-        merged.get("action") or ""
-    ).strip()
-
-    if event_type in (
-        "RETURN_TO_RANGE",
-        "ORB_RETURN_TO_RANGE",
-    ) and not action:
-        action = "RETURN TO RANGE"
-
-    if event_type in (
-        "OPENING_RANGE",
-        "ORB_OPENING_RANGE",
-        "OPENING_RANGE_NOTIFICATION",
-    ) and not action:
-        action = "OPENING RANGE"
+        return default
 
     return {
         "Event ID": event_id,
-        "Event Type": event_type,
-        "Trading Date": merged.get("trading_date", ""),
-        "Event Time": _normalise_event_time(event_time),
-        "Action": action,
-        "Previous Signal": merged.get(
-            "previous_signal",
-            merged.get("last_notified_signal", ""),
+        "Trading Date": pick(
+            "Trading Date",
+            "trading_date",
         ),
-        "Underlying": merged.get(
-            "underlying",
-            merged.get("symbol", "NIFTY"),
+        "Signal Time": _normalise_event_time(
+            pick(
+                "Signal Time",
+                "signal_time",
+                "event_time",
+                "signal_at",
+                "breakout_time",
+            )
         ),
-        "Index Instrument": merged.get(
-            "index_instrument",
-            "NSE:NIFTY 50",
+        "Action": pick(
+            "Action",
+            "action",
         ),
-        "NIFTY Spot": merged.get(
-            "nifty_spot",
-            merged.get(
-                "index_ltp",
-                merged.get("breakout_ltp", ""),
-            ),
-        ),
-        "Opening High": merged.get(
-            "opening_high",
-            merged.get("nifty_opening_high", ""),
-        ),
-        "Opening Low": merged.get(
-            "opening_low",
-            merged.get("nifty_opening_low", ""),
-        ),
-        "Breakout Side": merged.get(
-            "breakout_side",
-            merged.get("side", ""),
-        ),
-        "ATM Strike": merged.get(
-            "atm_strike",
-            merged.get("strike", ""),
-        ),
-        "Expiry": merged.get("expiry", ""),
-        "Option Type": merged.get(
+        "Option Type": pick(
+            "Option Type",
             "option_type",
-            merged.get("instrument_type", ""),
+            "instrument_type",
         ),
-        "Trading Symbol": merged.get(
+        "ATM Strike": pick(
+            "ATM Strike",
+            "atm_strike",
+            "strike",
+        ),
+        "Expiry": pick(
+            "Expiry",
+            "expiry",
+        ),
+        "Trading Symbol": pick(
+            "Trading Symbol",
             "trading_symbol",
-            merged.get("option_symbol", ""),
+            "option_symbol",
         ),
-        "Option LTP": merged.get(
+        "Opening High": pick(
+            "Opening High",
+            "opening_high",
+            "nifty_opening_high",
+        ),
+        "Opening Low": pick(
+            "Opening Low",
+            "opening_low",
+            "nifty_opening_low",
+        ),
+        "Breakout Side": pick(
+            "Breakout Side",
+            "breakout_side",
+            "side",
+        ),
+        "Breakout Candle Time": pick(
+            "Breakout Candle Time",
+            "breakout_candle_time",
+            "candle_time",
+            "breakout_time",
+        ),
+        "Breakout Candle Close": pick(
+            "Breakout Candle Close",
+            "breakout_candle_close",
+            "candle_close",
+            "breakout_ltp",
+        ),
+        "Buy Price": pick(
+            "Buy Price",
+            "buy_price",
+        ),
+        "Option LTP": pick(
+            "Option LTP",
             "option_ltp",
-            merged.get("buy_price", ""),
+            "buy_price",
         ),
-        "Message": payload.get("message", ""),
+        "NIFTY Spot": pick(
+            "NIFTY Spot",
+            "nifty_spot",
+            "index_ltp",
+            "breakout_ltp",
+        ),
     }
 
 
-def _save_orb_event_history(event_id, payload):
-    row = _event_history_payload(event_id, payload)
+def _save_orb_signal_history(event_id, payload):
+    row = _orb_signal_history_payload(
+        event_id,
+        payload,
+    )
 
     return _save_history_once(
-        ORB_EVENT_HISTORY_TAB,
-        ORB_EVENT_HISTORY_HEADERS,
+        ORB_HISTORY_TAB,
+        ORB_HISTORY_HEADERS,
         event_id,
         row,
     )
 
 
 # ---------------------------------------------------------------------
-# LATEST ORB EVENT
+# QUEUE EVENT
 # ---------------------------------------------------------------------
 
-def get_latest_orb_event(trading_date):
-    """Return the latest ORB event for a trading date.
+def queue_event(event_id, payload):
+    """Queue an event for Telegram and save ORB BUY history immediately.
 
-    Returned keys are lowercase and suitable for the API response.
-    Telegram recipient IDs are never read from or returned by this
-    function.
+    All new Telegram events use Strategy Telegram Queue.
+    No new rows are written to either legacy ORB event tab.
+
+    ORB BUY signals are saved immediately to ORB Signal History,
+    independently of Telegram delivery success.
     """
-    target_date = str(trading_date).strip()
+    if not isinstance(payload, dict):
+        raise ValueError("Event payload must be a dictionary.")
 
-    if not target_date:
-        return None
+    event_id = str(event_id).strip()
 
+    if not event_id:
+        raise ValueError("Event ID cannot be empty.")
+
+    message = str(
+        payload.get("message") or ""
+    ).strip()
+
+    if not message:
+        raise ValueError("Telegram event message is empty.")
+
+    event_type = str(
+        payload.get("event_type") or "ORB_SIGNAL"
+    ).strip().upper()
+
+    safe_payload = _remove_telegram_ids(payload)
+
+    now = _now_ist()
+
+    # Save ORB BUY history immediately.
+    # This is independent of Telegram queue/delivery.
+    if event_type == "ORB_SIGNAL":
+        _save_orb_signal_history(
+            event_id,
+            safe_payload,
+        )
+
+    # Queue Telegram event in the new tab.
     with LOCK:
-        records = _records(ORB_EVENT_HISTORY_TAB)
+        ws = _ensure_headers(
+            TELEGRAM_QUEUE_TAB,
+            TELEGRAM_QUEUE_HEADERS,
+        )
 
-        for row in reversed(records):
-            row_date = str(
-                row.get("Trading Date", "")
-            ).strip()
+        existing_number, _ = _find_event(event_id)
 
-            if row_date != target_date:
-                continue
-
-            return {
-                "event_id": row.get("Event ID", ""),
-                "event_type": row.get("Event Type", ""),
-                "trading_date": row.get("Trading Date", ""),
-                "event_time": row.get("Event Time", ""),
-                "action": row.get("Action", ""),
-                "previous_signal": row.get("Previous Signal", ""),
-                "underlying": row.get("Underlying", ""),
-                "index_instrument": row.get("Index Instrument", ""),
-                "nifty_spot": row.get("NIFTY Spot", ""),
-                "opening_high": row.get("Opening High", ""),
-                "opening_low": row.get("Opening Low", ""),
-                "breakout_side": row.get("Breakout Side", ""),
-                "atm_strike": row.get("ATM Strike", ""),
-                "expiry": row.get("Expiry", ""),
-                "option_type": row.get("Option Type", ""),
-                "trading_symbol": row.get("Trading Symbol", ""),
-                "option_ltp": row.get("Option LTP", ""),
-                "message": row.get("Message", ""),
+        if existing_number is None:
+            row = {
+                "Event ID": event_id,
+                "Event Type": event_type,
+                "Trading Date": safe_payload.get(
+                    "trading_date",
+                    "",
+                ),
+                "Message": message,
+                "Payload JSON": json.dumps(
+                    safe_payload,
+                    ensure_ascii=False,
+                    default=str,
+                ),
+                "Status": "pending",
+                "Attempts": 0,
+                "Last Error": "",
+                "Created At": now,
+                "Updated At": now,
             }
 
-    return None
+            headers = ws.row_values(1)
+
+            ws.append_row(
+                [
+                    row.get(header, "")
+                    for header in headers
+                ],
+                value_input_option="RAW",
+            )
+
+    return 1
 
 
 # ---------------------------------------------------------------------
@@ -806,31 +787,164 @@ def _save_delivered_history(event_id, payload):
         )
 
     if event_type == "ORB_SIGNAL":
-        # Existing BUY signal history remains delivery-based.
-        saved = _save_history_once(
-            ORB_HISTORY_TAB,
-            ORB_HISTORY_HEADERS,
+        # Already saved when queued. This call repairs missing rows
+        # without creating duplicates.
+        return _save_orb_signal_history(
             event_id,
-            payload.get("history", payload),
+            payload,
         )
 
-        # ORB Event History was already saved when queued.
-        # Calling again is safe because Event ID is unique.
-        _save_orb_event_history(event_id, payload)
-
-        return saved
-
-    if event_type in (
-        "RETURN_TO_RANGE",
-        "ORB_RETURN_TO_RANGE",
-        "OPENING_RANGE",
-        "ORB_OPENING_RANGE",
-        "OPENING_RANGE_NOTIFICATION",
-    ):
-        # Repair missing history if necessary.
-        return _save_orb_event_history(event_id, payload)
-
+    # Opening range and return events are delivered through the queue.
+    # They are intentionally not written to ORB Event History.
     return False
+
+
+# ---------------------------------------------------------------------
+# LATEST ORB EVENT
+# ---------------------------------------------------------------------
+
+def get_latest_orb_event(trading_date):
+    """Return the latest ORB event from the new Telegram queue.
+
+    The retired ORB Event History tab is not read or modified.
+    """
+    target_date = str(trading_date).strip()
+
+    if not target_date:
+        return None
+
+    with LOCK:
+        records = _records(TELEGRAM_QUEUE_TAB)
+
+    for row in reversed(records):
+        row_date = str(
+            row.get("Trading Date", "")
+        ).strip()
+
+        if row_date != target_date:
+            continue
+
+        event_type = str(
+            row.get("Event Type", "")
+        ).strip().upper()
+
+        if event_type not in ORB_EVENT_TYPES:
+            continue
+
+        try:
+            payload = json.loads(
+                row.get("Payload JSON") or "{}"
+            )
+
+            if not isinstance(payload, dict):
+                payload = {}
+
+        except (TypeError, ValueError, json.JSONDecodeError):
+            payload = {}
+
+        history = payload.get("history")
+
+        if not isinstance(history, dict):
+            history = {}
+
+        merged = dict(payload)
+        merged.update(history)
+
+        event_time = (
+            merged.get("Event Time")
+            or merged.get("event_time")
+            or merged.get("return_time")
+            or merged.get("signal_time")
+            or merged.get("breakout_time")
+            or merged.get("opening_range_time")
+            or merged.get("signal_at")
+        )
+
+        return {
+            "event_id": row.get("Event ID", ""),
+            "event_type": event_type,
+            "trading_date": row_date,
+            "event_time": _normalise_event_time(event_time),
+            "action": (
+                merged.get("Action")
+                or merged.get("action")
+                or ""
+            ),
+            "previous_signal": (
+                merged.get("Previous Signal")
+                or merged.get("previous_signal")
+                or merged.get("last_notified_signal")
+                or ""
+            ),
+            "underlying": (
+                merged.get("Underlying")
+                or merged.get("underlying")
+                or merged.get("symbol")
+                or "NIFTY"
+            ),
+            "index_instrument": (
+                merged.get("Index Instrument")
+                or merged.get("index_instrument")
+                or "NSE:NIFTY 50"
+            ),
+            "nifty_spot": (
+                merged.get("NIFTY Spot")
+                or merged.get("nifty_spot")
+                or merged.get("index_ltp")
+                or merged.get("breakout_ltp")
+                or ""
+            ),
+            "opening_high": (
+                merged.get("Opening High")
+                or merged.get("opening_high")
+                or merged.get("nifty_opening_high")
+                or ""
+            ),
+            "opening_low": (
+                merged.get("Opening Low")
+                or merged.get("opening_low")
+                or merged.get("nifty_opening_low")
+                or ""
+            ),
+            "breakout_side": (
+                merged.get("Breakout Side")
+                or merged.get("breakout_side")
+                or merged.get("side")
+                or ""
+            ),
+            "atm_strike": (
+                merged.get("ATM Strike")
+                or merged.get("atm_strike")
+                or merged.get("strike")
+                or ""
+            ),
+            "expiry": (
+                merged.get("Expiry")
+                or merged.get("expiry")
+                or ""
+            ),
+            "option_type": (
+                merged.get("Option Type")
+                or merged.get("option_type")
+                or merged.get("instrument_type")
+                or ""
+            ),
+            "trading_symbol": (
+                merged.get("Trading Symbol")
+                or merged.get("trading_symbol")
+                or merged.get("option_symbol")
+                or ""
+            ),
+            "option_ltp": (
+                merged.get("Option LTP")
+                or merged.get("option_ltp")
+                or merged.get("buy_price")
+                or ""
+            ),
+            "message": row.get("Message", ""),
+        }
+
+    return None
 
 
 # ---------------------------------------------------------------------
@@ -838,17 +952,21 @@ def _save_delivered_history(event_id, payload):
 # ---------------------------------------------------------------------
 
 def deliver_pending_events(limit=20):
-    """Broadcast pending events to current verified Telegram users.
+    """Broadcast pending Telegram events to verified Telegram users.
 
-    Telegram recipient IDs are never persisted in event or history rows.
-    An event is marked sent only after all recipients receive it.
+    Queue status is updated only in Strategy Telegram Queue.
+    Telegram recipient IDs are fetched from the user store and are
+    never written into strategy event/history sheets.
     """
     delivered = 0
 
     with LOCK:
-        _ensure_headers(EVENT_TAB, EVENT_HEADERS)
+        _ensure_headers(
+            TELEGRAM_QUEUE_TAB,
+            TELEGRAM_QUEUE_HEADERS,
+        )
 
-        records = _records(EVENT_TAB)
+        records = _records(TELEGRAM_QUEUE_TAB)
 
         pending = [
             (number, dict(row))
@@ -939,10 +1057,12 @@ def deliver_pending_events(limit=20):
                     + " | ".join(failures[:3])
                 )
 
-            # WMA history and existing ORB BUY history are saved
-            # after successful broadcast. ORB Event History is also
-            # checked here to repair any missing record.
-            _save_delivered_history(event_id, payload)
+            # WMA history is saved after successful delivery.
+            # ORB BUY history was saved at queue time.
+            _save_delivered_history(
+                event_id,
+                payload,
+            )
 
             _update_event(
                 row_number,
@@ -987,14 +1107,15 @@ def deliver_pending_events(limit=20):
 
     return delivered
 
+
 # ---------------------------------------------------------------------
-# ALL ORB EVENTS FOR AUTO PAPER TRADING
+# ORB EVENTS FOR AUTO PAPER TRADING
 # ---------------------------------------------------------------------
 
 def get_orb_signal_events(trading_date):
-    """
-    Return all CALL BUY / PUT BUY ORB events for a trading date.
-    RETURN_TO_RANGE and opening-range notifications are excluded.
+    """Return CALL BUY / PUT BUY ORB signals from ORB Signal History.
+
+    ORB Event History is no longer used for new signals.
     """
     target_date = str(trading_date).strip()
 
@@ -1002,33 +1123,36 @@ def get_orb_signal_events(trading_date):
         return []
 
     with LOCK:
-        records = _records(ORB_EVENT_HISTORY_TAB)
+        records = _records(ORB_HISTORY_TAB)
 
     events = []
 
     for row in records:
-        if str(row.get("Trading Date", "")).strip() != target_date:
+        if (
+            str(row.get("Trading Date", "")).strip()
+            != target_date
+        ):
             continue
 
-        event_type = str(row.get("Event Type", "")).strip().upper()
-        action = str(row.get("Action", "")).strip().upper()
-
-        if event_type != "ORB_SIGNAL":
-            continue
+        action = str(
+            row.get("Action", "")
+        ).strip().upper()
 
         if action not in ("CALL BUY", "PUT BUY"):
             continue
 
-        event_id = str(row.get("Event ID", "")).strip()
+        event_id = str(
+            row.get("Event ID", "")
+        ).strip()
 
         if not event_id:
             continue
 
         events.append({
             "event_id": event_id,
-            "event_type": event_type,
+            "event_type": "ORB_SIGNAL",
             "trading_date": target_date,
-            "event_time": row.get("Event Time", ""),
+            "event_time": row.get("Signal Time", ""),
             "action": action,
             "atm_strike": row.get("ATM Strike", ""),
             "expiry": row.get("Expiry", ""),
