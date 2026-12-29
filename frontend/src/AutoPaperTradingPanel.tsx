@@ -159,11 +159,11 @@ export default function AutoPaperTradingPanel({
             ]);
 
             if (!settingsResponse.ok) {
-                throw new Error("Auto Trading settings load કરવામાં સમસ્યા આવી.");
+                throw new Error("Unable to load Auto Trading settings.");
             }
 
             if (!statusResponse.ok) {
-                throw new Error("Auto Trading status load કરવામાં સમસ્યા આવી.");
+                throw new Error("Unable to load Auto Trading status.");
             }
 
             const settingsData = await settingsResponse.json();
@@ -186,7 +186,7 @@ export default function AutoPaperTradingPanel({
             setError(
                 err instanceof Error
                     ? err.message
-                    : "Auto Trading data load થઈ શક્યો નથી."
+                    : "Unable to load Auto Trading data."
             );
         } finally {
             setLoading(false);
@@ -227,7 +227,7 @@ export default function AutoPaperTradingPanel({
                 throw new Error(
                     data.detail ||
                     data.message ||
-                    "Auto Trading setting update થઈ શક્યું નથી."
+                    "Unable to update Auto Trading settings."
                 );
             }
 
@@ -249,7 +249,7 @@ export default function AutoPaperTradingPanel({
             setError(
                 err instanceof Error
                     ? err.message
-                    : "Setting update કરવામાં સમસ્યા આવી."
+                    : "Unable to update Auto Trading settings."
             );
         } finally {
             setSaving(false);
@@ -257,6 +257,7 @@ export default function AutoPaperTradingPanel({
     };
 
     const trades = status.trades || [];
+
     const openTrades = trades.filter((trade) => {
         const tradeStatus = String(
             getValue(trade, "Status", "status")
@@ -305,7 +306,7 @@ export default function AutoPaperTradingPanel({
                     </div>
                     <div>
                         <h2>Auto Paper Trading</h2>
-                        <p>Automatic NIFTY ORB strategy · Paper trades only</p>
+                        <p>Automatic NIFTY ORB Strategy · Paper Trades Only</p>
                     </div>
                 </div>
 
@@ -337,8 +338,8 @@ export default function AutoPaperTradingPanel({
                         <h3>Enable Auto Trade</h3>
                         <p>
                             {enabled
-                                ? "તમારા એકાઉન્ટ માટે નવી ORB entries ચાલુ છે."
-                                : "Auto Trading બંધ છે. નવી entries લેવામાં આવશે નહીં."}
+                                ? "New ORB entries are enabled for your account."
+                                : "Auto Trading is disabled. No new entries will be placed."}
                         </p>
                     </div>
                 </div>
@@ -361,9 +362,9 @@ export default function AutoPaperTradingPanel({
             <div className="auto-paper-notice">
                 <ShieldCheck size={17} />
                 <span>
-                    Auto entries: 1 Kite lot per trade · Entry at Best Ask ·
+                    Automatic entries: 1 Kite lot per trade · Entry at Best Ask ·
                     Exit at Best Bid · Target +5 points · Stop Loss -10 points.
-                    કોઈ actual Zerodha order મૂકવામાં આવતો નથી.
+                    No actual Zerodha orders are placed.
                 </span>
             </div>
 
@@ -420,7 +421,7 @@ export default function AutoPaperTradingPanel({
                 <div className="auto-paper-section-heading">
                     <div>
                         <h3>Open Auto Trades</h3>
-                        <p>દરેક open tradeનું અલગ monitoring થાય છે.</p>
+                        <p>Each open trade is monitored independently.</p>
                     </div>
                     <span className="auto-paper-count">
                         {openTrades.length}
@@ -429,7 +430,7 @@ export default function AutoPaperTradingPanel({
 
                 {openTrades.length === 0 ? (
                     <div className="auto-paper-empty">
-                        અત્યારે કોઈ OPEN Auto Trade નથી.
+                        No open Auto Trades at the moment.
                     </div>
                 ) : (
                     <div className="auto-paper-table-wrap">
@@ -534,8 +535,8 @@ export default function AutoPaperTradingPanel({
             <section className="auto-paper-section">
                 <div className="auto-paper-section-heading">
                     <div>
-                        <h3>Today's Preview</h3>
-                        <p>દરેક BUY → SELL cycle એક જ row માં દેખાશે.</p>
+                        <h3>Today's Trade History</h3>
+                        <p>Each completed BUY → SELL cycle appears in one row.</p>
                     </div>
                     <span className="auto-paper-count">
                         {closedTrades.length}
@@ -544,7 +545,7 @@ export default function AutoPaperTradingPanel({
 
                 {closedTrades.length === 0 ? (
                     <div className="auto-paper-empty">
-                        આજે કોઈ Auto Trade cycle complete થયો નથી.
+                        No Auto Trade cycles have been completed today.
                     </div>
                 ) : (
                     <div className="auto-paper-table-wrap">
