@@ -172,10 +172,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
         );
     };
 
-    // FIX: Removed unused check parameter.
-    const getParameterStatus = (
-        percentage: number | null
-    ) => {
+    const getParameterStatus = (percentage: number | null) => {
         if (percentage == null) return "N/A";
 
         return `${percentage.toFixed(0)}%`;
@@ -191,7 +188,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
 
                 <small
                     style={{
-                        color: "#8da6bd",
+                        color: "var(--gauge-muted-text, #8da6bd)",
                         marginLeft: 8
                     }}
                 >
@@ -242,7 +239,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                             <div
                                 key={card.action}
                                 style={{
-                                    background: "#071725",
+                                    background: "var(--gauge-card-bg, #071725)",
                                     border: `1px solid ${actionColor}55`,
                                     borderRadius: 7,
                                     padding: 10,
@@ -272,7 +269,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
 
                                     <div
                                         style={{
-                                            color: "#dce9f5",
+                                            color: "var(--gauge-score-text, #dce9f5)",
                                             fontSize: 19,
                                             fontWeight: 800,
                                             marginTop: 4
@@ -285,7 +282,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
 
                                     <div
                                         style={{
-                                            color: "#8da6bd",
+                                            color: "var(--gauge-muted-text, #8da6bd)",
                                             fontSize: 9,
                                             marginTop: 1
                                         }}
@@ -353,8 +350,8 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                                             borderRadius: "50%",
                                                             background:
                                                                 percentage == null
-                                                                    ? "#20384e"
-                                                                    : `conic-gradient(${color} 0deg ${fillDegrees}deg, #20384e ${fillDegrees}deg 360deg)`,
+                                                                    ? "var(--gauge-track, #20384e)"
+                                                                    : `conic-gradient(${color} 0deg ${fillDegrees}deg, var(--gauge-track, #20384e) ${fillDegrees}deg 360deg)`,
                                                             display: "flex",
                                                             alignItems: "center",
                                                             justifyContent: "center",
@@ -367,7 +364,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
                                                                 width: "100%",
                                                                 height: "100%",
                                                                 borderRadius: "50%",
-                                                                background: "#071725",
+                                                                background: "var(--gauge-inner-bg, #071725)",
                                                                 display: "flex",
                                                                 alignItems: "center",
                                                                 justifyContent: "center",
@@ -386,7 +383,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
 
                                                             <span
                                                                 style={{
-                                                                    color: "#8da6bd",
+                                                                    color: "var(--gauge-muted-text, #8da6bd)",
                                                                     fontSize: 8,
                                                                     marginTop: 2
                                                                 }}
@@ -402,7 +399,7 @@ export default function UnifiedConfluencePanel({ expiry }: Props) {
 
                                                     <span
                                                         style={{
-                                                            color: "#b6c8d8",
+                                                            color: "var(--gauge-label-text, #b6c8d8)",
                                                             fontSize: 9,
                                                             textAlign: "center",
                                                             lineHeight: 1.3,

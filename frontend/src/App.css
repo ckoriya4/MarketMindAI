@@ -3494,3 +3494,133 @@ footer {
     background: #d8f5e9;
     color: #087b59;
 }
+
+/* =========================================================
+   THEME VARIABLES - DARK MODE DEFAULT
+   ========================================================= */
+
+:root {
+    --gauge-card-bg: #071725;
+    --gauge-track: #20384e;
+    --gauge-inner-bg: #071725;
+    --gauge-score-text: #dce9f5;
+    --gauge-muted-text: #8da6bd;
+    --gauge-label-text: #b6c8d8;
+
+    --oi-chart-bg: #06121e;
+    --oi-chart-text: #9cb0c6;
+    --oi-chart-grid: #12283a;
+    --oi-chart-border: #1b3447;
+
+    --oi-control-bg: #091a27;
+    --oi-control-active-bg: #12364b;
+    --oi-control-border: #29465b;
+    --oi-control-text: #a9bfd0;
+    --oi-control-active-text: #65d5ff;
+
+    --oi-hidden-bg: #102230;
+    --oi-tooltip-bg: #111e2c;
+    --oi-tooltip-border: #284457;
+    --oi-tooltip-text: #dbe8f2;
+    --oi-marker-bg: #06121e;
+}
+
+/* =========================================================
+   LIGHT MODE
+   ========================================================= */
+
+:root[data-theme="light"] {
+    --gauge-card-bg: #ffffff;
+    --gauge-track: #e4eaf2;
+    --gauge-inner-bg: #ffffff;
+    --gauge-score-text: #26364d;
+    --gauge-muted-text: #64748b;
+    --gauge-label-text: #475569;
+
+    --oi-chart-bg: #ffffff;
+    --oi-chart-text: #475569;
+    --oi-chart-grid: #e8edf4;
+    --oi-chart-border: #d5deea;
+
+    --oi-control-bg: #f1f5fa;
+    --oi-control-active-bg: #dceeff;
+    --oi-control-border: #cbd8e8;
+    --oi-control-text: #475569;
+    --oi-control-active-text: #0879bd;
+
+    --oi-hidden-bg: #e8edf4;
+    --oi-tooltip-bg: #ffffff;
+    --oi-tooltip-border: #cbd8e8;
+    --oi-tooltip-text: #26364d;
+    --oi-marker-bg: #ffffff;
+}
+
+/* =========================================================
+   GAUGE LIGHT MODE
+   ========================================================= */
+
+:root[data-theme="light"] .unified-confluence-panel {
+    background: #ffffff;
+    color: #26364d;
+}
+
+:root[data-theme="light"] .unified-confluence-panel .panel-title {
+    color: #26364d;
+}
+
+/* =========================================================
+   CRUDE OIL LIGHT MODE
+   ========================================================= */
+
+:root[data-theme="light"] .crude {
+    background: #ffffff;
+    color: #26364d;
+}
+
+:root[data-theme="light"] .crude .muted,
+:root[data-theme="light"] .crude .tiny {
+    color: #64748b;
+}
+
+:root[data-theme="light"] .crude-head b {
+    color: #26364d;
+}
+
+:root[data-theme="light"] .energy-chart-toolbar {
+    color: #34445c;
+}
+
+:root[data-theme="light"] .energy-chart-toolbar select {
+    background: #ffffff;
+    color: #26364d;
+    border: 1px solid #cbd5e1;
+}
+
+:root[data-theme="light"] .energy-chart-message {
+    color: #64748b;
+    background: rgba(255, 255, 255, 0.88);
+}
+
+:root[data-theme="light"] .crude .check-list {
+    color: #475569;
+}
+
+:root[data-theme="light"] .crude .check-list li {
+    border-color: #e2e8f0;
+}
+
+/* Crude chart horizontal scrollbar */
+:root[data-theme="light"] .crude .chart-horizontal-scroll {
+    background: #edf2f8;
+    border-color: #d5deea;
+    scrollbar-color: #9eb5d4 #edf2f8;
+}
+
+:root[data-theme="light"] .crude .chart-horizontal-scroll::-webkit-scrollbar-track {
+    background: #edf2f8;
+}
+
+:root[data-theme="light"] .crude .chart-horizontal-scroll::-webkit-scrollbar-thumb {
+    background: #9eb5d4;
+    border-color: #edf2f8;
+}
