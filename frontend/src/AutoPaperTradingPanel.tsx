@@ -125,7 +125,9 @@ export default function AutoPaperTradingPanel({
 }: AutoPaperTradingPanelProps) {
     const [status, setStatus] = useState<AutoStatus>({});
     const [enabled, setEnabled] = useState(false);
-    const [loading, setLoading] = useState(true);
+
+    // Render the panel immediately; fetch backend data in the background.
+    const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState("");
@@ -177,10 +179,13 @@ export default function AutoPaperTradingPanel({
                         : false;
 
             setEnabled(settingEnabled);
+
+            // Replace displayed values only after fresh backend data arrives.
             setStatus({
                 ...statusData,
                 auto_enabled: settingEnabled,
             });
+
             setError("");
         } catch (err) {
             setError(
@@ -286,17 +291,6 @@ export default function AutoPaperTradingPanel({
     const openPnl = numberValue(status.today_open_pnl);
     const totalPnl = numberValue(status.today_total_pnl);
 
-    if (loading) {
-        return (
-            <div className="auto-paper-panel">
-                <div className="auto-paper-loading">
-                    <RefreshCw className="auto-spin" size={22} />
-                    <span>Loading Auto Paper Trading...</span>
-                </div>
-            </div>
-        );
-    }
-
     return (
         <div className="auto-paper-panel">
             <div className="auto-paper-header">
@@ -348,7 +342,7 @@ export default function AutoPaperTradingPanel({
                     type="button"
                     className={`auto-paper-toggle ${enabled ? "is-enabled" : ""}`}
                     onClick={toggleAutoTrading}
-                    disabled={saving}
+                    disabled={saving || !token}
                     aria-label="Enable or disable Auto Trade"
                     aria-pressed={enabled}
                 >
@@ -371,6 +365,13 @@ export default function AutoPaperTradingPanel({
             {error && (
                 <div className="auto-paper-error">
                     {error}
+                </div>
+            )}
+
+            {loading && (
+                <div className="auto-paper-loading">
+                    <RefreshCw className="auto-spin" size={15} />
+                    <span>Updating account data...</span>
                 </div>
             )}
 
@@ -430,7 +431,9 @@ export default function AutoPaperTradingPanel({
 
                 {openTrades.length === 0 ? (
                     <div className="auto-paper-empty">
-                        No open Auto Trades at the moment.
+                        {loading
+                            ? "Loading open trades..."
+                            : "No open Auto Trades at the moment."}
                     </div>
                 ) : (
                     <div className="auto-paper-table-wrap">
@@ -475,19 +478,11 @@ export default function AutoPaperTradingPanel({
                                     );
 
                                     const target = numberValue(
-                                        getValue(
-                                            trade,
-                                            "Target",
-                                            "target"
-                                        )
+                                        getValue(trade, "Target", "target")
                                     ) || entry + 5;
 
                                     const stop = numberValue(
-                                        getValue(
-                                            trade,
-                                            "Stop Loss",
-                                            "stop_loss"
-                                        )
+                                        getValue(trade, "Stop Loss", "stop_loss")
                                     ) || entry - 10;
 
                                     return (
@@ -498,11 +493,7 @@ export default function AutoPaperTradingPanel({
                                         )}>
                                             <td>
                                                 {formatTime(
-                                                    getValue(
-                                                        trade,
-                                                        "Entry Time",
-                                                        "entry_time"
-                                                    )
+                                                    getValue(trade, "Entry Time", "entry_time")
                                                 )}
                                             </td>
                                             <td className="auto-paper-symbol">
@@ -545,7 +536,9 @@ export default function AutoPaperTradingPanel({
 
                 {closedTrades.length === 0 ? (
                     <div className="auto-paper-empty">
-                        No Auto Trade cycles have been completed today.
+                        {loading
+                            ? "Loading trade history..."
+                            : "No Auto Trade cycles have been completed today."}
                     </div>
                 ) : (
                     <div className="auto-paper-table-wrap">
@@ -581,11 +574,7 @@ export default function AutoPaperTradingPanel({
                                         )}>
                                             <td>
                                                 {formatTime(
-                                                    getValue(
-                                                        trade,
-                                                        "Entry Time",
-                                                        "entry_time"
-                                                    )
+                                                    getValue(trade, "Entry Time", "entry_time")
                                                 )}
                                             </td>
                                             <td className="auto-paper-symbol">
@@ -623,20 +612,12 @@ export default function AutoPaperTradingPanel({
                                             </td>
                                             <td>
                                                 {String(
-                                                    getValue(
-                                                        trade,
-                                                        "Quantity",
-                                                        "quantity"
-                                                    ) || "—"
+                                                    getValue(trade, "Quantity", "quantity") || "—"
                                                 )}
                                             </td>
                                             <td>
                                                 {String(
-                                                    getValue(
-                                                        trade,
-                                                        "Exit Reason",
-                                                        "exit_reason"
-                                                    ) || "—"
+                                                    getValue(trade, "Exit Reason", "exit_reason") || "—"
                                                 )}
                                             </td>
                                             <td className={pnl >= 0 ? "profit" : "loss"}>
