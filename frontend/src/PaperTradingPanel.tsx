@@ -121,6 +121,10 @@ const number = (value: number | null | undefined) =>
         ? "—"
         : Number(value).toLocaleString("en-IN");
 
+// Normalize backend status and position-side values.
+const normalizeTradeValue = (value: unknown) =>
+    String(value ?? "").trim().toUpperCase();
+
 const entryPrice = (trade: Position) =>
     trade.entry_price != null
         ? Number(trade.entry_price)
@@ -128,6 +132,7 @@ const entryPrice = (trade: Position) =>
 
 const remainingLots = (trade: Position) => {
     const value = Number(trade["Remaining Lots"]);
+
     return Number.isFinite(value) && value >= 0
         ? value
         : Number(trade.Lots || 0);
@@ -135,13 +140,15 @@ const remainingLots = (trade: Position) => {
 
 const remainingQuantity = (trade: Position) => {
     const value = Number(trade["Remaining Quantity"]);
+
     return Number.isFinite(value) && value >= 0
         ? value
         : Number(trade.Quantity || 0);
 };
 
 const isOpenBuy = (trade: Position) =>
-    trade.Status === "OPEN" && (trade["Position Side"] || "BUY") === "BUY";
+    normalizeTradeValue(trade.Status) === "OPEN" &&
+    normalizeTradeValue(trade["Position Side"] || "BUY") === "BUY";
 
 export default function PaperTradingPanel({
     token,
@@ -161,6 +168,7 @@ export default function PaperTradingPanel({
     const [quotePreview, setQuotePreview] = useState<QuotePreview | null>(null);
     const [quoteLoading, setQuoteLoading] = useState(false);
     const [quoteError, setQuoteError] = useState("");
+
     const [sellLots, setSellLots] = useState<Record<string, number>>({});
     const [sellQuotes, setSellQuotes] = useState<Record<string, QuotePreview | null>>({});
     const [sellQuoteLoading, setSellQuoteLoading] = useState<Record<string, boolean>>({});
@@ -197,12 +205,16 @@ export default function PaperTradingPanel({
 
         try {
             const params = new URLSearchParams({ index: selectedMarket });
-            if (requestedExpiry) params.set("expiry", requestedExpiry);
+
+            if (requestedExpiry) {
+                params.set("expiry", requestedExpiry);
+            }
 
             const response = await fetch(
                 `${apiUrl("/api/paper-trading/contracts")}?${params.toString()}`,
                 { headers }
             );
+
             const data = await response.json();
 
             if (!response.ok) {
@@ -218,11 +230,15 @@ export default function PaperTradingPanel({
             setContracts(nextContracts);
 
             setStrike((current) => {
-                if (nextContracts.some((c) => String(c.strike) === current)) return current;
+                if (nextContracts.some((c) => String(c.strike) === current)) {
+                    return current;
+                }
 
                 const atm = data.atm_strike;
+
                 const nearest = nextContracts.reduce<Contract | null>((best, item) => {
                     if (!best || atm == null) return best || item;
+
                     return Math.abs(item.strike - atm) < Math.abs(best.strike - atm)
                         ? item
                         : best;
@@ -234,7 +250,12 @@ export default function PaperTradingPanel({
             setContracts([]);
             setExpiries([]);
             setQuotePreview(null);
-            setError(err instanceof Error ? err.message : "Contract loading failed.");
+
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Contract loading failed."
+            );
         } finally {
             setLoadingContracts(false);
         }
@@ -244,7 +265,11 @@ export default function PaperTradingPanel({
         if (showLoader) setLoadingStatus(true);
 
         try {
-            const response = await fetch(apiUrl("/api/paper-trading/status"), { headers });
+            const response = await fetch(
+                apiUrl("/api/paper-trading/status"),
+                { headers }
+            );
+
             const data = await response.json();
 
             if (!response.ok) {
@@ -254,7 +279,11 @@ export default function PaperTradingPanel({
             setStatus(data);
         } catch (err) {
             if (showLoader) {
-                setError(err instanceof Error ? err.message : "Status loading failed.");
+                setError(
+                    err instanceof Error
+                        ? err.message
+                        : "Status loading failed."
+                );
             }
         } finally {
             if (showLoader) setLoadingStatus(false);
@@ -293,13 +322,21 @@ export default function PaperTradingPanel({
             setQuotePreview(data);
         } catch (err) {
             setQuotePreview(null);
-            setQuoteError(err instanceof Error ? err.message : "Live quote unavailable.");
+
+            setQuoteError(
+                err instanceof Error
+                    ? err.message
+                    : "Live quote unavailable."
+            );
         } finally {
             setQuoteLoading(false);
         }
     }, [headers, selectedContract, selectedMarket, lots, strike, loadingContracts]);
 
-    const fetchSellPreview = useCallback(async (trade: Position, requestedLots: number) => {
+    const fetchSellPreview = useCallback(async (
+        trade: Position,
+        requestedLots: number
+    ) => {
         const id = trade["Trade ID"];
 
         if (!id || requestedLots < 1 || requestedLots > remainingLots(trade)) {
@@ -307,7 +344,10 @@ export default function PaperTradingPanel({
             return;
         }
 
-        setSellQuoteLoading((current) => ({ ...current, [id]: true }));
+        setSellQuoteLoading((current) => ({
+            ...current,
+            [id]: true
+        }));
 
         try {
             const params = new URLSearchParams({
@@ -327,12 +367,26 @@ export default function PaperTradingPanel({
                 throw new Error(data.detail || "Unable to get live SELL price.");
             }
 
-            setSellQuotes((current) => ({ ...current, [id]: data }));
+            setSellQuotes((current) => ({
+                ...current,
+                [id]: data
+            }));
         } catch (err) {
-            setSellQuotes((current) => ({ ...current, [id]: null }));
-            setError(err instanceof Error ? err.message : "Live SELL quote unavailable.");
+            setSellQuotes((current) => ({
+                ...current,
+                [id]: null
+            }));
+
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Live SELL quote unavailable."
+            );
         } finally {
-            setSellQuoteLoading((current) => ({ ...current, [id]: false }));
+            setSellQuoteLoading((current) => ({
+                ...current,
+                [id]: false
+            }));
         }
     }, [headers]);
 
@@ -343,7 +397,10 @@ export default function PaperTradingPanel({
     useEffect(() => {
         void loadStatus(true);
 
-        const timer = window.setInterval(() => void loadStatus(false), 3000);
+        const timer = window.setInterval(
+            () => void loadStatus(false),
+            3000
+        );
 
         return () => window.clearInterval(timer);
     }, [loadStatus]);
@@ -355,7 +412,10 @@ export default function PaperTradingPanel({
 
         void fetchLivePreview();
 
-        const timer = window.setInterval(() => void fetchLivePreview(), 2000);
+        const timer = window.setInterval(
+            () => void fetchLivePreview(),
+            2000
+        );
 
         return () => window.clearInterval(timer);
     }, [fetchLivePreview, selectedContract, loadingContracts]);
@@ -408,18 +468,21 @@ export default function PaperTradingPanel({
         setNotice("");
 
         try {
-            const response = await fetch(apiUrl("/api/paper-trading/buy"), {
-                method: "POST",
-                headers,
-                body: JSON.stringify({
-                    exchange: ["SENSEX", "BANKEX"].includes(selectedMarket) ? "BFO" : "NFO",
-                    trading_symbol: selectedContract.trading_symbol,
-                    index: selectedMarket,
-                    lots,
-                    stop_loss: stopLoss ? Number(stopLoss) : null,
-                    target: target ? Number(target) : null,
-                }),
-            });
+            const response = await fetch(
+                apiUrl("/api/paper-trading/buy"),
+                {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify({
+                        exchange: ["SENSEX", "BANKEX"].includes(selectedMarket) ? "BFO" : "NFO",
+                        trading_symbol: selectedContract.trading_symbol,
+                        index: selectedMarket,
+                        lots,
+                        stop_loss: stopLoss ? Number(stopLoss) : null,
+                        target: target ? Number(target) : null,
+                    }),
+                }
+            );
 
             const data = await response.json();
 
@@ -436,7 +499,11 @@ export default function PaperTradingPanel({
             setQuotePreview(null);
             await loadStatus(false);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Paper BUY failed.");
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Paper BUY failed."
+            );
         } finally {
             setSubmitting(false);
         }
@@ -445,10 +512,14 @@ export default function PaperTradingPanel({
     const sellPosition = async (trade: Position) => {
         const id = trade["Trade ID"];
         const availableLots = remainingLots(trade);
-        const requestedLots = Math.floor(Number(sellLots[id] ?? availableLots));
+        const requestedLots = Math.floor(
+            Number(sellLots[id] ?? availableLots)
+        );
 
         if (!isOpenBuy(trade)) {
-            setError("SELL is available only for an open BUY position.");
+            setError(
+                `SELL unavailable: Status=${trade.Status}, Side=${trade["Position Side"] || "BUY"}`
+            );
             return;
         }
 
@@ -461,9 +532,12 @@ export default function PaperTradingPanel({
             return;
         }
 
-        void fetchSellPreview(trade, requestedLots);
+        setError("");
+        setNotice("");
 
         try {
+            void fetchSellPreview(trade, requestedLots);
+
             const params = new URLSearchParams({
                 action: "SELL",
                 trade_id: id,
@@ -478,7 +552,16 @@ export default function PaperTradingPanel({
             const freshQuote = await quoteResponse.json();
 
             if (!quoteResponse.ok) {
-                throw new Error(freshQuote.detail || "Live SELL quote unavailable.");
+                throw new Error(
+                    freshQuote.detail || "Live SELL quote unavailable."
+                );
+            }
+
+            if (
+                !Number.isFinite(Number(freshQuote.price)) ||
+                Number(freshQuote.price) <= 0
+            ) {
+                throw new Error("Valid Kite SELL bid price is unavailable.");
             }
 
             const left = availableLots - requestedLots;
@@ -500,18 +583,19 @@ export default function PaperTradingPanel({
             if (!confirmed) return;
 
             setSubmitting(true);
-            setError("");
-            setNotice("");
 
-            const response = await fetch(apiUrl("/api/paper-trading/sell"), {
-                method: "POST",
-                headers,
-                body: JSON.stringify({
-                    trade_id: id,
-                    lots: requestedLots,
-                    reason: left === 0 ? "FULL SELL" : "PARTIAL SELL",
-                }),
-            });
+            const response = await fetch(
+                apiUrl("/api/paper-trading/sell"),
+                {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify({
+                        trade_id: id,
+                        lots: requestedLots,
+                        reason: left === 0 ? "FULL SELL" : "PARTIAL SELL",
+                    }),
+                }
+            );
 
             const data = await response.json();
 
@@ -526,11 +610,18 @@ export default function PaperTradingPanel({
                 `Remaining ${data.remaining_lots} lots`
             );
 
-            setSellQuotes((current) => ({ ...current, [id]: null }));
+            setSellQuotes((current) => ({
+                ...current,
+                [id]: null
+            }));
 
             await loadStatus(false);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Paper SELL failed.");
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Paper SELL failed."
+            );
         } finally {
             setSubmitting(false);
         }
@@ -563,7 +654,9 @@ export default function PaperTradingPanel({
             const quote = await quoteResponse.json();
 
             if (!quoteResponse.ok) {
-                throw new Error(quote.detail || "Unable to get current exit price.");
+                throw new Error(
+                    quote.detail || "Unable to get current exit price."
+                );
             }
 
             const confirmed = window.confirm(
@@ -582,11 +675,17 @@ export default function PaperTradingPanel({
 
             if (!confirmed) return;
 
-            const response = await fetch(apiUrl("/api/paper-trading/exit"), {
-                method: "POST",
-                headers,
-                body: JSON.stringify({ trade_id: id, reason: "MANUAL EXIT" }),
-            });
+            const response = await fetch(
+                apiUrl("/api/paper-trading/exit"),
+                {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify({
+                        trade_id: id,
+                        reason: "MANUAL EXIT"
+                    }),
+                }
+            );
 
             const data = await response.json();
 
@@ -601,7 +700,11 @@ export default function PaperTradingPanel({
 
             await loadStatus(false);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Paper EXIT failed.");
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Paper EXIT failed."
+            );
         } finally {
             setSubmitting(false);
         }
@@ -695,7 +798,9 @@ export default function PaperTradingPanel({
                             onChange={(e) => onMarketChange(e.target.value)}
                         >
                             {MARKETS.map((market) => (
-                                <option key={market} value={market}>{market}</option>
+                                <option key={market} value={market}>
+                                    {market}
+                                </option>
                             ))}
                         </select>
                     </label>
@@ -711,7 +816,9 @@ export default function PaperTradingPanel({
                             disabled={loadingContracts || expiries.length === 0}
                         >
                             {expiries.map((item) => (
-                                <option key={item} value={item}>{item}</option>
+                                <option key={item} value={item}>
+                                    {item}
+                                </option>
                             ))}
                         </select>
                     </label>
@@ -875,8 +982,13 @@ export default function PaperTradingPanel({
                 </p>
             </div>
 
-            {error && <div className="paper-message error">{error}</div>}
-            {notice && <div className="paper-message success">{notice}</div>}
+            {error && (
+                <div className="paper-message error">{error}</div>
+            )}
+
+            {notice && (
+                <div className="paper-message success">{notice}</div>
+            )}
 
             <div className="paper-section">
                 <div className="paper-section-title">
@@ -884,7 +996,9 @@ export default function PaperTradingPanel({
                         <span className="paper-eyebrow">LIVE MONITOR</span>
                         <h3>Open Positions</h3>
                     </div>
-                    <span className="paper-count">{openPositions.length} OPEN</span>
+                    <span className="paper-count">
+                        {openPositions.length} OPEN
+                    </span>
                 </div>
 
                 {openPositions.length === 0 ? (
@@ -911,7 +1025,11 @@ export default function PaperTradingPanel({
                             <tbody>
                                 {openPositions.map((position) => {
                                     const id = position["Trade ID"];
-                                    const side = position["Position Side"] || "BUY";
+
+                                    const side = normalizeTradeValue(
+                                        position["Position Side"] || "BUY"
+                                    );
+
                                     const availableLots = remainingLots(position);
 
                                     const selectedSellLots = Math.min(
@@ -924,15 +1042,22 @@ export default function PaperTradingPanel({
 
                                     const preview = sellQuotes[id];
 
+                                    const canSell =
+                                        isOpenBuy(position) &&
+                                        availableLots >= 1 &&
+                                        !submitting;
+
                                     return (
                                         <tr key={id}>
                                             <td>
                                                 <span className={`paper-side-badge ${side.toLowerCase()}`}>
                                                     {side}
                                                 </span>
+
                                                 <b className="paper-contract-symbol">
                                                     {position["Trading Symbol"]}
                                                 </b>
+
                                                 <small>
                                                     {position["Option Type"]} · {position["Entry Time"]}
                                                 </small>
@@ -940,7 +1065,9 @@ export default function PaperTradingPanel({
 
                                             <td>
                                                 <b>{number(availableLots)} lots</b>
-                                                <small>{number(remainingQuantity(position))} Qty</small>
+                                                <small>
+                                                    {number(remainingQuantity(position))} Qty
+                                                </small>
                                             </td>
 
                                             <td>{money(entryPrice(position))}</td>
@@ -987,32 +1114,31 @@ export default function PaperTradingPanel({
                                                     }}
                                                     disabled={submitting || availableLots < 1}
                                                 />
+
                                                 <small>Max {availableLots}</small>
                                             </td>
 
                                             <td>
                                                 <div className="paper-position-actions">
                                                     <button
+                                                        type="button"
                                                         className="paper-exit-button"
                                                         onClick={() => void sellPosition(position)}
-                                                        disabled={
-                                                            submitting ||
-                                                            availableLots < 1 ||
-                                                            side !== "BUY"
+                                                        disabled={!canSell}
+                                                        title={
+                                                            canSell
+                                                                ? "Sell selected lots from this exact BUY position"
+                                                                : `SELL unavailable: Status ${position.Status}, Side ${side}, Remaining lots ${availableLots}`
                                                         }
-                                                        title="Sell selected lots from this exact BUY position"
                                                     >
                                                         <TrendingDown size={14} /> SELL
                                                     </button>
 
                                                     <button
+                                                        type="button"
                                                         className="paper-exit-button"
                                                         onClick={() => void exit(position)}
-                                                        disabled={
-                                                            submitting ||
-                                                            availableLots < 1 ||
-                                                            side !== "BUY"
-                                                        }
+                                                        disabled={!canSell}
                                                         title="Close all remaining lots"
                                                     >
                                                         <X size={14} /> EXIT ALL
@@ -1056,7 +1182,9 @@ export default function PaperTradingPanel({
                         <span className="paper-eyebrow">TODAY'S ACTIVITY</span>
                         <h3>Trade History</h3>
                     </div>
-                    <span className="paper-count">{trades.length} TRADES</span>
+                    <span className="paper-count">
+                        {trades.length} TRADES
+                    </span>
                 </div>
 
                 {trades.length === 0 ? (
@@ -1083,7 +1211,10 @@ export default function PaperTradingPanel({
 
                             <tbody>
                                 {trades.map((trade) => {
-                                    const side = trade["Position Side"] || "BUY";
+                                    const side = normalizeTradeValue(
+                                        trade["Position Side"] || "BUY"
+                                    );
+
                                     const pnl = Number(
                                         trade["Realized P&L"] ??
                                         trade["Gross P&L"] ??
@@ -1091,8 +1222,10 @@ export default function PaperTradingPanel({
                                     );
 
                                     const remLots = remainingLots(trade);
+
                                     const isClosed =
-                                        trade.Status === "CLOSED" || remLots === 0;
+                                        normalizeTradeValue(trade.Status) === "CLOSED" ||
+                                        remLots === 0;
 
                                     const exitedQty = Math.max(
                                         0,
@@ -1100,10 +1233,14 @@ export default function PaperTradingPanel({
                                         remainingQuantity(trade)
                                     );
 
-                                    const exitValue = Number(trade["Exit Value"] || 0);
+                                    const exitValue = Number(
+                                        trade["Exit Value"] || 0
+                                    );
 
                                     const averageExit =
-                                        exitedQty > 0 ? exitValue / exitedQty : null;
+                                        exitedQty > 0
+                                            ? exitValue / exitedQty
+                                            : null;
 
                                     return (
                                         <tr key={trade["Trade ID"]}>
@@ -1127,7 +1264,9 @@ export default function PaperTradingPanel({
                                             <td>{money(entryPrice(trade))}</td>
 
                                             <td>
-                                                {averageExit == null ? "—" : money(averageExit)}
+                                                {averageExit == null
+                                                    ? "—"
+                                                    : money(averageExit)}
                                             </td>
 
                                             <td className={pnl >= 0 ? "positive" : "negative"}>
@@ -1136,8 +1275,7 @@ export default function PaperTradingPanel({
 
                                             <td>
                                                 <span
-                                                    className={`paper-status ${isClosed ? "is-closed" : "is-open"
-                                                        }`}
+                                                    className={`paper-status ${isClosed ? "is-closed" : "is-open"}`}
                                                 >
                                                     {isClosed ? "CLOSED" : "OPEN"}
                                                 </span>
