@@ -1,5 +1,5 @@
 
-"""MarketMind AI - Dashboard API with PostgreSQL-backed Kite authentication."""
+"""MarketMind AI - Dashboard API with Google Sheets-backed Kite authentication."""
 
 import asyncio
 import csv
@@ -247,7 +247,7 @@ async def lifespan(app: FastAPI):
         if restored:
 
             print(
-                "[MarketMind] PostgreSQL Kite session restored."
+                "[MarketMind] Google Sheets Kite session restored."
             )
 
             started = kite_stream.start(

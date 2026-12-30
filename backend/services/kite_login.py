@@ -1,15 +1,15 @@
 
 """
-MarketMind AI - Zerodha Kite Authentication with PostgreSQL
+MarketMind AI - Zerodha Kite Authentication with Google Sheets
 
 Login flow:
 1. Frontend opens /api/auth/kite/login
 2. User authenticates with Zerodha
 3. Zerodha redirects to /api/auth/kite/callback
 4. Backend exchanges request_token for access_token
-5. Shared KiteClientManager verifies and saves access_token in PostgreSQL
+5. Shared KiteClientManager verifies and saves access_token in Google Sheets
 6. Kite WebSocket starts
-7. User returns to the Vercel dashboard
+7. User returns to the MarketMind dashboard
 """
 
 import os
@@ -359,14 +359,14 @@ def callback(request: Request):
                 "Kite did not return an access token."
             )
 
-        # Verify token and save it to PostgreSQL.
+        # Verify token and save it to the dedicated Google Sheet.
         saved = kite_manager.set_access_token(
             access_token
         )
 
         if not saved:
             print(
-                "[KiteLogin] Access token verification or PostgreSQL save failed."
+                "[KiteLogin] Access token verification or Google Sheets save failed."
             )
             return finish("exchange_failed")
 
@@ -476,7 +476,7 @@ def logout():
             str(exc)
         )
 
-    # Delete the token from PostgreSQL.
+    # Delete the shared token from Google Sheets.
     deleted = kite_manager.logout()
 
     if not deleted:
@@ -484,7 +484,7 @@ def logout():
         return json_response({
             "state": "logout_failed",
             "connected": kite_manager.is_connected,
-            "detail": "Could not delete the saved token from PostgreSQL."
+            "detail": "Could not delete the saved token from Google Sheets."
         }, status_code=503)
 
     return json_response({
