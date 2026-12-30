@@ -335,63 +335,6 @@ export default function PaperTradingPanel({
         }
     }, [headers, selectedContract, selectedMarket, lots, strike, loadingContracts]);
 
-    const fetchSellPreview = useCallback(async (
-        trade: Position,
-        requestedLots: number
-    ) => {
-        const id = trade["Trade ID"];
-
-        if (!id || requestedLots < 1 || requestedLots > remainingLots(trade)) {
-            setSellQuotes((current) => ({ ...current, [id]: null }));
-            return;
-        }
-
-        setSellQuoteLoading((current) => ({
-            ...current,
-            [id]: true
-        }));
-
-        try {
-            const params = new URLSearchParams({
-                action: "SELL",
-                trade_id: id,
-                lots: String(requestedLots),
-            });
-
-            const response = await fetch(
-                `${apiUrl("/api/paper-trading/quote")}?${params.toString()}`,
-                { headers }
-            );
-
-            const data = await response.json();
-
-            if (!response.ok) {
-                throw new Error(data.detail || "Unable to get live SELL price.");
-            }
-
-            setSellQuotes((current) => ({
-                ...current,
-                [id]: data
-            }));
-        } catch (err) {
-            setSellQuotes((current) => ({
-                ...current,
-                [id]: null
-            }));
-
-            setError(
-                err instanceof Error
-                    ? err.message
-                    : "Live SELL quote unavailable."
-            );
-        } finally {
-            setSellQuoteLoading((current) => ({
-                ...current,
-                [id]: false
-            }));
-        }
-    }, [headers]);
-
     useEffect(() => {
         void loadContracts();
     }, [loadContracts]);
