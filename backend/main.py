@@ -86,13 +86,27 @@ from .auth.telegram_router import router as telegram_router
 
 from .services.telegram_service import configure_telegram_webhook
 
-# ATM Option ORB recorder.
+# ---------------------------------------------------------
+# PAPER TRADING ROUTER
+# ---------------------------------------------------------
+
 from .services.trade_excel_recorder import (
     router as trade_excel_router,
+)
+
+# ---------------------------------------------------------
+# ORIGINAL ATM OPTION ORB + WMA STRATEGY RECORDER
+# ---------------------------------------------------------
+
+from .services.trade_excel_recorder_service import (
+    router as strategy_recorder_router,
     trade_excel_recorder,
 )
 
-# NIFTY option-chain snapshot recorder.
+# ---------------------------------------------------------
+# NIFTY OPTION-CHAIN SNAPSHOT RECORDER
+# ---------------------------------------------------------
+
 from .services.nifty_option_recorder import (
     router as nifty_option_recorder_router,
     nifty_option_recorder,
@@ -509,7 +523,10 @@ app.include_router(auth_router)
 # Telegram OTP webhook route.
 app.include_router(telegram_router)
 
-# ORB recorder configuration/status routes.
+# Original ATM Option ORB + WMA strategy recorder routes.
+app.include_router(strategy_recorder_router)
+
+# Existing Paper Trading / trade Excel routes.
 app.include_router(trade_excel_router)
 
 # NIFTY option snapshot recorder status API.
