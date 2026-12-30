@@ -173,7 +173,7 @@ export default function PaperTradingPanel({
 
     const [sellLots, setSellLots] = useState<Record<string, number>>({});
     const [sellQuotes, setSellQuotes] = useState<Record<string, QuotePreview | null>>({});
-    const [sellQuoteLoading, setSellQuoteLoading] = useState<Record<string, boolean>>({});
+    const [sellQuoteLoading] = useState<Record<string, boolean>>({});
 
     const [loadingContracts, setLoadingContracts] = useState(false);
     const [loadingStatus, setLoadingStatus] = useState(false);
