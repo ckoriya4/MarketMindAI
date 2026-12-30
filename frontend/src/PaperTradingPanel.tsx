@@ -171,9 +171,7 @@ export default function PaperTradingPanel({
     const [quoteLoading, setQuoteLoading] = useState(false);
     const [quoteError, setQuoteError] = useState("");
 
-    const [sellLots, setSellLots] = useState<Record<string, number>>({});
-    const [sellQuotes, setSellQuotes] = useState<Record<string, QuotePreview | null>>({});
-    const [sellQuoteLoading] = useState<Record<string, boolean>>({});
+    const [sellLots, setSellLots] = useState<Record<string, string>>({});
 
     const [loadingContracts, setLoadingContracts] = useState(false);
     const [loadingStatus, setLoadingStatus] = useState(false);
@@ -335,6 +333,7 @@ export default function PaperTradingPanel({
         }
     }, [headers, selectedContract, selectedMarket, lots, strike, loadingContracts]);
 
+
     useEffect(() => {
         void loadContracts();
     }, [loadContracts]);
@@ -367,15 +366,16 @@ export default function PaperTradingPanel({
 
     const handleLotsChange = (value: string) => {
         if (value === "") {
-            setLots(1);
+            setLots(0);
             return;
         }
 
+        if (!/^\d+$/.test(value)) return;
+
         const parsed = Number(value);
+        if (!Number.isSafeInteger(parsed)) return;
 
-        if (!Number.isFinite(parsed)) return;
-
-        setLots(Math.min(maxLots, Math.max(1, Math.floor(parsed))));
+        setLots(Math.min(maxLots, parsed));
     };
 
     const submitBuy = async () => {
@@ -464,9 +464,8 @@ export default function PaperTradingPanel({
 
         const id = trade["Trade ID"];
         const availableLots = remainingLots(trade);
-        const requestedLots = Math.floor(
-            Number(sellLots[id] ?? availableLots)
-        );
+        const rawLots = sellLots[id] ?? String(availableLots);
+        const requestedLots = Number(rawLots);
 
         if (!isOpenBuy(trade)) {
             setError(
@@ -476,7 +475,8 @@ export default function PaperTradingPanel({
         }
 
         if (
-            !Number.isInteger(requestedLots) ||
+            !/^\d+$/.test(rawLots) ||
+            !Number.isSafeInteger(requestedLots) ||
             requestedLots < 1 ||
             requestedLots > availableLots
         ) {
@@ -559,11 +559,11 @@ export default function PaperTradingPanel({
                 `Remaining ${data.remaining_lots} lots`
             );
 
-            setSellQuotes((current) => ({
-                ...current,
-                [id]: null
-            }));
-
+            setSellLots((current) => {
+                const next = { ...current };
+                delete next[id];
+                return next;
+            });
             await loadStatus(false);
         } catch (err) {
             setError(
@@ -806,7 +806,7 @@ export default function PaperTradingPanel({
                             setSelectedSide("SELL");
                             setError("");
                             setNotice(
-                                "SELL mode selected. Open Positions માંથી જે BUY trade વેચવો હોય તેની સામે SELL દબાવો."
+                                "SELL mode selected. Choose the exact open BUY position below and enter the lots to sell."
                             );
                         }}
                     >
@@ -922,7 +922,7 @@ export default function PaperTradingPanel({
                             min={1}
                             max={maxLots}
                             step={1}
-                            value={lots}
+                            value={lots === 0 ? "" : lots}
                             onChange={(e) => handleLotsChange(e.target.value)}
                             disabled={!selectedContract || submitting || selectedSide === "SELL"}
                         />
@@ -1126,16 +1126,6 @@ export default function PaperTradingPanel({
 
                                     const availableLots = remainingLots(position);
 
-                                    const selectedSellLots = Math.min(
-                                        availableLots,
-                                        Math.max(
-                                            1,
-                                            Math.floor(Number(sellLots[id] ?? availableLots))
-                                        )
-                                    );
-
-                                    const preview = sellQuotes[id];
-
                                     const canSell =
                                         isOpenBuy(position) &&
                                         availableLots >= 1 &&
@@ -1187,24 +1177,15 @@ export default function PaperTradingPanel({
                                                     min={1}
                                                     max={availableLots}
                                                     step={1}
-                                                    value={sellLots[id] ?? availableLots}
+                                                    value={sellLots[id] ?? String(availableLots)}
                                                     onChange={(e) => {
-                                                        const n = Math.floor(Number(e.target.value));
-
-                                                        setSellLots((current) => ({
-                                                            ...current,
-                                                            [id]: Number.isFinite(n)
-                                                                ? Math.min(
-                                                                    availableLots,
-                                                                    Math.max(1, n)
-                                                                )
-                                                                : 1,
-                                                        }));
-
-                                                        setSellQuotes((current) => ({
-                                                            ...current,
-                                                            [id]: null,
-                                                        }));
+                                                        const value = e.target.value;
+                                                        if (value === "" || /^\d+$/.test(value)) {
+                                                            setSellLots((current) => ({
+                                                                ...current,
+                                                                [id]: value,
+                                                            }));
+                                                        }
                                                     }}
                                                     disabled={submitting || availableLots < 1}
                                                 />
@@ -1242,21 +1223,6 @@ export default function PaperTradingPanel({
                                                     </button>
                                                 </div>
 
-                                                {sellQuoteLoading[id] && (
-                                                    <small>Checking Kite bid...</small>
-                                                )}
-
-                                                {preview && preview.lots === selectedSellLots && (
-                                                    <small
-                                                        className={
-                                                            Number(preview.estimated_pnl || 0) >= 0
-                                                                ? "positive"
-                                                                : "negative"
-                                                        }
-                                                    >
-                                                        Est. {money(preview.estimated_pnl)}
-                                                    </small>
-                                                )}
                                             </td>
                                         </tr>
                                     );
