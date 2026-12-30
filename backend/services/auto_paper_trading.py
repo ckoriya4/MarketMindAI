@@ -1,33 +1,12 @@
+"""MarketMind AI - Automatic ORB Paper Trading.
 
-"""MarketMind AI - Separate automatic ORB paper trading.
-
-Storage:
-- Auto trades: Auto Paper Trading sheet.
-- User settings: Auto Paper Trading Settings sheet.
-- Never reads or writes Manual Paper Trading records.
-
-Rules:
-- Auto Trading is OFF by default for every user.
-- Only users who enable Auto Trading receive new automatic entries.
-- CALL BUY -> NIFTY ATM + 50 CE.
-- PUT BUY -> NIFTY ATM - 50 PE.
-- Exactly one Kite lot per user per ORB event.
-- Entry at actual Kite best Ask.
-- Exit at actual Kite best Bid:
-  - Target: entry + 5 points.
-  - Stop Loss: entry - 10 points.
-- One entry per user per ORB event.
-- One BUY -> one SELL -> CLOSED.
-- Turning Auto Trading OFF prevents new entries.
-- Existing OPEN trades continue to be monitored for exit.
-- Paper trading only. No real Zerodha orders.
+Paper trading only. No real orders.
+One trade per user per ORB event.
 """
 
-import json
 import logging
 import threading
 import time
-import uuid
 
 from datetime import date, datetime, timezone, timedelta
 
@@ -42,86 +21,52 @@ from ..auth.router import current_user
 
 logger = logging.getLogger("marketmind.auto_paper_trading")
 
-IST = timezone(timedelta(hours=5, minutes=30), name="IST")
+IST = timezone(timedelta(hours=5, minutes=30))
 
 SHEET_NAME = "Auto Paper Trading"
-SETTINGS_SHEET_NAME = "Auto Paper Trading Settings"
-AUTO_STRATEGY_NAME = "ORB AUTO"
 
 AUTO_TARGET_POINTS = 5.0
 AUTO_STOP_LOSS_POINTS = 10.0
-AUTO_STRIKE_OFFSET = 50.0
-AUTO_SCAN_SECONDS = 6
+AUTO_STRIKE_OFFSET = 50
 
+AUTO_SCAN_SECONDS = 6
 QUOTE_MAX_AGE_SECONDS = 180
 QUOTE_FUTURE_TOLERANCE_SECONDS = 30
-
-HEADERS = [
-    "Trade ID",
-    "User ID",
-    "Phone",
-    "Date",
-    "Entry Time",
-    "Exit Time",
-    "Index",
-    "Expiry",
-    "Trading Symbol",
-    "Exchange",
-    "Strike",
-    "Option Type",
-    "Lot Size",
-    "Lots",
-    "Quantity",
-    "Buy Price",
-    "Entry Value",
-    "Sell Price",
-    "Exit Value",
-    "Gross P&L",
-    "Status",
-    "Stop Loss",
-    "Target",
-    "Exit Reason",
-    "Position Side",
-    "Remaining Lots",
-    "Remaining Quantity",
-    "Realized P&L",
-    "Exit Records",
-    "Auto Strategy",
-    "ORB Event ID",
-]
-
-SETTINGS_HEADERS = [
-    "User ID",
-    "Auto Enabled",
-    "Updated At",
-]
-
-# Register both schemas. Worksheet creation is lazy through store._ws().
-store.SHEETS[SHEET_NAME] = HEADERS
-store.SHEETS[SETTINGS_SHEET_NAME] = SETTINGS_HEADERS
 
 router = APIRouter(
     prefix="/api/auto-paper-trading",
     tags=["Auto Paper Trading"],
 )
 
-_WORKER_LOCK = threading.RLock()
-_INSTRUMENT_LOCK = threading.RLock()
+_WORKER_LOCK = threading.Lock()
+_INSTRUMENT_LOCK = threading.Lock()
 
 _LAST_RUN = 0.0
-
-_INSTRUMENT_CACHE = None
+_INSTRUMENT_CACHE = []
 _INSTRUMENT_CACHE_TIME = 0.0
-_INSTRUMENT_CACHE_TTL = 900
 
-_USERS_CACHE = []
-_USERS_CACHE_TIME = 0.0
-_USERS_CACHE_TTL = 30
-
-_EVENTS_CACHE = []
-_EVENTS_CACHE_DATE = ""
-_EVENTS_CACHE_TIME = 0.0
-_EVENTS_CACHE_TTL = 6
+HEADERS = [
+    "Record Type",
+    "User ID",
+    "Enabled",
+    "Event ID",
+    "Trading Date",
+    "Signal Time",
+    "Action",
+    "Trading Symbol",
+    "Option Type",
+    "Strike",
+    "Expiry",
+    "Lot Size",
+    "Buy Price",
+    "Buy Time",
+    "Sell Price",
+    "Sell Time",
+    "Quantity",
+    "P&L",
+    "Status",
+    "Updated At",
+]
 
 
 class AutoTradingSettingRequest(BaseModel):
@@ -151,6 +96,16 @@ def _number(value):
         return 0.0
 
 
+def _text(value):
+    return str(value if value is not None else "").strip()
+
+
+def _bool(value):
+    return _text(value).lower() in (
+        "true", "1", "yes", "on"
+    )
+
+
 def _expiry_date(value):
     if isinstance(value, datetime):
         return value.date()
@@ -158,10 +113,7 @@ def _expiry_date(value):
     if isinstance(value, date):
         return value
 
-    if not value:
-        return None
-
-    value = str(value).strip()
+    value = _text(value)
 
     for fmt in (
         "%Y-%m-%d",
@@ -171,9 +123,9 @@ def _expiry_date(value):
         "%d/%m/%Y",
     ):
         try:
-            return datetime.strptime(value[:11], fmt).date()
+            return datetime.strptime(value, fmt).date()
         except ValueError:
-            pass
+            continue
 
     try:
         return date.fromisoformat(value[:10])
@@ -182,134 +134,51 @@ def _expiry_date(value):
 
 
 # =========================================================
-# GOOGLE SHEETS STORAGE
+# GOOGLE SHEET STORAGE
 # =========================================================
 
-def _worksheet():
-    worksheet = store._ws(SHEET_NAME)
-    headers = store._headers(SHEET_NAME)
-
-    if headers != HEADERS:
-        raise RuntimeError(
-            "Auto Paper Trading sheet headers do not match schema."
-        )
-
-    return worksheet
-
-
-def _settings_worksheet():
-    worksheet = store._ws(SETTINGS_SHEET_NAME)
-    headers = store._headers(SETTINGS_SHEET_NAME)
-
-    if headers != SETTINGS_HEADERS:
-        raise RuntimeError(
-            "Auto Paper Trading Settings sheet headers do not match schema."
-        )
-
-    return worksheet
-
-
 def _read_records(force=False):
-    _worksheet()
     return store._records(SHEET_NAME, force=force)
 
 
-def _read_settings(force=False):
-    _settings_worksheet()
-    return store._records(SETTINGS_SHEET_NAME, force=force)
-
-
 def _append_trade(row):
-    _worksheet()
+    data = {
+        header: row.get(header, "")
+        for header in HEADERS
+    }
 
-    store._append(
-        SHEET_NAME,
-        {header: row.get(header, "") for header in HEADERS},
-    )
-
-    return True
+    store._append(SHEET_NAME, data)
 
 
 def _update_trade(row_number, updates):
-    _worksheet()
-    store._update(SHEET_NAME, row_number, updates)
-    return True
+    store._update(
+        SHEET_NAME,
+        row_number,
+        updates,
+    )
 
 
 # =========================================================
-# PER-USER AUTO TRADING SETTINGS
+# PER-USER SETTINGS
 # =========================================================
 
 def _get_user_auto_enabled(user_id):
-    """Return True only when this user explicitly enabled Auto Trading."""
-    user_id = str(user_id)
-
-    with store.LOCK:
-        settings = _read_settings()
-
-    for row in settings:
-        if str(row.get("User ID") or "") != user_id:
-            continue
-
-        value = str(
-            row.get("Auto Enabled") or ""
-        ).strip().lower()
-
-        return value in ("true", "1", "yes", "on")
-
-    # No setting means OFF.
-    return False
+    return store.get_auto_paper_trading_enabled(
+        user_id
+    )
 
 
 def _set_user_auto_enabled(user_id, enabled):
-    """Save one user's Auto Trading preference."""
-    global _USERS_CACHE_TIME
-
-    user_id = str(user_id)
-    enabled = bool(enabled)
-
-    with store.LOCK:
-        settings = _read_settings(force=True)
-
-        matching_row = None
-
-        for row_number, row in enumerate(settings, start=2):
-            if str(row.get("User ID") or "") == user_id:
-                matching_row = row_number
-                break
-
-        data = {
-            "User ID": user_id,
-            "Auto Enabled": "TRUE" if enabled else "FALSE",
-            "Updated At": _time_text(),
-        }
-
-        if matching_row is not None:
-            store._update(
-                SETTINGS_SHEET_NAME,
-                matching_row,
-                data,
-            )
-        else:
-            store._append(
-                SETTINGS_SHEET_NAME,
-                data,
-            )
-
-    # Refresh the user eligibility cache immediately.
-    _USERS_CACHE_TIME = 0.0
-
-    logger.info(
-        "Auto Trading setting updated: user=%s enabled=%s",
+    return store.set_auto_paper_trading_enabled(
         user_id,
         enabled,
     )
 
-    return enabled
-
 
 @router.get("/settings")
-def get_auto_trading_settings(user=Depends(current_user)):
+def get_auto_trading_settings(
+    user=Depends(current_user),
+):
     enabled = _get_user_auto_enabled(user["id"])
 
     return {
@@ -323,18 +192,18 @@ def update_auto_trading_settings(
     payload: AutoTradingSettingRequest,
     user=Depends(current_user),
 ):
-    enabled = _set_user_auto_enabled(
+    _set_user_auto_enabled(
         user["id"],
         payload.enabled,
     )
 
     return {
         "success": True,
-        "enabled": enabled,
+        "enabled": payload.enabled,
         "message": (
             "Auto Trading enabled."
-            if enabled
-            else "Auto Trading disabled. Existing open trades remain monitored."
+            if payload.enabled
+            else "Auto Trading disabled."
         ),
     }
 
@@ -344,46 +213,59 @@ def update_auto_trading_settings(
 # =========================================================
 
 def _kite():
-    lock = getattr(kite_manager, "_lock", _INSTRUMENT_LOCK)
+    lock = getattr(
+        kite_manager,
+        "_lock",
+        _INSTRUMENT_LOCK,
+    )
 
     with lock:
-        if not kite_manager.is_connected or not kite_manager.kite:
+        if (
+            not kite_manager.is_connected
+            or not kite_manager.kite
+        ):
             raise RuntimeError(
-                "Kite is not connected. Auto paper trading paused."
+                "Kite is not connected."
             )
 
         return kite_manager.kite
 
 
 def _load_nfo_instruments(kite):
-    global _INSTRUMENT_CACHE, _INSTRUMENT_CACHE_TIME
+    global _INSTRUMENT_CACHE
+    global _INSTRUMENT_CACHE_TIME
 
     now = time.monotonic()
 
     with _INSTRUMENT_LOCK:
         if (
-            _INSTRUMENT_CACHE is not None
-            and now - _INSTRUMENT_CACHE_TIME < _INSTRUMENT_CACHE_TTL
+            _INSTRUMENT_CACHE
+            and now - _INSTRUMENT_CACHE_TIME < 900
         ):
             return _INSTRUMENT_CACHE
 
         instruments = kite.instruments("NFO")
 
         if not isinstance(instruments, list):
-            raise RuntimeError("Invalid Kite instrument response.")
+            raise RuntimeError(
+                "Invalid instrument response."
+            )
 
         _INSTRUMENT_CACHE = instruments
-        _INSTRUMENT_CACHE_TIME = time.monotonic()
+        _INSTRUMENT_CACHE_TIME = now
 
         return instruments
 
 
 # =========================================================
-# LIVE QUOTE VALIDATION
+# QUOTE VALIDATION
 # =========================================================
 
 def _quote_timestamp(quote):
-    value = quote.get("timestamp") or quote.get("last_trade_time")
+    value = (
+        quote.get("timestamp")
+        or quote.get("last_trade_time")
+    )
 
     if isinstance(value, datetime):
         if value.tzinfo is None:
@@ -394,7 +276,7 @@ def _quote_timestamp(quote):
     if isinstance(value, str):
         try:
             parsed = datetime.fromisoformat(
-                value.strip().replace("Z", "+00:00")
+                value.replace("Z", "+00:00")
             )
 
             if parsed.tzinfo is None:
@@ -412,15 +294,15 @@ def _validate_timestamp(quote):
     stamp = _quote_timestamp(quote)
 
     if stamp is None:
-        raise ValueError("Kite quote timestamp is missing.")
+        raise ValueError("Quote timestamp missing.")
 
     age = (_now() - stamp).total_seconds()
 
     if age > QUOTE_MAX_AGE_SECONDS:
-        raise ValueError("Kite quote is stale.")
+        raise ValueError("Stale quote.")
 
     if age < -QUOTE_FUTURE_TOLERANCE_SECONDS:
-        raise ValueError("Kite quote timestamp is in the future.")
+        raise ValueError("Future quote timestamp.")
 
     return stamp
 
@@ -428,21 +310,20 @@ def _validate_timestamp(quote):
 def _best_price(quote, action):
     depth = quote.get("depth") or {}
 
-    if action == "BUY":
-        levels = depth.get("sell") or []
-    else:
-        levels = depth.get("buy") or []
+    side = "sell" if action == "BUY" else "buy"
+
+    levels = depth.get(side) or []
 
     if not levels:
-        raise ValueError("Kite market depth is unavailable.")
+        raise ValueError("Market depth unavailable.")
 
-    level = levels[0]
-
-    price = _number(level.get("price"))
-    quantity = int(_number(level.get("quantity")))
+    price = _number(levels[0].get("price"))
+    quantity = int(
+        _number(levels[0].get("quantity"))
+    )
 
     if price <= 0 or quantity <= 0:
-        raise ValueError("Invalid Kite best bid/ask.")
+        raise ValueError("Invalid bid/ask.")
 
     return price, quantity
 
@@ -450,69 +331,20 @@ def _best_price(quote, action):
 def _get_live_quote(kite, symbol, action):
     key = f"NFO:{symbol}"
 
-    try:
-        response = kite.quote([key]) or {}
-        quote = response.get(key)
+    response = kite.quote([key]) or {}
+    quote = response.get(key)
 
-        if not quote:
-            raise ValueError("Kite returned no option quote.")
+    if not quote:
+        raise ValueError("Option quote unavailable.")
 
-        stamp = _validate_timestamp(quote)
-        price, available = _best_price(quote, action)
+    stamp = _validate_timestamp(quote)
+    price, available = _best_price(quote, action)
 
-        return {
-            "price": price,
-            "available": available,
-            "quote": quote,
-            "timestamp": stamp.isoformat(),
-        }
-
-    except Exception as exc:
-        raise ValueError(str(exc)) from None
-
-
-def _batch_exit_quotes(kite, positions):
-    keys = list(dict.fromkeys(
-        f"NFO:{row.get('Trading Symbol')}"
-        for row in positions
-        if row.get("Trading Symbol")
-    ))
-
-    if not keys:
-        return {}
-
-    try:
-        response = kite.quote(keys) or {}
-
-        if not isinstance(response, dict):
-            return {}
-
-    except Exception:
-        logger.exception("Auto exit Kite batch quote failed.")
-        return {}
-
-    result = {}
-
-    for key in keys:
-        quote = response.get(key)
-
-        if not quote:
-            continue
-
-        try:
-            stamp = _validate_timestamp(quote)
-            price, available = _best_price(quote, "SELL")
-
-            result[key] = {
-                "price": price,
-                "available": available,
-                "timestamp": stamp.isoformat(),
-            }
-
-        except ValueError:
-            continue
-
-    return result
+    return {
+        "price": price,
+        "available": available,
+        "timestamp": stamp.isoformat(),
+    }
 
 
 # =========================================================
@@ -528,6 +360,7 @@ def _market_open(kite):
     start = now.replace(
         hour=9, minute=15, second=0, microsecond=0
     )
+
     end = now.replace(
         hour=15, minute=30, second=0, microsecond=0
     )
@@ -536,102 +369,393 @@ def _market_open(kite):
         return False
 
     try:
-        quote = (
-            kite.quote(["NSE:NIFTY 50"]) or {}
-        ).get("NSE:NIFTY 50") or {}
+        key = "NSE:NIFTY 50"
+        quote = (kite.quote([key]) or {}).get(key) or {}
 
         _validate_timestamp(quote)
 
         return _number(quote.get("last_price")) > 0
 
     except Exception:
-        logger.warning("Auto trading cannot verify live NIFTY quote.")
         return False
 
 
 # =========================================================
-# ACTIVE USERS - ONLY USERS WHO ENABLED AUTO
-# =========================================================
-
-def _active_users():
-    global _USERS_CACHE, _USERS_CACHE_TIME
-
-    now = time.monotonic()
-
-    if now - _USERS_CACHE_TIME < _USERS_CACHE_TTL:
-        return list(_USERS_CACHE)
-
-    try:
-        users = store.get_all_active_users()
-
-        valid = [
-            user for user in users
-            if isinstance(user, dict)
-            and user.get("id") is not None
-            and user.get("is_active")
-            and _get_user_auto_enabled(user["id"])
-        ]
-
-        _USERS_CACHE = valid
-        _USERS_CACHE_TIME = now
-
-        return list(valid)
-
-    except Exception:
-        logger.exception("Unable to load enabled Auto Trading users.")
-        return list(_USERS_CACHE)
-
-
-# =========================================================
-# ORB SIGNAL EVENTS
+# ORB SIGNALS
 # =========================================================
 
 def _orb_events():
-    global _EVENTS_CACHE
-    global _EVENTS_CACHE_DATE
-    global _EVENTS_CACHE_TIME
+    events = orb_sheet.get_orb_signal_events(
+        _today()
+    ) or []
 
-    today = _today()
-    now = time.monotonic()
+    valid = []
 
-    if (
-        _EVENTS_CACHE_DATE == today
-        and now - _EVENTS_CACHE_TIME < _EVENTS_CACHE_TTL
-    ):
-        return list(_EVENTS_CACHE)
+    for event in events:
+        action = _text(
+            event.get("action")
+        ).upper()
 
-    try:
-        events = orb_sheet.get_orb_signal_events(today) or []
+        event_id = _text(
+            event.get("event_id")
+        )
 
-        valid = []
+        if action not in ("CALL BUY", "PUT BUY"):
+            continue
 
-        for event in events:
-            action = str(
-                event.get("action") or ""
-            ).strip().upper()
+        if not event_id:
+            continue
 
-            event_id = str(
-                event.get("event_id") or ""
-            ).strip()
+        valid.append(event)
 
-            if action not in ("CALL BUY", "PUT BUY"):
-                continue
-
-            if not event_id:
-                continue
-
-            valid.append(event)
-
-        _EVENTS_CACHE = valid
-        _EVENTS_CACHE_DATE = today
-        _EVENTS_CACHE_TIME = now
-
-        return list(valid)
-
-    except Exception:
-        logger.exception("Unable to read ORB signal events.")
-        return list(_EVENTS_CACHE)
+    return valid
 
 
 # =========================================================
 # SELECT EXACT NIFTY OPTION CONTRACT
+# =========================================================
+
+def _select_contract(kite, event):
+    action = _text(
+        event.get("action")
+    ).upper()
+
+    atm = _number(event.get("atm_strike"))
+
+    if atm <= 0:
+        raise ValueError("Invalid ATM strike.")
+
+    if action == "CALL BUY":
+        option_type = "CE"
+        strike = atm + AUTO_STRIKE_OFFSET
+
+    elif action == "PUT BUY":
+        option_type = "PE"
+        strike = atm - AUTO_STRIKE_OFFSET
+
+    else:
+        raise ValueError("Invalid ORB action.")
+
+    expiry = _expiry_date(event.get("expiry"))
+
+    if expiry is None:
+        raise ValueError("Invalid signal expiry.")
+
+    if expiry < _now().date():
+        raise ValueError("Expired contract.")
+
+    matches = []
+
+    for instrument in _load_nfo_instruments(kite):
+        if instrument.get("name") != "NIFTY":
+            continue
+
+        if instrument.get("instrument_type") != option_type:
+            continue
+
+        if _expiry_date(instrument.get("expiry")) != expiry:
+            continue
+
+        if _number(instrument.get("strike")) != strike:
+            continue
+
+        matches.append(instrument)
+
+    if len(matches) != 1:
+        raise ValueError(
+            "Exact NIFTY option contract not found."
+        )
+
+    instrument = matches[0]
+
+    lot_size = int(
+        _number(instrument.get("lot_size"))
+    )
+
+    symbol = _text(
+        instrument.get("tradingsymbol")
+    )
+
+    if lot_size <= 0 or not symbol:
+        raise ValueError("Invalid contract details.")
+
+    return {
+        "symbol": symbol,
+        "option_type": option_type,
+        "strike": strike,
+        "expiry": expiry.isoformat(),
+        "lot_size": lot_size,
+    }
+
+
+# =========================================================
+# OPEN TRADE MONITORING
+# =========================================================
+
+def _monitor_open_trades(kite, rows):
+    for row_number, row in enumerate(rows, start=2):
+        if _text(
+            row.get("Record Type")
+        ).upper() != "TRADE":
+            continue
+
+        if _text(row.get("Status")).upper() != "OPEN":
+            continue
+
+        symbol = _text(row.get("Trading Symbol"))
+        buy_price = _number(row.get("Buy Price"))
+        quantity = int(_number(row.get("Quantity")))
+
+        if not symbol or buy_price <= 0 or quantity <= 0:
+            continue
+
+        try:
+            quote = _get_live_quote(
+                kite, symbol, "SELL"
+            )
+
+            sell_price = quote["price"]
+
+            if quote["available"] < quantity:
+                continue
+
+            target = buy_price + AUTO_TARGET_POINTS
+            stop_loss = buy_price - AUTO_STOP_LOSS_POINTS
+
+            reason = None
+
+            if sell_price >= target:
+                reason = "TARGET"
+
+            elif sell_price <= stop_loss:
+                reason = "STOP LOSS"
+
+            if reason is None:
+                continue
+
+            pnl = round(
+                (sell_price - buy_price) * quantity,
+                2,
+            )
+
+            _update_trade(
+                row_number,
+                {
+                    "Sell Price": sell_price,
+                    "Sell Time": _time_text(),
+                    "P&L": pnl,
+                    "Status": "CLOSED",
+                    "Updated At": _time_text(),
+                },
+            )
+
+            logger.info(
+                "Auto trade closed: %s reason=%s pnl=%s",
+                symbol,
+                reason,
+                pnl,
+            )
+
+        except Exception:
+            logger.exception(
+                "Unable to monitor trade %s",
+                symbol,
+            )
+
+
+# =========================================================
+# AUTOMATIC ENTRY
+# =========================================================
+
+def _open_new_trades(kite, rows):
+    events = _orb_events()
+
+    if not events:
+        return
+
+    users = store.get_all_active_users()
+
+    existing = set()
+
+    for row in rows:
+        if _text(
+            row.get("Record Type")
+        ).upper() != "TRADE":
+            continue
+
+        existing.add((
+            _text(row.get("User ID")),
+            _text(row.get("Event ID")),
+        ))
+
+    for user in users:
+        if not isinstance(user, dict):
+            continue
+
+        if not user.get("is_active"):
+            continue
+
+        user_id = user.get("id")
+
+        if user_id is None:
+            continue
+
+        if not _get_user_auto_enabled(user_id):
+            continue
+
+        for event in events:
+            event_id = _text(event.get("event_id"))
+            key = (_text(user_id), event_id)
+
+            if key in existing:
+                continue
+
+            try:
+                contract = _select_contract(kite, event)
+
+                quote = _get_live_quote(
+                    kite,
+                    contract["symbol"],
+                    "BUY",
+                )
+
+                quantity = contract["lot_size"]
+
+                if quote["available"] < quantity:
+                    continue
+
+                # Recheck setting before creating entry.
+                if not _get_user_auto_enabled(user_id):
+                    break
+
+                trade = {
+                    "Record Type": "TRADE",
+                    "User ID": user_id,
+                    "Event ID": event_id,
+                    "Trading Date": _today(),
+                    "Signal Time": event.get(
+                        "event_time", ""
+                    ),
+                    "Action": event.get("action", ""),
+                    "Trading Symbol": contract["symbol"],
+                    "Option Type": contract["option_type"],
+                    "Strike": contract["strike"],
+                    "Expiry": contract["expiry"],
+                    "Lot Size": contract["lot_size"],
+                    "Buy Price": quote["price"],
+                    "Buy Time": _time_text(),
+                    "Quantity": quantity,
+                    "P&L": 0,
+                    "Status": "OPEN",
+                    "Updated At": _time_text(),
+                }
+
+                _append_trade(trade)
+                existing.add(key)
+
+                logger.info(
+                    "Auto trade opened: user=%s symbol=%s",
+                    user_id,
+                    contract["symbol"],
+                )
+
+            except Exception:
+                logger.exception(
+                    "Auto entry failed: user=%s event=%s",
+                    user_id,
+                    event_id,
+                )
+
+
+# =========================================================
+# BACKGROUND WORKER
+# =========================================================
+
+def process_auto_paper_trading():
+    global _LAST_RUN
+
+    now = time.monotonic()
+
+    if now - _LAST_RUN < AUTO_SCAN_SECONDS:
+        return
+
+    if not _WORKER_LOCK.acquire(blocking=False):
+        return
+
+    try:
+        _LAST_RUN = now
+
+        kite = _kite()
+
+        if not _market_open(kite):
+            return
+
+        rows = _read_records(force=True)
+
+        # Monitor existing positions even if auto is OFF.
+        _monitor_open_trades(kite, rows)
+
+        # Create entries only for enabled users.
+        _open_new_trades(kite, rows)
+
+    except Exception:
+        logger.exception(
+            "Auto paper trading worker failed."
+        )
+
+    finally:
+        _WORKER_LOCK.release()
+
+
+# =========================================================
+# STATUS API
+# =========================================================
+
+@router.get("/status")
+def get_auto_trading_status(
+    user=Depends(current_user),
+):
+    user_id = _text(user["id"])
+    today = _today()
+
+    rows = _read_records(force=True)
+
+    trades = []
+
+    for row in rows:
+        if _text(
+            row.get("Record Type")
+        ).upper() != "TRADE":
+            continue
+
+        if _text(row.get("User ID")) != user_id:
+            continue
+
+        trades.append(dict(row))
+
+    closed_pnl = 0.0
+    open_pnl = 0.0
+
+    for trade in trades:
+        if _text(trade.get("Trading Date")) != today:
+            continue
+
+        if _text(
+            trade.get("Status")
+        ).upper() == "CLOSED":
+            closed_pnl += _number(
+                trade.get("P&L")
+            )
+
+    return {
+        "success": True,
+        "auto_enabled": _get_user_auto_enabled(
+            user["id"]
+        ),
+        "trades": trades,
+        "today_closed_pnl": round(closed_pnl, 2),
+        "today_open_pnl": round(open_pnl, 2),
+        "today_total_pnl": round(
+            closed_pnl + open_pnl, 2
+        ),
+    }
