@@ -1548,3 +1548,33 @@
         background: #f5f8fb;
     }
 }
+
+
+.paper-side-selector .paper-side-button {
+    cursor: pointer;
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.paper-side-selector .paper-side-button.buy.active {
+    border: 1px solid #00e6a5 !important;
+    box-shadow: 0 0 0 1px #00e6a5, 0 0 12px rgba(0, 230, 165, 0.16);
+}
+
+.paper-side-selector .paper-side-button.sell.active {
+    border: 1px solid #ff5575 !important;
+    box-shadow: 0 0 0 1px #ff5575, 0 0 12px rgba(255, 85, 117, 0.16);
+}
+
+.paper-side-selector .paper-side-button:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 3px;
+}
+
+.paper-exit-button.sell.active {
+    border: 1px solid #ff5575 !important;
+    color: #ff5575 !important;
+    box-shadow: 0 0 0 1px #ff5575, 0 0 10px rgba(255, 85, 117, 0.15);
+}

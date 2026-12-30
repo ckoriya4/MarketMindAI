@@ -121,7 +121,6 @@ const number = (value: number | null | undefined) =>
         ? "—"
         : Number(value).toLocaleString("en-IN");
 
-// Normalize backend status and position-side values.
 const normalizeTradeValue = (value: unknown) =>
     String(value ?? "").trim().toUpperCase();
 
@@ -164,6 +163,9 @@ export default function PaperTradingPanel({
     const [stopLoss, setStopLoss] = useState("");
     const [target, setTarget] = useState("");
     const [status, setStatus] = useState<StatusData | null>(null);
+
+    const [selectedSide, setSelectedSide] = useState<"BUY" | "SELL">("BUY");
+    const [selectedSellTradeId, setSelectedSellTradeId] = useState("");
 
     const [quotePreview, setQuotePreview] = useState<QuotePreview | null>(null);
     const [quoteLoading, setQuoteLoading] = useState(false);
@@ -434,6 +436,11 @@ export default function PaperTradingPanel({
     };
 
     const submitBuy = async () => {
+        if (selectedSide !== "BUY") {
+            setError("Please select BUY mode to place a paper BUY.");
+            return;
+        }
+
         if (!selectedContract) {
             setError("Please select a valid Kite CE/PE contract.");
             return;
@@ -510,6 +517,8 @@ export default function PaperTradingPanel({
     };
 
     const sellPosition = async (trade: Position) => {
+        if (submitting) return;
+
         const id = trade["Trade ID"];
         const availableLots = remainingLots(trade);
         const requestedLots = Math.floor(
@@ -534,10 +543,9 @@ export default function PaperTradingPanel({
 
         setError("");
         setNotice("");
+        setSubmitting(true);
 
         try {
-            void fetchSellPreview(trade, requestedLots);
-
             const params = new URLSearchParams({
                 action: "SELL",
                 trade_id: id,
@@ -567,7 +575,7 @@ export default function PaperTradingPanel({
             const left = availableLots - requestedLots;
 
             const confirmed = window.confirm(
-                `CONFIRM PARTIAL PAPER SELL\n\n` +
+                `CONFIRM PAPER SELL\n\n` +
                 `Contract: ${trade["Trading Symbol"]}\n` +
                 `SELL price (Kite Best Bid): ${money(freshQuote.price)}\n` +
                 `Entry Price: ${money(freshQuote.entry_price)}\n` +
@@ -581,8 +589,6 @@ export default function PaperTradingPanel({
             );
 
             if (!confirmed) return;
-
-            setSubmitting(true);
 
             const response = await fetch(
                 apiUrl("/api/paper-trading/sell"),
@@ -713,6 +719,67 @@ export default function PaperTradingPanel({
     const openPositions = status?.open_positions || [];
     const trades = status?.trades || [];
 
+    // Exact trading_symbol locks the selected market, expiry, strike and CE/PE.
+    const matchingSellPositions = openPositions.filter((position) =>
+        isOpenBuy(position) &&
+        remainingLots(position) > 0 &&
+        !!selectedContract &&
+        normalizeTradeValue(position["Trading Symbol"]) ===
+        normalizeTradeValue(selectedContract.trading_symbol)
+    );
+
+    const sameStrikePositions = openPositions.filter((position) =>
+        isOpenBuy(position) &&
+        remainingLots(position) > 0 &&
+        Number(position.Strike) === Number(strike) &&
+        normalizeTradeValue(position["Trading Symbol"]).startsWith(
+            normalizeTradeValue(selectedMarket)
+        )
+    );
+
+    const sellSelectionMessage =
+        sameStrikePositions.length > 0
+            ? `${optionType === "PE" ? "PUT" : "CALL"} not available to sell at this strike price. You have ${sameStrikePositions.map((p) => normalizeTradeValue(p["Option Type"]) === "PE" ? "PUT" : "CALL").join(", ")} BUY position only.`
+            : `No open ${optionType === "PE" ? "PUT" : "CALL"} BUY position available for ${number(Number(strike))}.`;
+
+    const selectedSellPosition =
+        matchingSellPositions.find(
+            (position) => position["Trade ID"] === selectedSellTradeId
+        ) || matchingSellPositions[0] || null;
+
+    useEffect(() => {
+        if (matchingSellPositions.length === 0) {
+            setSelectedSellTradeId("");
+            return;
+        }
+
+        if (
+            !matchingSellPositions.some(
+                (position) => position["Trade ID"] === selectedSellTradeId
+            )
+        ) {
+            setSelectedSellTradeId(matchingSellPositions[0]["Trade ID"]);
+        }
+    }, [matchingSellPositions, selectedSellTradeId]);
+
+    const submitSelectedSell = async () => {
+        if (selectedSide !== "SELL") {
+            setError("Please select SELL mode first.");
+            return;
+        }
+
+        const trade = matchingSellPositions.find(
+            (item) => item["Trade ID"] === selectedSellTradeId
+        ) || selectedSellPosition;
+
+        if (!trade) {
+            setError(sellSelectionMessage);
+            return;
+        }
+
+        await sellPosition(trade);
+    };
+
     return (
         <section className="paper-trading">
             <div className="paper-heading">
@@ -755,10 +822,15 @@ export default function PaperTradingPanel({
                 <div className="paper-order-heading">
                     <div>
                         <span className="paper-eyebrow">TRADE EXECUTION</span>
-                        <h3>New Paper BUY</h3>
+                        <h3>
+                            {selectedSide === "BUY"
+                                ? "New Paper BUY"
+                                : "SELL Existing Position"}
+                        </h3>
                         <p>
-                            Open a long option position. SELL is available only
-                            against an existing BUY position.
+                            {selectedSide === "BUY"
+                                ? "Open a long option position using Kite Best Ask."
+                                : "Select your existing BUY position for this exact market, expiry, strike and CALL/PUT. SELL uses Kite Best Bid."}
                         </p>
                     </div>
 
@@ -768,21 +840,39 @@ export default function PaperTradingPanel({
                 </div>
 
                 <div className="paper-side-selector">
-                    <div className="paper-side-button buy active">
+                    <button
+                        type="button"
+                        className={`paper-side-button buy ${selectedSide === "BUY" ? "active" : ""}`}
+                        onClick={() => {
+                            setSelectedSide("BUY");
+                            setError("");
+                            setNotice("");
+                        }}
+                    >
                         <TrendingUp size={18} />
                         <span>
                             <b>BUY</b>
                             <small>Open Long Position · Best Ask</small>
                         </span>
-                    </div>
+                    </button>
 
-                    <div className="paper-side-button sell">
+                    <button
+                        type="button"
+                        className={`paper-side-button sell ${selectedSide === "SELL" ? "active" : ""}`}
+                        onClick={() => {
+                            setSelectedSide("SELL");
+                            setError("");
+                            setNotice(
+                                "SELL mode selected. Open Positions માંથી જે BUY trade વેચવો હોય તેની સામે SELL દબાવો."
+                            );
+                        }}
+                    >
                         <TrendingDown size={18} />
                         <span>
                             <b>SELL</b>
                             <small>Reduce Existing BUY · Best Bid</small>
                         </span>
-                    </div>
+                    </button>
                 </div>
 
                 <div className="paper-form-heading">
@@ -850,6 +940,32 @@ export default function PaperTradingPanel({
                     </label>
                 </div>
 
+                {selectedSide === "SELL" && (
+                    <div className="paper-form-grid">
+                        <label>
+                            <span>Your BUY position to SELL</span>
+                            <select
+                                value={selectedSellPosition?.["Trade ID"] || ""}
+                                onChange={(e) => setSelectedSellTradeId(e.target.value)}
+                                disabled={submitting || matchingSellPositions.length === 0}
+                            >
+                                {matchingSellPositions.length === 0 ? (
+                                    <option value="">No matching open BUY position</option>
+                                ) : (
+                                    matchingSellPositions.map((position) => (
+                                        <option key={position["Trade ID"]} value={position["Trade ID"]}>
+                                            {position["Trading Symbol"]} · {position["Trade ID"]} · {remainingLots(position)} lots · Entry {money(entryPrice(position))}
+                                        </option>
+                                    ))
+                                )}
+                            </select>
+                            <small>
+                                Only matching OPEN BUY positions are listed. Other strikes and CALL/PUT contracts cannot be sold.
+                            </small>
+                        </label>
+                    </div>
+                )}
+
                 <div className="paper-form-heading paper-risk-heading">
                     <Activity size={15} />
                     <span>Quantity & Risk Management</span>
@@ -865,7 +981,7 @@ export default function PaperTradingPanel({
                             step={1}
                             value={lots}
                             onChange={(e) => handleLotsChange(e.target.value)}
-                            disabled={!selectedContract || submitting}
+                            disabled={!selectedContract || submitting || selectedSide === "SELL"}
                         />
                         <small>
                             One lot = {number(selectedContract?.lot_size)} units.
@@ -882,6 +998,7 @@ export default function PaperTradingPanel({
                             value={stopLoss}
                             onChange={(e) => setStopLoss(e.target.value)}
                             placeholder="Enter price"
+                            disabled={selectedSide === "SELL"}
                         />
                     </label>
 
@@ -894,6 +1011,7 @@ export default function PaperTradingPanel({
                             value={target}
                             onChange={(e) => setTarget(e.target.value)}
                             placeholder="Enter price"
+                            disabled={selectedSide === "SELL"}
                         />
                     </label>
                 </div>
@@ -919,7 +1037,7 @@ export default function PaperTradingPanel({
 
                 <div className="paper-contract-info">
                     <div>
-                        <span>Live BUY Price</span>
+                        <span>{selectedSide === "BUY" ? "Live BUY Price" : "SELL uses Best Bid"}</span>
                         <b className="positive">
                             {quotePreview?.action === "BUY"
                                 ? money(quotePreview.price)
@@ -934,7 +1052,7 @@ export default function PaperTradingPanel({
                         </b>
                     </div>
                     <div>
-                        <span>Total Buy Amount</span>
+                        <span>{selectedSide === "BUY" ? "Total Buy Amount" : "BUY amount"}</span>
                         <b>
                             {quotePreview?.action === "BUY"
                                 ? money(quotePreview.total_value)
@@ -947,33 +1065,66 @@ export default function PaperTradingPanel({
                     </div>
                 </div>
 
-                {quoteError && (
+                {quoteError && selectedSide === "BUY" && (
                     <div className="paper-message error">
                         Live Quote: {quoteError}
                     </div>
                 )}
 
-                <button
-                    className="paper-submit-button buy"
-                    onClick={() => void submitBuy()}
-                    disabled={
-                        submitting ||
-                        loadingContracts ||
-                        quoteLoading ||
-                        !selectedContract ||
-                        !quotePreview ||
-                        quotePreview.action !== "BUY" ||
-                        lots < 1 ||
-                        lots > maxLots
-                    }
-                >
-                    <TrendingUp size={18} />
-                    {submitting
-                        ? "PROCESSING..."
-                        : quoteLoading
-                            ? "FETCHING LIVE PRICE..."
-                            : "CONFIRM PAPER BUY"}
-                </button>
+                {selectedSide === "BUY" ? (
+                    <button
+                        className="paper-submit-button buy"
+                        onClick={() => void submitBuy()}
+                        disabled={
+                            submitting ||
+                            loadingContracts ||
+                            quoteLoading ||
+                            !selectedContract ||
+                            !quotePreview ||
+                            quotePreview.action !== "BUY" ||
+                            lots < 1 ||
+                            lots > maxLots
+                        }
+                    >
+                        <TrendingUp size={18} />
+                        {submitting
+                            ? "PROCESSING..."
+                            : quoteLoading
+                                ? "FETCHING LIVE PRICE..."
+                                : "CONFIRM PAPER BUY"}
+                    </button>
+                ) : (
+                    <button
+                        className="paper-submit-button sell"
+                        onClick={() => void submitSelectedSell()}
+                        disabled={
+                            submitting ||
+                            !selectedContract ||
+                            matchingSellPositions.length === 0 ||
+                            !selectedSellPosition
+                        }
+                        title={
+                            matchingSellPositions.length === 0
+                                ? sellSelectionMessage
+                                : "Confirm SELL of the selected exact BUY trade"
+                        }
+                    >
+                        <TrendingDown size={18} />
+                        {submitting ? "PROCESSING..." : "CONFIRM PAPER SELL"}
+                    </button>
+                )}
+
+                {selectedSide === "SELL" && matchingSellPositions.length === 0 && (
+                    <div className="paper-message error">
+                        {sellSelectionMessage}
+                    </div>
+                )}
+
+                {selectedSide === "SELL" && (
+                    <p className="paper-disclaimer">
+                        SELL mode active. ઉપરથી તમારી matching BUY position પસંદ કરો. Confirm Paper Sell દબાવો; confirmation માં OK કરશો ત્યારે જ Google Sheets માં SELL entry update થશે.
+                    </p>
+                )}
 
                 <p className="paper-disclaimer">
                     Paper trading only. BUY uses Kite best Ask. Market status
@@ -1122,8 +1273,11 @@ export default function PaperTradingPanel({
                                                 <div className="paper-position-actions">
                                                     <button
                                                         type="button"
-                                                        className="paper-exit-button"
-                                                        onClick={() => void sellPosition(position)}
+                                                        className={`paper-exit-button sell ${selectedSide === "SELL" ? "active" : ""}`}
+                                                        onClick={() => {
+                                                            setSelectedSide("SELL");
+                                                            void sellPosition(position);
+                                                        }}
                                                         disabled={!canSell}
                                                         title={
                                                             canSell
