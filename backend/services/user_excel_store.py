@@ -1,13 +1,16 @@
 
-"""MarketMind AI - Google Sheets-backed authentication storage.
+"""MarketMind AI - Google Sheets-backed authentication and strategy storage.
 
 Required environment:
   GOOGLE_SHEET_ID
   GOOGLE_SERVICE_ACCOUNT_JSON
 
 Timestamps are stored/displayed in IST. Legacy UTC timestamps remain supported.
-Google Sheets reads are reduced using worksheet/header caching and a short
-record cache. HTTP 429 and transient server errors use bounded backoff.
+
+Storage:
+- Authentication and user records use Google Sheets.
+- ORB and WMA strategy records use their dedicated Google Sheets tabs.
+- Auto Paper Trading settings remain per-user and independent.
 """
 
 import json
@@ -26,23 +29,34 @@ log = logging.getLogger("marketmind.google_sheets_store")
 LOCK = threading.RLock()
 IST = timezone(timedelta(hours=5, minutes=30), name="IST")
 
+
+# =====================================================
+# GOOGLE SHEETS WORKSHEET DEFINITIONS
+# =====================================================
+
 SHEETS = {
     "Registered Users": [
         "User ID", "Full Name", "Email", "Phone", "Password Hash",
         "Email Verified", "Phone Verified", "Telegram Verified",
         "Is Active", "Created At", "Last Login", "Telegram Chat ID",
     ],
+
     "Pending Registrations": [
         "Full Name", "Phone", "Password Hash", "Token Hash",
         "Token Expires At", "Telegram Chat ID", "OTP Hash", "OTP Salt",
         "OTP Expires At", "OTP Attempts", "Created At",
         "OTP Last Sent At", "OTP Send Count",
     ],
-    "Login History": ["Timestamp", "User ID", "Phone", "Status"],
+
+    "Login History": [
+        "Timestamp", "User ID", "Phone", "Status",
+    ],
+
     "Password Reset": [
         "User ID", "OTP Hash", "OTP Salt", "Expires At",
         "Attempts", "Last Sent At", "Send Count",
     ],
+
     "Auto Paper Trading": [
         "Record Type",
         "User ID",
@@ -65,13 +79,148 @@ SHEETS = {
         "Status",
         "Updated At",
     ],
+
+    # -------------------------------------------------
+    # NIFTY INDEX ORB DAILY STATE
+    # -------------------------------------------------
+
+    "NIFTY ATM ORB": [
+        "Trading Date",
+        "Symbol",
+        "ATM Spot",
+        "ATM Strike",
+        "Expiry",
+        "CE Symbol",
+        "CE Token",
+        "CE Exchange",
+        "PE Symbol",
+        "PE Token",
+        "PE Exchange",
+
+        "Opening Candle Start",
+        "Opening Candle End",
+        "CE Opening High",
+        "CE Opening Low",
+        "PE Opening High",
+        "PE Opening Low",
+        "CE Last Processed 5m Candle",
+        "PE Last Processed 5m Candle",
+        "Last Notified Signal",
+        "CE Last LTP",
+        "PE Last LTP",
+        "CE Cycle State",
+        "PE Cycle State",
+        "CE Last Breakout Candle",
+        "PE Last Breakout Candle",
+        "CE Last Range Return Candle",
+        "PE Last Range Return Candle",
+        "CE Last Breakout Side",
+        "PE Last Breakout Side",
+
+        "Index Instrument",
+        "Index Token",
+        "Index Exchange",
+        "NIFTY Opening High",
+        "NIFTY Opening Low",
+        "Opening Range Candle Time",
+        "Last Index LTP",
+        "Last Index Quote Time",
+        "ORB Cycle State",
+        "Last Breakout Side",
+        "Last Breakout Time",
+        "Last Breakout LTP",
+        "Last Range Return Time",
+        "Last Range Return LTP",
+        "Last Processed Index Quote Time",
+        "Last ORB Event ID",
+
+        "State",
+        "Updated At",
+        "Opening Range Notification Sent",
+    ],
+
+    # -------------------------------------------------
+    # ORB TELEGRAM DELIVERY QUEUE
+    # -------------------------------------------------
+
+    "Strategy Telegram Queue": [
+        "Event ID",
+        "Event Type",
+        "Trading Date",
+        "Message",
+        "Payload JSON",
+        "Status",
+        "Attempts",
+        "Last Error",
+        "Created At",
+        "Updated At",
+    ],
+
+    # -------------------------------------------------
+    # ORB BUY SIGNAL HISTORY
+    # -------------------------------------------------
+
+    "ORB Signal History": [
+        "Event ID",
+        "Trading Date",
+        "Signal Time",
+        "Action",
+        "Option Type",
+        "ATM Strike",
+        "Expiry",
+        "Trading Symbol",
+        "Opening High",
+        "Opening Low",
+        "Breakout Side",
+        "Breakout Candle Time",
+        "Breakout Candle Close",
+        "Buy Price",
+        "Option LTP",
+        "NIFTY Spot",
+    ],
+
+    # -------------------------------------------------
+    # WMA SIGNAL HISTORY
+    # -------------------------------------------------
+
+    "WMA Signal History": [
+        "Event ID",
+        "Trading Date",
+        "Signal Time",
+        "Action",
+        "Instrument",
+        "Instrument Token",
+        "Timeframe",
+        "Candle Time",
+        "Candle Close",
+        "WMA8",
+        "SMA8",
+        "WMA8 - SMA8",
+        "MACD Line",
+        "MACD Signal",
+        "MACD Line - Signal",
+        "Volume",
+    ],
+
+    # -------------------------------------------------
+    # WMA DAILY STATE
+    # -------------------------------------------------
+
+    "WMA Signal State": [
+        "Trading Date",
+        "Last Processed 15m Candle",
+        "Last Notified Signal",
+        "Updated At",
+    ],
 }
+
 
 _client = None
 _spreadsheet = None
 _worksheets = {}
 _headers_cache = {}
 _records_cache = {}
+
 _RECORD_CACHE_SECONDS = 2.0
 _LOGIN_HISTORY_CLEANED_DATE = None
 
@@ -287,6 +436,8 @@ def _ws(name):
             _headers_cache[name] = list(expected)
             _invalidate(name)
 
+            log.info("Created Google Sheets worksheet: %s", name)
+
             return worksheet
 
         worksheet = _worksheets[name]
@@ -319,6 +470,12 @@ def _ws(name):
                         range_name="A1",
                     )
 
+                    log.info(
+                        "Added missing headers to worksheet %s: %s",
+                        name,
+                        missing,
+                    )
+
             _headers_cache[name] = current
 
         return worksheet
@@ -328,8 +485,7 @@ def initialize():
     """
     Explicitly initialize all configured tabs.
 
-    Intentionally NOT called at module import time. Calling it from imports
-    during Uvicorn startup was causing unnecessary Google Sheets reads.
+    Intentionally NOT called at module import time.
     """
     with LOCK:
         _load_worksheet_index()
@@ -337,7 +493,7 @@ def initialize():
         for name in SHEETS:
             _ws(name)
 
-    log.info("Google Sheets authentication tabs are ready.")
+    log.info("Google Sheets tabs are ready.")
 
 
 # =====================================================
@@ -353,9 +509,7 @@ def _records(name, force=False):
     """
     Read worksheet records with a small in-process cache.
 
-    The cache is invalidated immediately after this module performs a write.
-    A short TTL also limits stale data if another worker/process writes to
-    the same spreadsheet.
+    Cache is invalidated immediately after this module performs a write.
     """
     with LOCK:
         worksheet = _ws(name)
@@ -848,8 +1002,7 @@ def _cleanup_old_login_history():
     """
     Keep only today's IST login history.
 
-    Old rows are deleted in one Sheets batchUpdate request, and no other
-    worksheet is modified by this cleanup.
+    Old rows are deleted in one Sheets batchUpdate request.
     """
     global _LOGIN_HISTORY_CLEANED_DATE
 
@@ -872,7 +1025,6 @@ def _cleanup_old_login_history():
                 delete_row_numbers.append(row_number)
 
         if delete_row_numbers:
-            # Merge adjacent rows into ranges, then delete from bottom up.
             ranges = []
             start = previous = delete_row_numbers[0]
 
@@ -1131,7 +1283,7 @@ def set_auto_paper_trading_enabled(user_id, enabled):
     Save an individual user's Auto Paper Trading ON/OFF setting.
 
     Setting rows are stored in the separate Auto Paper Trading worksheet.
-    Trade rows will use Record Type = TRADE.
+    Trade rows use Record Type = TRADE.
     """
     if user_id is None:
         raise ValueError("INVALID_USER_ID")
