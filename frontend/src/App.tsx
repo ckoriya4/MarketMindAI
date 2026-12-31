@@ -52,7 +52,7 @@ const navItems = [
   "Charts",
   "Signals",
   "News & Events",
-  "Suggestions",
+  "Insites",
   "Settings"
 ];
 

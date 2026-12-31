@@ -1,3 +1,4 @@
+
 """MarketMind AI - Google Sheets-backed authentication API."""
 
 import hashlib
@@ -418,7 +419,7 @@ def verify_registration(data: VerifyRegistrationRequest):
 
 
 # =====================================================
-# LOGIN + TODAY'S MISSED ORB SIGNAL REPLAY
+# LOGIN + HISTORICAL ORB + AUTO PAPER TRADE BACKFILL
 # =====================================================
 
 @router.post("/login")
@@ -468,7 +469,9 @@ def login(data: LoginRequest):
                 "FAILED",
             )
         except Exception:
-            logger.exception("Failed to record unsuccessful login.")
+            logger.exception(
+                "Failed to record unsuccessful login."
+            )
 
         raise HTTPException(
             status_code=401,
@@ -483,7 +486,9 @@ def login(data: LoginRequest):
                 "BLOCKED - NOT VERIFIED",
             )
         except Exception:
-            logger.exception("Failed to record blocked login.")
+            logger.exception(
+                "Failed to record blocked login."
+            )
 
         raise HTTPException(
             status_code=403,
@@ -502,7 +507,9 @@ def login(data: LoginRequest):
             )
 
     except Exception:
-        logger.exception("Failed to record successful login.")
+        logger.exception(
+            "Failed to record successful login."
+        )
         raise HTTPException(
             status_code=503,
             detail=(
@@ -512,19 +519,21 @@ def login(data: LoginRequest):
         ) from None
 
     # Capture the successful login time in Indian Standard Time.
-    # This timestamp is used as the upper limit for event replay.
     login_time = datetime.now(IST)
 
-    # Create the access token before attempting Telegram replay.
-    # A Telegram delivery problem must never block a successful login.
-    access_token = create_access_token(user["id"])
+    # Create token before replay/backfill. Those tasks must never
+    # turn a valid login into a failed login.
+    access_token = create_access_token(
+        user["id"]
+    )
 
-    # -------------------------------------------------
-    # REPLAY TODAY'S MISSED ORB EVENTS TO THIS USER ONLY
-    # -------------------------------------------------
+    # Resolve this user's Telegram chat ID.
+    chat_id = None
 
     try:
-        telegram_account = get_telegram_user_by_phone(phone)
+        telegram_account = get_telegram_user_by_phone(
+            phone
+        )
 
         chat_id = (
             telegram_account.get("telegram_chat_id")
@@ -532,7 +541,84 @@ def login(data: LoginRequest):
             else None
         )
 
-        if chat_id:
+    except Exception:
+        logger.exception(
+            "Unable to resolve Telegram account after login. "
+            "UserID=%s",
+            user["id"],
+        )
+
+    # -------------------------------------------------
+    # STEP 1: BACKFILL TODAY'S ORB HISTORY
+    # -------------------------------------------------
+    #
+    # This must happen before Auto Paper Trading backfill
+    # and before Telegram replay, so both can read today's
+    # historical ORB events.
+    #
+    try:
+        from ..services.trade_excel_recorder_service import (
+            backfill_today_orb_events,
+        )
+
+        orb_result = backfill_today_orb_events(
+            login_time=login_time,
+        )
+
+        logger.info(
+            "Login ORB history backfill completed. "
+            "UserID=%s Result=%s",
+            user["id"],
+            orb_result,
+        )
+
+    except Exception:
+        logger.exception(
+            "Login ORB history backfill failed. UserID=%s",
+            user["id"],
+        )
+
+    # -------------------------------------------------
+    # STEP 2: BACKFILL AUTO PAPER TRADES FOR THIS USER
+    # -------------------------------------------------
+    #
+    # Function checks this user's Auto Trading setting.
+    # It must not create trades for other users.
+    #
+    try:
+        from ..services.auto_paper_trading import (
+            backfill_auto_paper_trading_for_user,
+        )
+
+        auto_result = backfill_auto_paper_trading_for_user(
+            user_id=user["id"],
+            login_time=login_time,
+        )
+
+        logger.info(
+            "Login Auto Paper Trading backfill completed. "
+            "UserID=%s Result=%s",
+            user["id"],
+            auto_result,
+        )
+
+    except Exception:
+        logger.exception(
+            "Login Auto Paper Trading backfill failed. "
+            "UserID=%s",
+            user["id"],
+        )
+
+    # -------------------------------------------------
+    # STEP 3: REPLAY TODAY'S ORB EVENTS TO THIS USER
+    # -------------------------------------------------
+    #
+    # Replay is sent only to this user's Telegram chat.
+    # Historical events must not be added to the global
+    # Telegram broadcast queue.
+    #
+    if chat_id:
+        try:
             replayed = replay_today_orb_events(
                 chat_id=chat_id,
                 login_time=login_time,
@@ -547,15 +633,16 @@ def login(data: LoginRequest):
                 replayed,
             )
 
-        else:
-            logger.warning(
-                "ORB replay skipped: no Telegram chat ID. UserID=%s",
+        except Exception:
+            logger.exception(
+                "ORB replay failed after successful login. "
+                "UserID=%s",
                 user["id"],
             )
 
-    except Exception:
-        logger.exception(
-            "ORB replay failed after successful login. UserID=%s",
+    else:
+        logger.warning(
+            "ORB replay skipped: no Telegram chat ID. UserID=%s",
             user["id"],
         )
 
@@ -619,19 +706,31 @@ def change_password(
                     ),
                 )
 
-            new_hash = hash_password(data.new_password)
+            new_hash = hash_password(
+                data.new_password
+            )
 
-            update_password(user["id"], new_hash)
-            delete_password_reset(user["id"])
+            update_password(
+                user["id"],
+                new_hash,
+            )
+
+            delete_password_reset(
+                user["id"]
+            )
 
     except HTTPException:
         raise
 
     except Exception:
-        logger.exception("Google Sheets password change failed.")
+        logger.exception(
+            "Google Sheets password change failed."
+        )
         raise HTTPException(
             status_code=503,
-            detail="Unable to change password. Please try again.",
+            detail=(
+                "Unable to change password. Please try again."
+            ),
         ) from None
 
     return {
@@ -645,49 +744,72 @@ def change_password(
 # =====================================================
 
 @router.post("/forgot-password/request")
-def forgot_password_request(data: ForgotPasswordRequest):
+def forgot_password_request(
+    data: ForgotPasswordRequest,
+):
 
     phone = _clean_phone(data.phone)
     generic_response = _generic_reset_response()
 
     try:
-        account = get_telegram_user_by_phone(phone)
+        account = get_telegram_user_by_phone(
+            phone
+        )
 
-        if not account or not account.get("telegram_chat_id"):
+        if (
+            not account
+            or not account.get("telegram_chat_id")
+        ):
             return generic_response
 
         user_id = account["id"]
 
         try:
-            chat_id = int(account["telegram_chat_id"])
+            chat_id = int(
+                account["telegram_chat_id"]
+            )
         except (TypeError, ValueError):
             return generic_response
 
         with AUTH_LOCK:
 
-            existing = get_password_reset(user_id)
+            existing = get_password_reset(
+                user_id
+            )
+
             now = _now()
 
             if existing:
-                last_sent = _as_utc(existing.get("last_sent_at"))
-                expiry = _as_utc(existing.get("expires_at"))
+                last_sent = _as_utc(
+                    existing.get("last_sent_at")
+                )
+
+                expiry = _as_utc(
+                    existing.get("expires_at")
+                )
 
                 if (
                     last_sent
-                    and now - last_sent < timedelta(seconds=60)
+                    and now - last_sent
+                    < timedelta(seconds=60)
                 ):
                     return generic_response
 
                 if (
                     expiry
                     and expiry > now
-                    and int(existing.get("send_count") or 0) >= 5
+                    and int(
+                        existing.get("send_count") or 0
+                    ) >= 5
                 ):
                     return generic_response
 
             otp = make_otp()
             salt = secrets.token_hex(16)
-            digest = otp_digest(otp, salt)
+            digest = otp_digest(
+                otp,
+                salt,
+            )
 
             save_password_reset(
                 user_id=user_id,
@@ -714,6 +836,7 @@ def forgot_password_request(data: ForgotPasswordRequest):
                 "for user_id=%s",
                 user_id,
             )
+
             raise HTTPException(
                 status_code=503,
                 detail=(
@@ -723,7 +846,8 @@ def forgot_password_request(data: ForgotPasswordRequest):
             ) from None
 
         logger.info(
-            "Password reset OTP sent through Telegram for user_id=%s",
+            "Password reset OTP sent through Telegram "
+            "for user_id=%s",
             user_id,
         )
 
@@ -731,10 +855,16 @@ def forgot_password_request(data: ForgotPasswordRequest):
         raise
 
     except Exception:
-        logger.exception("Google Sheets forgot-password request failed.")
+        logger.exception(
+            "Google Sheets forgot-password request failed."
+        )
+
         raise HTTPException(
             status_code=503,
-            detail="Unable to request a password reset. Please try again.",
+            detail=(
+                "Unable to request a password reset. "
+                "Please try again."
+            ),
         ) from None
 
     return generic_response
@@ -745,14 +875,18 @@ def forgot_password_request(data: ForgotPasswordRequest):
 # =====================================================
 
 @router.post("/forgot-password/reset")
-def forgot_password_reset(data: ResetPasswordRequest):
+def forgot_password_reset(
+    data: ResetPasswordRequest,
+):
 
     phone = _clean_phone(data.phone)
 
     try:
         with AUTH_LOCK:
 
-            user = get_telegram_user_by_phone(phone)
+            user = get_telegram_user_by_phone(
+                phone
+            )
 
             if not user:
                 raise HTTPException(
@@ -764,7 +898,10 @@ def forgot_password_reset(data: ResetPasswordRequest):
                 )
 
             user_id = user["id"]
-            row = get_password_reset(user_id)
+
+            row = get_password_reset(
+                user_id
+            )
 
             if not row:
                 raise HTTPException(
@@ -775,7 +912,9 @@ def forgot_password_reset(data: ResetPasswordRequest):
                     ),
                 )
 
-            attempts = int(row.get("attempts") or 0)
+            attempts = int(
+                row.get("attempts") or 0
+            )
 
             if attempts >= 5:
                 raise HTTPException(
@@ -786,10 +925,15 @@ def forgot_password_reset(data: ResetPasswordRequest):
                     ),
                 )
 
-            expiry = _as_utc(row.get("expires_at"))
+            expiry = _as_utc(
+                row.get("expires_at")
+            )
 
             if not expiry or expiry <= _now():
-                delete_password_reset(user_id)
+                delete_password_reset(
+                    user_id
+                )
+
                 raise HTTPException(
                     status_code=400,
                     detail=(
@@ -799,30 +943,49 @@ def forgot_password_reset(data: ResetPasswordRequest):
                 )
 
             valid = secrets.compare_digest(
-                otp_digest(data.otp, row["otp_salt"]),
+                otp_digest(
+                    data.otp,
+                    row["otp_salt"],
+                ),
                 row["otp_hash"],
             )
 
             if not valid:
-                increment_reset_attempts(user_id)
+                increment_reset_attempts(
+                    user_id
+                )
+
                 raise HTTPException(
                     status_code=400,
                     detail="Invalid reset OTP.",
                 )
 
-            new_hash = hash_password(data.new_password)
+            new_hash = hash_password(
+                data.new_password
+            )
 
-            update_password(user_id, new_hash)
-            delete_password_reset(user_id)
+            update_password(
+                user_id,
+                new_hash,
+            )
+
+            delete_password_reset(
+                user_id
+            )
 
     except HTTPException:
         raise
 
     except Exception:
-        logger.exception("Google Sheets password reset failed.")
+        logger.exception(
+            "Google Sheets password reset failed."
+        )
+
         raise HTTPException(
             status_code=503,
-            detail="Unable to reset password. Please try again.",
+            detail=(
+                "Unable to reset password. Please try again."
+            ),
         ) from None
 
     logger.info(
@@ -832,7 +995,9 @@ def forgot_password_reset(data: ResetPasswordRequest):
 
     return {
         "success": True,
-        "message": "Password reset successfully. Please log in.",
+        "message": (
+            "Password reset successfully. Please log in."
+        ),
     }
 
 
