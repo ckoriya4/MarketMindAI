@@ -193,6 +193,20 @@ function DashboardApp() {
   }, []);
 
   const [active, setActive] = useState("Dashboard");
+
+  // Keep the embedded Suggestions page in sync with the dashboard theme.
+  useEffect(() => {
+    if (active !== "Suggestions") return;
+
+    const frame = document.getElementById(
+      "marketmind-suggestions-frame"
+    ) as HTMLIFrameElement | null;
+
+    frame?.contentWindow?.postMessage(
+      { type: "MARKETMIND_THEME", theme },
+      "*"
+    );
+  }, [active, theme]);
   const [search, setSearch] = useState("");
   const [timeframe, setTimeframe] = useState("15m");
 
@@ -687,18 +701,7 @@ function DashboardApp() {
             <button
               key={n}
               className={active === n ? "nav active" : "nav"}
-              onClick={() => {
-                if (n === "Suggestions") {
-                  window.open(
-                    "https://script.google.com/macros/s/AKfycbxVhI7FpHXhulfUz4C7yuCmDtX2gZ2jZubYC_haj4C2p1Z91gD_pfkzD4NE8eCAnn3X/exec",
-                    "_blank",
-                    "noopener,noreferrer"
-                  );
-                  return;
-                }
-
-                setActive(n);
-              }}
+              onClick={() => setActive(n)}
             >
               {n}
             </button>
@@ -1901,6 +1904,39 @@ function DashboardApp() {
               <OfficialNewsPanel />
               <CrudeOilPanel />
             </>
+          )}
+
+          {active === "Suggestions" && (
+            <section
+              className="panel suggestions-embed-panel"
+              style={{
+                gridColumn: "1 / -1",
+                minWidth: 0,
+                padding: 0,
+                overflow: "hidden"
+              }}
+            >
+              <iframe
+                id="marketmind-suggestions-frame"
+                title="MarketMind Suggestions"
+                src="https://script.google.com/macros/s/AKfycbxVhI7FpHXhulfUz4C7yuCmDtX2gZ2jZubYC_haj4C2p1Z91gD_pfkzD4NE8eCAnn3X/exec"
+                onLoad={event => {
+                  event.currentTarget.contentWindow?.postMessage(
+                    { type: "MARKETMIND_THEME", theme },
+                    "*"
+                  );
+                }}
+                style={{
+                  display: "block",
+                  width: "100%",
+                  minHeight: "850px",
+                  height: "calc(100vh - 190px)",
+                  border: 0,
+                  background: theme === "dark" ? "#070b16" : "#f3f6fb"
+                }}
+                allow="clipboard-write"
+              />
+            </section>
           )}
 
           {active === "Settings" && (
