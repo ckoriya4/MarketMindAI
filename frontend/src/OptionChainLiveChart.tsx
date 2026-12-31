@@ -144,6 +144,29 @@ function parsePrice(value: unknown): number | null {
         : null;
 }
 
+/**
+ * ORB levels:
+ * First read the main API fields.
+ * If they are empty, use the values stored in latest_event.
+ */
+function getOrbOpeningHigh(
+    status: OrbStatusResponse | null
+): number | null {
+    return (
+        parsePrice(status?.opening_high) ??
+        parsePrice(status?.latest_event?.opening_high)
+    );
+}
+
+function getOrbOpeningLow(
+    status: OrbStatusResponse | null
+): number | null {
+    return (
+        parsePrice(status?.opening_low) ??
+        parsePrice(status?.latest_event?.opening_low)
+    );
+}
+
 function getOrbAction(status: OrbStatusResponse | null): string {
     if (!status) return "WAITING FOR BREAKOUT";
 
@@ -339,8 +362,9 @@ export default function OptionChainLiveChart(props: Props) {
             orbLowLineRef.current = null;
         }
 
-        const high = parsePrice(orbStatus?.opening_high);
-        const low = parsePrice(orbStatus?.opening_low);
+        // FIX: Use latest_event fallback when top-level fields are empty.
+        const high = getOrbOpeningHigh(orbStatus);
+        const low = getOrbOpeningLow(orbStatus);
 
         if (high !== null) {
             orbHighLineRef.current = series.createPriceLine({
@@ -1046,8 +1070,9 @@ export default function OptionChainLiveChart(props: Props) {
         (item) => item.group === 2
     ).length;
 
-    const orbHigh = parsePrice(orbStatus?.opening_high);
-    const orbLow = parsePrice(orbStatus?.opening_low);
+    // FIX: Display the same fallback values used by chart lines.
+    const orbHigh = getOrbOpeningHigh(orbStatus);
+    const orbLow = getOrbOpeningLow(orbStatus);
 
     const orbAction = getOrbAction(orbStatus);
     const orbEventTime = getOrbEventTime(orbStatus);
