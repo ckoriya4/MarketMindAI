@@ -52,6 +52,7 @@ const navItems = [
   "Charts",
   "Signals",
   "News & Events",
+  "Suggestions",
   "Settings"
 ];
 
@@ -686,7 +687,18 @@ function DashboardApp() {
             <button
               key={n}
               className={active === n ? "nav active" : "nav"}
-              onClick={() => setActive(n)}
+              onClick={() => {
+                if (n === "Suggestions") {
+                  window.open(
+                    "https://script.google.com/macros/s/AKfycbxVhI7FpHXhulfUz4C7yuCmDtX2gZ2jZubYC_haj4C2p1Z91gD_pfkzD4NE8eCAnn3X/exec",
+                    "_blank",
+                    "noopener,noreferrer"
+                  );
+                  return;
+                }
+
+                setActive(n);
+              }}
             >
               {n}
             </button>

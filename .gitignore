@@ -28,3 +28,9 @@ Thumbs.db
 # Tailscale local state and credentials
 .tailscale/
 tailscaled.state
+
+# Suggestions - private credentials and Telegram session
+frontend/suggestions/*.json
+frontend/suggestions/*.session
+frontend/suggestions/api_hash.txt
+frontend/suggestions/sheet_id.txt
