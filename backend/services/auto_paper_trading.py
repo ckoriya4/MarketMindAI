@@ -5,16 +5,21 @@ Paper trading only. No real orders.
 Storage:
 - Google Sheets is the source of truth.
 - One trade per user per ORB Event ID.
-- Exactly one current Kite lot per automatic entry.
+- Four current Kite lots per automatic entry.
 - User-specific Auto Trading setting.
 - Live entries are accepted only for ORB events created after this
   worker process started. Older events are historical-backfill only.
 
+Entry:
+- One strike ITM from the NIFTY breakout candle close
+  (CALL: ATM - 50, PUT: ATM + 50).
+- Only within ENTRY_MAX_DELAY_SECONDS of the breakout candle close.
+
 Live exits:
-- Record +5, +10, +15 and +20 point milestones.
-- Record -5, -10, -15 and -20 point milestones.
-- Close only at +20 or -20 points.
-- Each milestone is recorded and notified once per trade.
+- Sell one lot at each new level: +/-5, +/-10, +/-15 points.
+- Sell all remaining lots at +20, -20 or ORB return to range.
+  Each sale is a PARTIAL SELL row and one notification.
+- The TRADE row holds the total realized P&L.
 - Exit prices use the actual executable option bid.
 
 Historical login backfill:
@@ -22,8 +27,8 @@ Historical login backfill:
 - Uses actual Kite historical option 5-minute candles.
 - Entry: Open of the first completed option candle after the
   underlying breakout candle.
-- Exit: Close of the option candle matching the underlying
-  Return-to-Range candle.
+- Lot sales use completed option candle closes.
+- Otherwise exit at the close of the Return-to-Range candle.
 - Historical trades are labelled SIMULATED HISTORICAL FILL.
 - Never substitutes current LTP/bid/ask for historical prices.
 """
@@ -51,7 +56,11 @@ SHEET_NAME = "Auto Paper Trading"
 
 MILESTONES = (5.0, 10.0, 15.0, 20.0)
 AUTO_EXIT_POINTS = 20.0
-AUTO_STRIKE_OFFSET = 50
+ITM_OFFSET = 50
+AUTO_LOTS = 4
+STRIKE_STEP = 50
+EXIT_ON_RETURN_TO_RANGE = True
+ENTRY_MAX_DELAY_SECONDS = 180
 
 AUTO_SCAN_SECONDS = 6
 QUOTE_MAX_AGE_SECONDS = 180
@@ -359,13 +368,17 @@ def _all_orb_events(trading_date):
 
 def _select_contract(kite, event):
     action = _event_action(event)
-    atm = _number(_field(event, "atm_strike", "ATM Strike"))
+    spot = _number(_field(event, "nifty_spot", "NIFTY Spot"))
+    if spot > 0:
+        atm = int(spot / STRIKE_STEP + 0.5) * STRIKE_STEP
+    else:
+        atm = _number(_field(event, "atm_strike", "ATM Strike"))
     if atm <= 0:
         raise ValueError("Invalid ATM strike.")
     if action == "CALL BUY":
-        option_type, strike = "CE", atm + AUTO_STRIKE_OFFSET
+        option_type, strike = "CE", atm - ITM_OFFSET
     elif action == "PUT BUY":
-        option_type, strike = "PE", atm - AUTO_STRIKE_OFFSET
+        option_type, strike = "PE", atm + ITM_OFFSET
     else:
         raise ValueError("Invalid ORB action.")
     expiry = _expiry_date(_field(event, "expiry", "Expiry"))
@@ -494,68 +507,123 @@ def _notify_entry(user_id, trade):
         f"Signal: {trade['Action']}\n"
         f"Contract: {trade['Trading Symbol']}\n"
         f"Entry: ₹{_number(trade['Buy Price']):.2f}\n"
-        f"Quantity: {trade['Quantity']} (1 Kite lot)\n"
+        f"Quantity: {trade['Quantity']} ({AUTO_LOTS} lots)\n"
         f"Event ID: {trade['Event ID']}\n"
-        "Milestones: +5/+10/+15/+20 and -5/-10/-15/-20 points"
+        "Sell 1 lot every 5 points; rest at +20 / -20"
     )
     return _notify_user(user_id, message)
 
 
-def _milestone_rows(rows, user_id, event_id):
+def _level_label(points):
+    return f"SELL {points:+g}"
+
+
+def _trade_rows(rows, user_id, event_id):
+    return [
+        row for row in rows
+        if _text(row.get("User ID")) == _text(user_id)
+        and _text(row.get("Event ID")) == _text(event_id)
+    ]
+
+
+def _recorded_levels(rows, user_id, event_id):
     done = set()
-    for row in rows:
-        if (
-            _text(row.get("Record Type")).upper() == "MILESTONE"
-            and _text(row.get("User ID")) == _text(user_id)
-            and _text(row.get("Event ID")) == _text(event_id)
-        ):
-            done.add(_text(row.get("Status")).upper())
+    for row in _trade_rows(rows, user_id, event_id):
+        if _text(row.get("Record Type")).upper() in ("PARTIAL SELL", "SELL", "MILESTONE"):
+            status = _text(row.get("Status")).upper()
+            # Rows written by older versions: "MILESTONE UP 5".
+            status = status.replace("MILESTONE UP ", "SELL +")
+            status = status.replace("MILESTONE DOWN ", "SELL -")
+            done.add(status)
     return done
 
 
-def _record_milestone(user_id, trade, points, live_price, quantity, rows):
-    direction = "UP" if points > 0 else "DOWN"
-    label = f"MILESTONE {direction} {abs(points):g}"
-    done = _milestone_rows(rows, user_id, trade["Event ID"])
-    if label.upper() in done:
-        return
-    pnl = round((live_price - _number(trade["Buy Price"])) * quantity, 2)
-    milestone_row = {
-        "Record Type": "MILESTONE",
+def _sold(rows, user_id, event_id):
+    """Quantity sold and realized P&L from this trade's PARTIAL SELL rows."""
+    sales = [
+        row for row in _trade_rows(rows, user_id, event_id)
+        if _text(row.get("Record Type")).upper() == "PARTIAL SELL"
+    ]
+    quantity = sum(int(_number(row.get("Quantity"))) for row in sales)
+    pnl = round(sum(_number(row.get("P&L")) for row in sales), 2)
+    return quantity, pnl
+
+
+def _crossed_levels(points):
+    return [
+        value if points > 0 else -value
+        for value in MILESTONES if abs(points) >= value
+    ]
+
+
+def _plan_sales(trade, points, rows, returned=False):
+    """List of (label, quantity) that should be sold at this price."""
+    user_id, event_id = trade.get("User ID"), trade.get("Event ID")
+    total = int(_number(trade.get("Quantity")))
+    lot = int(_number(trade.get("Lot Size"))) or total
+    remaining = total - _sold(rows, user_id, event_id)[0]
+    done = _recorded_levels(rows, user_id, event_id)
+    sales = []
+    for level in _crossed_levels(points):
+        label = _level_label(level)
+        final = abs(level) >= AUTO_EXIT_POINTS
+        if remaining <= 0 or (label in done and not final):
+            continue
+        quantity = remaining if final else min(lot, remaining)
+        sales.append((label, quantity))
+        remaining -= quantity
+    if returned and remaining > 0:
+        sales.append(("SELL RETURN", remaining))
+    return sales
+
+
+def _record_sale(user_id, trade, label, price, quantity, rows,
+                 sell_time=None, fill_type=LIVE_FILL_LABEL, notify=True):
+    buy = _number(trade["Buy Price"])
+    pnl = round((price - buy) * quantity, 2)
+    row = {header: trade.get(header, "") for header in HEADERS}
+    row.update({
+        "Record Type": "PARTIAL SELL",
         "User ID": user_id,
         "Enabled": True,
-        "Event ID": trade["Event ID"],
-        "Trading Date": trade.get("Trading Date", _today()),
-        "Signal Time": trade.get("Signal Time", ""),
-        "Action": trade.get("Action", ""),
-        "Trading Symbol": trade.get("Trading Symbol", ""),
-        "Option Type": trade.get("Option Type", ""),
-        "Strike": trade.get("Strike", ""),
-        "Expiry": trade.get("Expiry", ""),
-        "Lot Size": trade.get("Lot Size", quantity),
-        "Buy Price": trade.get("Buy Price", ""),
-        "Buy Time": trade.get("Buy Time", ""),
-        "Sell Price": round(live_price, 2),
-        "Sell Time": _time_text(),
+        "Sell Price": round(price, 2),
+        "Sell Time": _time_text(sell_time),
         "Quantity": quantity,
         "P&L": pnl,
-        # Store the milestone key in the existing Status column so
-        # deduplication works even if an older Sheet header lacks Fill Type.
-        "Status": label.upper(),
+        "Status": label,
         "Updated At": _time_text(),
-        "Fill Type": label,
-    }
-    _append_row(milestone_row)
-    rows.append(milestone_row)
-    _notify_user(
-        user_id,
-        f"📍 AUTO PAPER TRADE MILESTONE\n"
-        f"{trade.get('Trading Symbol', '')}\n"
-        f"{label}: {points:+g} points\n"
-        f"Option bid: ₹{live_price:.2f}\n"
-        f"Unrealized P&L: ₹{pnl:.2f}\n"
-        "Trade remains OPEN.",
-    )
+        "Fill Type": fill_type,
+    })
+    _append_row(row)
+    rows.append(row)
+    if notify:
+        sold, total_pnl = _sold(rows, user_id, trade["Event ID"])
+        left = int(_number(trade["Quantity"])) - sold
+        _notify_user(
+            user_id,
+            f"{'🟢' if pnl >= 0 else '🔴'} AUTO PAPER {label}\n"
+            f"{trade.get('Trading Symbol', '')}\n"
+            f"Buy: ₹{buy:.2f} | Sell: ₹{price:.2f}\n"
+            f"Quantity sold: {quantity} | Remaining: {left}\n"
+            f"This sale P&L: ₹{pnl:.2f}\n"
+            f"Total realized P&L: ₹{total_pnl:.2f}"
+            + ("\nTrade CLOSED." if left <= 0 else ""),
+        )
+
+
+def _position_update(trade, rows, sell_time=None):
+    """Values for the TRADE row after sales."""
+    total = int(_number(trade["Quantity"]))
+    sold, pnl = _sold(rows, trade["User ID"], trade["Event ID"])
+    update = {"P&L": pnl, "Updated At": _time_text()}
+    if sold >= total:
+        update.update({
+            "Status": "CLOSED",
+            # Average sell price across all lots.
+            "Sell Price": round(_number(trade["Buy Price"]) + pnl / total, 2),
+            "Sell Time": _time_text(sell_time),
+        })
+    return update
 
 
 def backfill_auto_paper_trading_for_user(user_id, login_time=None):
@@ -619,7 +687,8 @@ def backfill_auto_paper_trading_for_user(user_id, login_time=None):
                         if exit_candle is None:
                             skipped += 1
                             continue
-                    qty = int(contract["lot_size"])
+                    lot = int(contract["lot_size"])
+                    qty = lot * AUTO_LOTS
                     buy = round(entry["open"], 2)
                     trade = {
                         "Record Type": "TRADE", "User ID": user_id, "Enabled": True,
@@ -627,23 +696,47 @@ def backfill_auto_paper_trading_for_user(user_id, login_time=None):
                         "Signal Time": _time_text(breakout_time), "Action": _event_action(event),
                         "Trading Symbol": contract["symbol"], "Option Type": contract["option_type"],
                         "Strike": contract["strike"], "Expiry": contract["expiry"],
-                        "Lot Size": qty, "Buy Price": buy, "Buy Time": _time_text(entry["time"]),
+                        "Lot Size": lot, "Buy Price": buy, "Buy Time": _time_text(entry["time"]),
                         "Sell Price": "", "Sell Time": "", "Quantity": qty, "P&L": 0,
                         "Status": "OPEN", "Updated At": _time_text(),
                         "Fill Type": HISTORICAL_FILL_LABEL,
                     }
-                    if exit_candle:
-                        sell = round(exit_candle["close"], 2)
-                        trade.update({
-                            "Sell Price": sell,
-                            "Sell Time": _time_text(exit_candle["time"]),
-                            "P&L": round((sell - buy) * qty, 2),
-                            "Status": "CLOSED",
-                        })
                     if not _get_user_auto_enabled(user_id):
                         break
                     _append_row(trade)
                     existing.add((user_id, event_id))
+                    # Walk completed candles and sell lot by lot. The TRADE
+                    # row is rebuilt in memory, then written once.
+                    sales = []
+                    for candle in candles:
+                        if candle["time"] < entry["time"]:
+                            continue
+                        if candle["time"] + timedelta(minutes=5) > effective_end:
+                            break
+                        returned = bool(
+                            EXIT_ON_RETURN_TO_RANGE and exit_candle
+                            and candle["time"] >= exit_candle["time"]
+                        )
+                        points = round(candle["close"] - buy, 2)
+                        for label, quantity in _plan_sales(trade, points, sales, returned):
+                            _record_sale(
+                                user_id, trade, label, candle["close"], quantity,
+                                sales, sell_time=candle["time"],
+                                fill_type=HISTORICAL_FILL_LABEL, notify=False,
+                            )
+                        if returned or _sold(sales, user_id, event_id)[0] >= qty:
+                            break
+                    if sales:
+                        update = _position_update(trade, sales, candle["time"])
+                        saved = _read_records(force=True)
+                        for number, row in enumerate(saved, start=2):
+                            if (
+                                _text(row.get("Record Type")).upper() == "TRADE"
+                                and _text(row.get("User ID")) == user_id
+                                and _text(row.get("Event ID")) == event_id
+                            ):
+                                _update_row(number, update)
+                                break
                     created += 1
                 except Exception:
                     skipped += 1
@@ -657,7 +750,20 @@ def backfill_auto_paper_trading_for_user(user_id, login_time=None):
             return {"success": False, "created": 0, "message": str(exc)}
 
 
-def _monitor_open_trades(kite, rows):
+def _returned_breakout_ids():
+    """Breakout Event IDs that already have a Return-to-Range signal."""
+    try:
+        return {
+            _event_breakout_link(event)
+            for event in _all_orb_events(_today())
+            if _is_return_event(event) and _event_breakout_link(event)
+        }
+    except Exception:
+        logger.exception("Unable to read ORB return signals.")
+        return set()
+
+
+def _monitor_open_trades(kite, rows, returned):
     # A single cached sheet read is shared by this whole scan.
     for row_number, row in enumerate(rows, start=2):
         if _text(row.get("Record Type")).upper() != "TRADE":
@@ -673,42 +779,26 @@ def _monitor_open_trades(kite, rows):
         try:
             quote = _get_live_quote(kite, symbol, "SELL")
             bid = quote["price"]
-            if quote["available"] < qty:
-                continue
             points = round(bid - buy_price, 2)
-            # Record every threshold crossed, even if one quote jumps
-            # across several thresholds in a single worker cycle.
-            thresholds = [v for v in MILESTONES if points >= v]
-            thresholds += [-v for v in MILESTONES if points <= -v]
-            for threshold in thresholds:
-                _record_milestone(user_id, row, threshold, bid, qty, rows)
-            if points >= AUTO_EXIT_POINTS or points <= -AUTO_EXIT_POINTS:
-                pnl = round((bid - buy_price) * qty, 2)
-                reason = "+20 POINT TARGET" if points >= AUTO_EXIT_POINTS else "-20 POINT STOP"
-                _update_row(row_number, {
-                    "Sell Price": round(bid, 2),
-                    "Sell Time": _time_text(),
-                    "P&L": pnl,
-                    "Status": "CLOSED",
-                    "Updated At": _time_text(),
-                })
-                # Mark in memory so a second pass in this process cannot
-                # send another close alert for this same row.
-                row["Status"] = "CLOSED"
-                row["Sell Price"] = round(bid, 2)
-                row["P&L"] = pnl
-                _notify_user(
-                    user_id,
-                    f"✅ AUTO PAPER TRADE EXIT\n{symbol}\nReason: {reason}\n"
-                    f"Entry: ₹{buy_price:.2f}\nExit bid: ₹{bid:.2f}\n"
-                    f"Quantity: {qty}\nRealized P&L: ₹{pnl:.2f}",
-                )
-                logger.info("Auto trade closed user=%s symbol=%s reason=%s pnl=%s", user_id, symbol, reason, pnl)
+            came_back = (
+                EXIT_ON_RETURN_TO_RANGE
+                and _text(row.get("Event ID")) in returned
+            )
+            sales = _plan_sales(row, points, rows, came_back)
+            if quote["available"] < sum(quantity for _, quantity in sales):
+                continue
+            for label, quantity in sales:
+                _record_sale(user_id, row, label, bid, quantity, rows)
+            # Also closes a trade left OPEN if an earlier update failed.
+            if sales or _sold(rows, user_id, row.get("Event ID"))[0] >= qty:
+                update = _position_update(row, rows)
+                _update_row(row_number, update)
+                row.update(update)
         except Exception:
             logger.exception("Unable to monitor auto trade user=%s symbol=%s", user_id, symbol)
 
 
-def _open_new_trades(kite, rows):
+def _open_new_trades(kite, rows, returned):
     events = _orb_events()
     if not events:
         return
@@ -730,16 +820,21 @@ def _open_new_trades(kite, rows):
         for event in events:
             event_id = _event_id(event)
             key = (user_id, event_id)
-            if key in existing:
+            if key in existing or (EXIT_ON_RETURN_TO_RANGE and event_id in returned):
                 continue
             signal_time = _event_time(event) or _event_breakout_time(event)
             # Critical: do not execute any pre-existing signal at current price.
-            if signal_time is None or signal_time < _LIVE_STARTED_AT:
+            if signal_time is None:
+                continue
+            closed_at = signal_time + timedelta(minutes=5)
+            delay = (_now() - closed_at).total_seconds()
+            if closed_at < _LIVE_STARTED_AT or delay > ENTRY_MAX_DELAY_SECONDS:
                 continue
             try:
                 contract = _select_contract(kite, event)
                 quote = _get_live_quote(kite, contract["symbol"], "BUY")
-                qty = int(contract["lot_size"])
+                lot = int(contract["lot_size"])
+                qty = lot * AUTO_LOTS
                 if quote["available"] < qty:
                     continue
                 if not _get_user_auto_enabled(user_id):
@@ -750,7 +845,7 @@ def _open_new_trades(kite, rows):
                     "Signal Time": _time_text(signal_time), "Action": _event_action(event),
                     "Trading Symbol": contract["symbol"], "Option Type": contract["option_type"],
                     "Strike": contract["strike"], "Expiry": contract["expiry"],
-                    "Lot Size": qty, "Buy Price": round(quote["price"], 2),
+                    "Lot Size": lot, "Buy Price": round(quote["price"], 2),
                     "Buy Time": _time_text(), "Sell Price": "", "Sell Time": "",
                     "Quantity": qty, "P&L": 0, "Status": "OPEN",
                     "Updated At": _time_text(), "Fill Type": LIVE_FILL_LABEL,
@@ -779,8 +874,9 @@ def process_auto_paper_trading():
         # Cache-aware read. The storage layer's short cache avoids repeated
         # Google Sheets API calls during the six-second worker interval.
         rows = _read_records(force=False)
-        _monitor_open_trades(kite, rows)
-        _open_new_trades(kite, rows)
+        returned = _returned_breakout_ids()
+        _monitor_open_trades(kite, rows, returned)
+        _open_new_trades(kite, rows, returned)
     except Exception:
         logger.exception("Auto paper trading worker failed.")
     finally:
@@ -802,8 +898,8 @@ def get_auto_trading_status(user=Depends(current_user)):
     for trade in trades:
         if _text(trade.get("Trading Date")) != today:
             continue
-        if _text(trade.get("Status")).upper() == "CLOSED":
-            closed_pnl += _number(trade.get("P&L"))
+        # Includes lots already sold from a trade that is still open.
+        closed_pnl += _number(trade.get("P&L"))
     return {
         "success": True,
         "auto_enabled": _get_user_auto_enabled(user_id),

@@ -13,8 +13,12 @@ from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from .user_excel_store import LOCK, _records
-from .orb_google_sheets import ORB_EVENT_HISTORY_TAB
-from .telegram_service import send_telegram_message
+from .orb_google_sheets import (
+    ORB_EVENT_HISTORY_TAB,
+    mark_event_sent,
+    send_once,
+    sent_event_ids,
+)
 
 
 logger = logging.getLogger("marketmind.orb_login_replay")
@@ -210,7 +214,11 @@ def replay_today_orb_events(
         )
         return 0
 
-    events = get_today_orb_events_until(login_time)
+    already_sent = sent_event_ids(chat_id)
+    events = [
+        event for event in get_today_orb_events_until(login_time)
+        if event["event_id"] not in already_sent
+    ]
 
     if not events:
         logger.info(
@@ -235,15 +243,9 @@ def replay_today_orb_events(
         )
 
         try:
-            result = send_telegram_message(
-                chat_id,
-                replay_message,
-            )
-
-            if result is False:
-                raise RuntimeError(
-                    "Telegram service returned False."
-                )
+            if not send_once(event["event_id"], chat_id, replay_message):
+                continue
+            mark_event_sent(event["event_id"], chat_id)
 
             delivered += 1
 

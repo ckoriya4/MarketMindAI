@@ -1,9 +1,8 @@
 
 """Google Sheets storage for MarketMind AI Index ORB and WMA strategies.
 
-Google Sheets is the source of truth. No PostgreSQL is used here.
-Telegram chat IDs are used only in memory for delivery and are never written
-to queue, history, state, or delivery-ledger sheets.
+Google Sheets is the source of truth.
+Telegram chat IDs are never written to strategy sheets.
 """
 
 import json
@@ -22,6 +21,7 @@ from .user_excel_store import (
 )
 from .telegram_service import send_telegram_message
 
+
 log = logging.getLogger("marketmind.strategy_google_sheets")
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -31,6 +31,9 @@ ORB_HISTORY_TAB = "ORB Signal History"
 WMA_HISTORY_TAB = "WMA Signal History"
 WMA_STATE_TAB = "WMA Signal State"
 TELEGRAM_DELIVERY_TAB = "Strategy Telegram Delivery"
+
+# Compatibility alias for older modules.
+ORB_EVENT_HISTORY_TAB = ORB_HISTORY_TAB
 
 ORB_EVENT_TYPES = {
     "ORB_SIGNAL",
@@ -46,18 +49,19 @@ STATE_HEADERS = [
     "Trading Date", "Symbol", "ATM Spot", "ATM Strike", "Expiry",
     "CE Symbol", "CE Token", "CE Exchange", "PE Symbol", "PE Token",
     "PE Exchange", "Opening Candle Start", "Opening Candle End",
-    "CE Opening High", "CE Opening Low", "PE Opening High", "PE Opening Low",
-    "CE Last Processed 5m Candle", "PE Last Processed 5m Candle",
-    "Last Notified Signal", "CE Last LTP", "PE Last LTP",
-    "CE Cycle State", "PE Cycle State", "CE Last Breakout Candle",
-    "PE Last Breakout Candle", "CE Last Range Return Candle",
-    "PE Last Range Return Candle", "CE Last Breakout Side",
-    "PE Last Breakout Side", "Index Instrument", "Index Token",
-    "Index Exchange", "NIFTY Opening High", "NIFTY Opening Low",
-    "Opening Range Candle Time", "Last Index LTP", "Last Index Quote Time",
-    "ORB Cycle State", "Last Breakout Side", "Last Breakout Time",
-    "Last Breakout LTP", "Last Range Return Time", "Last Range Return LTP",
-    "Last Range Return Option LTP",
+    "CE Opening High", "CE Opening Low", "PE Opening High",
+    "PE Opening Low", "CE Last Processed 5m Candle",
+    "PE Last Processed 5m Candle", "Last Notified Signal",
+    "CE Last LTP", "PE Last LTP", "CE Cycle State", "PE Cycle State",
+    "CE Last Breakout Candle", "PE Last Breakout Candle",
+    "CE Last Range Return Candle", "PE Last Range Return Candle",
+    "CE Last Breakout Side", "PE Last Breakout Side",
+    "Index Instrument", "Index Token", "Index Exchange",
+    "NIFTY Opening High", "NIFTY Opening Low",
+    "Opening Range Candle Time", "Last Index LTP",
+    "Last Index Quote Time", "ORB Cycle State", "Last Breakout Side",
+    "Last Breakout Time", "Last Breakout LTP", "Last Range Return Time",
+    "Last Range Return LTP", "Last Range Return Option LTP",
     "Last Processed Index Quote Time", "Last Processed Index 5m Candle",
     "Last ORB Event ID", "State", "Updated At",
     "Opening Range Notification Sent",
@@ -95,9 +99,16 @@ DELIVERY_HEADERS = [
     "Created At", "Updated At",
 ]
 
-_HEADER_CACHE = {}
 _HEADER_LOCK = threading.RLock()
+_DELIVERY_LOCK = threading.RLock()
+_SEND_LOCK = threading.Lock()
+_SENDING = set()
+_SENT = set()
 
+
+# =====================================================
+# COMMON HELPERS
+# =====================================================
 
 def _now_ist():
     return datetime.now(IST).isoformat(timespec="seconds")
@@ -106,111 +117,109 @@ def _now_ist():
 def _normalise_event_time(value):
     if value is None or value == "":
         return ""
+
     if isinstance(value, datetime):
         parsed = value
     else:
-        raw = str(value).strip()
-        if not raw:
-            return ""
         try:
-            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(
+                str(value).strip().replace("Z", "+00:00")
+            )
         except (TypeError, ValueError):
-            return raw
+            return str(value).strip()
+
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=IST)
     else:
         parsed = parsed.astimezone(IST)
+
     return parsed.isoformat(timespec="seconds")
 
 
 def _remove_telegram_ids(value):
+    """Remove chat identifiers recursively before persisting strategy data."""
     if isinstance(value, dict):
         result = {}
+
         for key, item in value.items():
             normalized = (
                 str(key).strip().lower()
-                .replace("-", "_").replace(" ", "_")
+                .replace("-", "_")
+                .replace(" ", "_")
             )
+
             if (
                 "telegram_chat_id" in normalized
                 or "telegram_id" in normalized
                 or normalized in {"chat_id", "chatid"}
             ):
                 continue
+
             result[key] = _remove_telegram_ids(item)
+
         return result
+
     if isinstance(value, list):
         return [_remove_telegram_ids(item) for item in value]
+
     return value
 
 
 def _invalidate_records(tab):
-    cache = getattr(store, "_records_cache", None)
-    if isinstance(cache, dict):
-        cache.pop(tab, None)
+    store._invalidate(tab)
 
 
 def _ensure_headers(tab, headers):
+    """Use the shared store header cache; avoid a second row_values request."""
     with _HEADER_LOCK:
-        ws = _ws(tab)
-        cached = _HEADER_CACHE.get(tab)
+        if tab not in SHEETS:
+            SHEETS[tab] = list(headers)
 
-        if cached is None:
-            current = list(ws.row_values(1) or [])
-            _HEADER_CACHE[tab] = list(current)
         else:
-            current = list(cached)
+            for header in headers:
+                if header not in SHEETS[tab]:
+                    SHEETS[tab].append(header)
 
-        if not current:
-            if headers:
-                ws.update(
-                    values=[list(headers)],
-                    range_name="A1",
-                    value_input_option="RAW",
-                )
-                current = list(headers)
-                _HEADER_CACHE[tab] = current
-                _invalidate_records(tab)
-            return ws
+        # _ws performs header reconciliation through the shared store cache.
+        ws = _ws(tab)
 
-        missing = [name for name in headers if name not in current]
+        # The shared header list is authoritative for this process.
+        actual = store._headers(tab)
+
+        missing = [header for header in headers if header not in actual]
         if missing:
-            current.extend(missing)
+            updated = actual + missing
             ws.update(
-                values=[current],
+                values=[updated],
                 range_name="A1",
                 value_input_option="RAW",
             )
-            _HEADER_CACHE[tab] = current
+            store._headers_cache[tab] = updated
             _invalidate_records(tab)
 
         return ws
 
 
 def _headers(tab):
-    if tab not in _HEADER_CACHE:
-        _ensure_headers(tab, [])
-    return list(_HEADER_CACHE.get(tab, []))
+    return store._headers(tab)
 
 
 def initialize():
-    """Initialize active Google Sheets tabs and add missing headers."""
+    """Initialize all strategy tabs and reconcile their headers."""
     with LOCK:
-        SHEETS[STATE_TAB] = STATE_HEADERS
-        SHEETS[TELEGRAM_QUEUE_TAB] = TELEGRAM_QUEUE_HEADERS
-        SHEETS[ORB_HISTORY_TAB] = ORB_HISTORY_HEADERS
-        SHEETS[WMA_HISTORY_TAB] = WMA_HISTORY_HEADERS
-        SHEETS[WMA_STATE_TAB] = WMA_STATE_HEADERS
-        SHEETS[TELEGRAM_DELIVERY_TAB] = DELIVERY_HEADERS
-
-        for tab, headers in (
+        definitions = (
             (STATE_TAB, STATE_HEADERS),
             (TELEGRAM_QUEUE_TAB, TELEGRAM_QUEUE_HEADERS),
             (ORB_HISTORY_TAB, ORB_HISTORY_HEADERS),
             (WMA_HISTORY_TAB, WMA_HISTORY_HEADERS),
             (WMA_STATE_TAB, WMA_STATE_HEADERS),
             (TELEGRAM_DELIVERY_TAB, DELIVERY_HEADERS),
-        ):
+        )
+
+        for tab, headers in definitions:
+            SHEETS[tab] = list(headers)
+
+        for tab, headers in definitions:
             _ensure_headers(tab, headers)
 
     log.info("Strategy Google Sheets initialized.")
@@ -218,9 +227,11 @@ def initialize():
 
 def _row_number(records, key, value):
     target = str(value).strip()
+
     for number, row in enumerate(records, start=2):
         if str(row.get(key, "")).strip() == target:
             return number
+
     return None
 
 
@@ -228,58 +239,47 @@ def _append_row(tab, headers, data):
     ws = _ensure_headers(tab, headers)
     actual_headers = _headers(tab)
 
+    safe_data = _remove_telegram_ids(dict(data or {}))
+
     ws.append_row(
         [
-            "" if data.get(header) is None else data.get(header, "")
+            "" if safe_data.get(header) is None
+            else safe_data.get(header, "")
             for header in actual_headers
         ],
         value_input_option="RAW",
     )
+
     _invalidate_records(tab)
 
 
 def _update_row(tab, headers, row_number, values):
-    """Update a row using its actual worksheet row, without another read."""
-    ws = _ensure_headers(tab, headers)
-    actual_headers = _headers(tab)
-
+    """Update using the shared store cache, without an extra row read."""
     if row_number < 2:
         raise ValueError("Invalid Google Sheets row number.")
 
-    # Use the worksheet's row data to avoid mismatches if blank rows exist.
-    # This is a single targeted read, not a full-sheet read.
-    old_values = list(ws.row_values(row_number) or [])
-    if len(old_values) < len(actual_headers):
-        old_values.extend([""] * (len(actual_headers) - len(old_values)))
-    else:
-        old_values = old_values[:len(actual_headers)]
+    _ensure_headers(tab, headers)
 
-    data = dict(values or {})
-    if "Updated At" in actual_headers:
+    data = _remove_telegram_ids(dict(values or {}))
+
+    if "Updated At" in _headers(tab):
         data["Updated At"] = _now_ist()
 
-    for key, value in data.items():
-        if key in actual_headers:
-            old_values[actual_headers.index(key)] = (
-                "" if value is None else value
-            )
-
-    ws.update(
-        values=[old_values],
-        range_name=f"A{row_number}",
-        value_input_option="RAW",
-    )
-    _invalidate_records(tab)
+    # The store's update helper uses the shared cached record snapshot.
+    # It performs a fresh read only if the requested row is outside it.
+    store._update(tab, row_number, data)
 
 
 def _upsert(tab, headers, key, value, payload):
     with LOCK:
         _ensure_headers(tab, headers)
+
         records = _records(tab)
         row_number = _row_number(records, key, value)
 
         data = dict(payload or {})
         data[key] = value
+
         if "Updated At" in headers:
             data["Updated At"] = _now_ist()
 
@@ -291,57 +291,257 @@ def _upsert(tab, headers, key, value, payload):
     return True
 
 
+# =====================================================
+# ORB AND WMA STATE
+# =====================================================
+
 def get_state(trading_date):
+    target = str(trading_date).strip()
+
     with LOCK:
         for row in reversed(_records(STATE_TAB)):
-            if str(row.get("Trading Date", "")).strip() == str(trading_date).strip():
+            if str(row.get("Trading Date", "")).strip() == target:
                 return dict(row)
+
     return None
 
 
 def save_state(trading_date, values):
     if not isinstance(values, dict):
         raise ValueError("ORB state must be a dictionary.")
+
     return _upsert(
-        STATE_TAB, STATE_HEADERS, "Trading Date", trading_date, values
+        STATE_TAB,
+        STATE_HEADERS,
+        "Trading Date",
+        trading_date,
+        values,
     )
 
 
 def get_wma_state(trading_date):
+    target = str(trading_date).strip()
+
     with LOCK:
         for row in reversed(_records(WMA_STATE_TAB)):
-            if str(row.get("Trading Date", "")).strip() == str(trading_date).strip():
+            if str(row.get("Trading Date", "")).strip() == target:
                 return dict(row)
+
     return None
 
 
 def save_wma_state(trading_date, values):
     if not isinstance(values, dict):
         raise ValueError("WMA state must be a dictionary.")
+
     return _upsert(
-        WMA_STATE_TAB, WMA_STATE_HEADERS, "Trading Date", trading_date, values
+        WMA_STATE_TAB,
+        WMA_STATE_HEADERS,
+        "Trading Date",
+        trading_date,
+        values,
     )
 
 
-def _find_event(event_id):
-    for number, row in enumerate(_records(TELEGRAM_QUEUE_TAB), start=2):
-        if str(row.get("Event ID", "")).strip() == str(event_id).strip():
-            return number, row
-    return None, None
+# =====================================================
+# HISTORY PAYLOADS
+# =====================================================
+
+def _pick(merged, *keys, default=""):
+    for key in keys:
+        value = merged.get(key)
+
+        if value is not None and value != "":
+            return value
+
+    return default
 
 
-def _update_event(row_number, values):
-    with LOCK:
-        _update_row(
-            TELEGRAM_QUEUE_TAB,
-            TELEGRAM_QUEUE_HEADERS,
-            row_number,
-            values,
+def _merge_event_payload(payload):
+    merged = dict(payload or {})
+    history = merged.get("history")
+
+    if isinstance(history, dict):
+        merged.update(history)
+
+    return merged
+
+
+def _orb_event_history_payload(event_id, payload):
+    merged = _merge_event_payload(payload)
+
+    event_type = str(
+        _pick(
+            merged,
+            "Event Type",
+            "event_type",
+            default="ORB_SIGNAL",
         )
+    ).strip().upper()
+
+    event_time = _pick(
+        merged,
+        "Event Time",
+        "event_time",
+        "Signal Time",
+        "signal_time",
+        "return_time",
+        "breakout_time",
+        "opening_range_time",
+        "signal_at",
+    )
+
+    signal_time = _pick(
+        merged,
+        "Signal Time",
+        "signal_time",
+        default=event_time,
+    )
+
+    return {
+        "Event ID": event_id,
+        "Trading Date": _pick(merged, "Trading Date", "trading_date"),
+        "Signal Time": _normalise_event_time(signal_time),
+        "Action": _pick(merged, "Action", "action"),
+        "Option Type": _pick(
+            merged,
+            "Option Type",
+            "option_type",
+            "instrument_type",
+        ),
+        "ATM Strike": _pick(
+            merged,
+            "ATM Strike",
+            "atm_strike",
+            "strike",
+        ),
+        "Expiry": _pick(merged, "Expiry", "expiry"),
+        "Trading Symbol": _pick(
+            merged,
+            "Trading Symbol",
+            "trading_symbol",
+            "option_symbol",
+        ),
+        "Opening High": _pick(
+            merged,
+            "Opening High",
+            "opening_high",
+            "nifty_opening_high",
+        ),
+        "Opening Low": _pick(
+            merged,
+            "Opening Low",
+            "opening_low",
+            "nifty_opening_low",
+        ),
+        "Breakout Side": _pick(
+            merged,
+            "Breakout Side",
+            "breakout_side",
+            "side",
+        ),
+        "Breakout Candle Time": _normalise_event_time(
+            _pick(
+                merged,
+                "Breakout Candle Time",
+                "breakout_candle_time",
+                "candle_time",
+                "breakout_time",
+            )
+        ),
+        "Breakout Candle Close": _pick(
+            merged,
+            "Breakout Candle Close",
+            "breakout_candle_close",
+            "candle_close",
+            "breakout_ltp",
+        ),
+        "Buy Price": _pick(merged, "Buy Price", "buy_price"),
+        "Option LTP": _pick(
+            merged,
+            "Option LTP",
+            "option_ltp",
+            "buy_price",
+        ),
+        "NIFTY Spot": _pick(
+            merged,
+            "NIFTY Spot",
+            "nifty_spot",
+            "index_ltp",
+            "breakout_ltp",
+        ),
+        "Event Type": event_type,
+        "Event Time": _normalise_event_time(event_time),
+        "Return Candle Time": _normalise_event_time(
+            _pick(
+                merged,
+                "Return Candle Time",
+                "return_candle_time",
+                "candle_time",
+                "return_time",
+            )
+        ),
+        "Return Candle Close": _pick(
+            merged,
+            "Return Candle Close",
+            "return_candle_close",
+            "candle_close",
+        ),
+        "Return Option LTP": _pick(
+            merged,
+            "Return Option LTP",
+            "return_option_ltp",
+            "option_ltp",
+        ),
+        "Option Quote Time": _normalise_event_time(
+            _pick(
+                merged,
+                "Option Quote Time",
+                "option_quote_time",
+                "quote_time",
+                "ltp_time",
+            )
+        ),
+        "Previous Signal": _pick(
+            merged,
+            "Previous Signal",
+            "previous_signal",
+            "last_notified_signal",
+        ),
+        "Breakout Event ID": _pick(
+            merged,
+            "Breakout Event ID",
+            "breakout_event_id",
+            "related_breakout_event_id",
+        ),
+        "Underlying": _pick(
+            merged,
+            "Underlying",
+            "underlying",
+            "symbol",
+            default="NIFTY",
+        ),
+        "Index Instrument": _pick(
+            merged,
+            "Index Instrument",
+            "index_instrument",
+            default="NSE:NIFTY 50",
+        ),
+        "Opening Range Candle Time": _normalise_event_time(
+            _pick(
+                merged,
+                "Opening Range Candle Time",
+                "opening_range_candle_time",
+                "opening_range_time",
+            )
+        ),
+        "Message": _pick(merged, "Message", "message"),
+    }
 
 
 def _save_history_once(tab, headers, event_id, payload):
     event_id = str(event_id).strip()
+
     if not event_id:
         raise ValueError("History Event ID cannot be empty.")
 
@@ -355,104 +555,12 @@ def _save_history_once(tab, headers, event_id, payload):
         ):
             return False
 
-        data = dict(payload or {})
+        data = _remove_telegram_ids(dict(payload or {}))
         data["Event ID"] = event_id
+
         _append_row(tab, headers, data)
 
     return True
-
-
-def _pick(merged, *keys, default=""):
-    for key in keys:
-        value = merged.get(key)
-        if value is not None and value != "":
-            return value
-    return default
-
-
-def _merge_event_payload(payload):
-    merged = dict(payload)
-    history = payload.get("history")
-    if isinstance(history, dict):
-        merged.update(history)
-    return merged
-
-
-def _orb_event_history_payload(event_id, payload):
-    merged = _merge_event_payload(payload)
-
-    event_type = str(
-        _pick(merged, "Event Type", "event_type", default="ORB_SIGNAL")
-    ).strip().upper()
-
-    event_time = _pick(
-        merged, "Event Time", "event_time", "Signal Time", "signal_time",
-        "return_time", "breakout_time", "opening_range_time", "signal_at",
-    )
-    signal_time = _pick(
-        merged, "Signal Time", "signal_time", default=event_time
-    )
-
-    return {
-        "Event ID": event_id,
-        "Trading Date": _pick(merged, "Trading Date", "trading_date"),
-        "Signal Time": _normalise_event_time(signal_time),
-        "Action": _pick(merged, "Action", "action"),
-        "Option Type": _pick(merged, "Option Type", "option_type", "instrument_type"),
-        "ATM Strike": _pick(merged, "ATM Strike", "atm_strike", "strike"),
-        "Expiry": _pick(merged, "Expiry", "expiry"),
-        "Trading Symbol": _pick(merged, "Trading Symbol", "trading_symbol", "option_symbol"),
-        "Opening High": _pick(merged, "Opening High", "opening_high", "nifty_opening_high"),
-        "Opening Low": _pick(merged, "Opening Low", "opening_low", "nifty_opening_low"),
-        "Breakout Side": _pick(merged, "Breakout Side", "breakout_side", "side"),
-        "Breakout Candle Time": _normalise_event_time(_pick(
-            merged, "Breakout Candle Time", "breakout_candle_time",
-            "candle_time", "breakout_time"
-        )),
-        "Breakout Candle Close": _pick(
-            merged, "Breakout Candle Close", "breakout_candle_close",
-            "candle_close", "breakout_ltp"
-        ),
-        "Buy Price": _pick(merged, "Buy Price", "buy_price"),
-        "Option LTP": _pick(merged, "Option LTP", "option_ltp", "buy_price"),
-        "NIFTY Spot": _pick(
-            merged, "NIFTY Spot", "nifty_spot", "index_ltp", "breakout_ltp"
-        ),
-        "Event Type": event_type,
-        "Event Time": _normalise_event_time(event_time),
-        "Return Candle Time": _normalise_event_time(_pick(
-            merged, "Return Candle Time", "return_candle_time",
-            "candle_time", "return_time"
-        )),
-        "Return Candle Close": _pick(
-            merged, "Return Candle Close", "return_candle_close", "candle_close"
-        ),
-        "Return Option LTP": _pick(
-            merged, "Return Option LTP", "return_option_ltp", "option_ltp"
-        ),
-        "Option Quote Time": _normalise_event_time(_pick(
-            merged, "Option Quote Time", "option_quote_time", "quote_time", "ltp_time"
-        )),
-        "Previous Signal": _pick(
-            merged, "Previous Signal", "previous_signal", "last_notified_signal"
-        ),
-        "Breakout Event ID": _pick(
-            merged, "Breakout Event ID", "breakout_event_id",
-            "related_breakout_event_id"
-        ),
-        "Underlying": _pick(
-            merged, "Underlying", "underlying", "symbol", default="NIFTY"
-        ),
-        "Index Instrument": _pick(
-            merged, "Index Instrument", "index_instrument",
-            default="NSE:NIFTY 50"
-        ),
-        "Opening Range Candle Time": _normalise_event_time(_pick(
-            merged, "Opening Range Candle Time",
-            "opening_range_candle_time", "opening_range_time"
-        )),
-        "Message": _pick(merged, "Message", "message"),
-    }
 
 
 def _save_orb_event_history(event_id, payload):
@@ -465,10 +573,41 @@ def _save_orb_event_history(event_id, payload):
 
 
 def _save_wma_event_history(event_id, payload):
-    """Persist WMA history at event creation, independent of Telegram."""
-    history = payload.get("history")
-    if not isinstance(history, dict):
-        history = payload
+    merged = _merge_event_payload(payload)
+
+    mapping = {
+        "Trading Date": ("Trading Date", "trading_date"),
+        "Signal Time": ("Signal Time", "signal_time", "event_time"),
+        "Action": ("Action", "action"),
+        "Instrument": ("Instrument", "instrument", "symbol"),
+        "Instrument Token": (
+            "Instrument Token",
+            "instrument_token",
+            "token",
+        ),
+        "Timeframe": ("Timeframe", "timeframe"),
+        "Candle Time": ("Candle Time", "candle_time"),
+        "Candle Close": ("Candle Close", "candle_close"),
+        "WMA8": ("WMA8", "wma8"),
+        "SMA8": ("SMA8", "sma8"),
+        "WMA8 - SMA8": ("WMA8 - SMA8", "wma8_sma8_diff"),
+        "MACD Line": ("MACD Line", "macd_line"),
+        "MACD Signal": ("MACD Signal", "macd_signal"),
+        "MACD Line - Signal": (
+            "MACD Line - Signal",
+            "macd_histogram",
+            "macd_diff",
+        ),
+        "Volume": ("Volume", "volume"),
+    }
+
+    history = {"Event ID": event_id}
+
+    for column, aliases in mapping.items():
+        history[column] = _pick(merged, *aliases)
+
+    for column in ("Signal Time", "Candle Time"):
+        history[column] = _normalise_event_time(history[column])
 
     return _save_history_once(
         WMA_HISTORY_TAB,
@@ -479,21 +618,51 @@ def _save_wma_event_history(event_id, payload):
 
 
 def _save_orb_signal_history(event_id, payload):
-    """Compatibility alias."""
+    """Backward-compatible alias."""
     return _save_orb_event_history(event_id, payload)
 
 
+# =====================================================
+# TELEGRAM QUEUE
+# =====================================================
+
+def _find_event(event_id, records=None):
+    if records is None:
+        records = _records(TELEGRAM_QUEUE_TAB)
+
+    target = str(event_id).strip()
+
+    for number, row in enumerate(records, start=2):
+        if str(row.get("Event ID", "")).strip() == target:
+            return number, row
+
+    return None, None
+
+
+def _update_event(row_number, values):
+    with LOCK:
+        _update_row(
+            TELEGRAM_QUEUE_TAB,
+            TELEGRAM_QUEUE_HEADERS,
+            row_number,
+            values,
+        )
+
+
 def queue_event(event_id, payload):
-    """Persist history and Telegram queue exactly once per stable Event ID."""
+    """Save history and queue event once using a stable Event ID."""
     if not isinstance(payload, dict):
         raise ValueError("Event payload must be a dictionary.")
 
     event_id = str(event_id).strip()
+
     if not event_id:
         raise ValueError("Event ID cannot be empty.")
 
     message = str(
-        payload.get("message") or payload.get("Message") or ""
+        payload.get("message")
+        or payload.get("Message")
+        or ""
     ).strip()
 
     if not message:
@@ -508,18 +677,25 @@ def queue_event(event_id, payload):
     safe_payload = _remove_telegram_ids(payload)
     safe_payload["event_type"] = event_type
 
-    # Save strategy history immediately, before Telegram delivery.
+    # History is written independently of Telegram delivery.
     if event_type in ORB_EVENT_TYPES:
         _save_orb_event_history(event_id, safe_payload)
+
     elif event_type == "WMA_SIGNAL":
         _save_wma_event_history(event_id, safe_payload)
 
     with LOCK:
-        _ensure_headers(TELEGRAM_QUEUE_TAB, TELEGRAM_QUEUE_HEADERS)
-        existing_number, _ = _find_event(event_id)
+        _ensure_headers(
+            TELEGRAM_QUEUE_TAB,
+            TELEGRAM_QUEUE_HEADERS,
+        )
+
+        records = _records(TELEGRAM_QUEUE_TAB)
+        existing_number, _ = _find_event(event_id, records)
 
         if existing_number is None:
             now = _now_ist()
+
             _append_row(
                 TELEGRAM_QUEUE_TAB,
                 TELEGRAM_QUEUE_HEADERS,
@@ -548,9 +724,11 @@ def queue_event(event_id, payload):
 
 
 def _save_delivered_history(event_id, payload):
-    """Compatibility function; history is saved during queue_event()."""
+    """Compatibility function; history is saved when queue_event is called."""
     event_type = str(
-        payload.get("event_type") or payload.get("Event Type") or ""
+        payload.get("event_type")
+        or payload.get("Event Type")
+        or ""
     ).strip().upper()
 
     if event_type == "WMA_SIGNAL":
@@ -564,6 +742,7 @@ def _save_delivered_history(event_id, payload):
 
 def get_latest_orb_event(trading_date):
     target_date = str(trading_date).strip()
+
     if not target_date:
         return None
 
@@ -585,9 +764,16 @@ def get_latest_orb_event(trading_date):
             payload = {}
 
         merged = _merge_event_payload(payload)
+
         event_time = _pick(
-            merged, "Event Time", "event_time", "return_time",
-            "signal_time", "breakout_time", "opening_range_time", "signal_at"
+            merged,
+            "Event Time",
+            "event_time",
+            "return_time",
+            "signal_time",
+            "breakout_time",
+            "opening_range_time",
+            "signal_at",
         )
 
         return {
@@ -597,38 +783,73 @@ def get_latest_orb_event(trading_date):
             "event_time": _normalise_event_time(event_time),
             "action": _pick(merged, "Action", "action"),
             "previous_signal": _pick(
-                merged, "Previous Signal", "previous_signal",
-                "last_notified_signal"
+                merged,
+                "Previous Signal",
+                "previous_signal",
+                "last_notified_signal",
             ),
             "underlying": _pick(
-                merged, "Underlying", "underlying", "symbol", default="NIFTY"
+                merged,
+                "Underlying",
+                "underlying",
+                "symbol",
+                default="NIFTY",
             ),
             "index_instrument": _pick(
-                merged, "Index Instrument", "index_instrument",
-                default="NSE:NIFTY 50"
+                merged,
+                "Index Instrument",
+                "index_instrument",
+                default="NSE:NIFTY 50",
             ),
             "nifty_spot": _pick(
-                merged, "NIFTY Spot", "nifty_spot", "index_ltp", "breakout_ltp"
+                merged,
+                "NIFTY Spot",
+                "nifty_spot",
+                "index_ltp",
+                "breakout_ltp",
             ),
             "opening_high": _pick(
-                merged, "Opening High", "opening_high", "nifty_opening_high"
+                merged,
+                "Opening High",
+                "opening_high",
+                "nifty_opening_high",
             ),
             "opening_low": _pick(
-                merged, "Opening Low", "opening_low", "nifty_opening_low"
+                merged,
+                "Opening Low",
+                "opening_low",
+                "nifty_opening_low",
             ),
             "breakout_side": _pick(
-                merged, "Breakout Side", "breakout_side", "side"
+                merged,
+                "Breakout Side",
+                "breakout_side",
+                "side",
             ),
-            "atm_strike": _pick(merged, "ATM Strike", "atm_strike", "strike"),
+            "atm_strike": _pick(
+                merged,
+                "ATM Strike",
+                "atm_strike",
+                "strike",
+            ),
             "expiry": _pick(merged, "Expiry", "expiry"),
             "option_type": _pick(
-                merged, "Option Type", "option_type", "instrument_type"
+                merged,
+                "Option Type",
+                "option_type",
+                "instrument_type",
             ),
             "trading_symbol": _pick(
-                merged, "Trading Symbol", "trading_symbol", "option_symbol"
+                merged,
+                "Trading Symbol",
+                "trading_symbol",
+                "option_symbol",
             ),
             "option_ltp": _pick(
-                merged, "Option LTP", "option_ltp", "buy_price"
+                merged,
+                "Option LTP",
+                "option_ltp",
+                "buy_price",
             ),
             "message": row.get("Message", ""),
         }
@@ -636,19 +857,18 @@ def get_latest_orb_event(trading_date):
     return None
 
 
+# =====================================================
+# USER AND TELEGRAM DELIVERY
+# =====================================================
+
 def _user_id(user):
-    """Use application user ID, never Telegram chat ID."""
+    """Return application user ID, never Telegram chat ID."""
     if not isinstance(user, dict):
         return ""
 
     for key in ("user_id", "User ID", "id", "ID"):
         value = user.get(key)
-        if value is not None and str(value).strip():
-            return str(value).strip()
 
-    # Compatibility fallback for older registration rows.
-    for key in ("email", "Email", "username", "Username"):
-        value = user.get(key)
         if value is not None and str(value).strip():
             return str(value).strip()
 
@@ -658,6 +878,7 @@ def _user_id(user):
 def _chat_id(user):
     if not isinstance(user, dict):
         return ""
+
     return str(
         user.get("telegram_chat_id")
         or user.get("Telegram Chat ID")
@@ -687,33 +908,56 @@ def _set_delivery(
     error="",
     records=None,
 ):
-    """Upsert per-user delivery state. Telegram IDs are never persisted."""
-    with LOCK:
-        _ensure_headers(TELEGRAM_DELIVERY_TAB, DELIVERY_HEADERS)
+    """Update one delivery record using its known row number.
+
+    The in-memory snapshot is updated after every write. No row_values()
+    request is made for delivery status changes.
+    """
+    event_id = str(event_id).strip()
+    user_id = str(user_id).strip()
+
+    if not event_id or not user_id:
+        raise ValueError("Event ID and application User ID are required.")
+
+    with _DELIVERY_LOCK:
+        _ensure_headers(
+            TELEGRAM_DELIVERY_TAB,
+            DELIVERY_HEADERS,
+        )
+
+        if records is None:
+            records = _records(TELEGRAM_DELIVERY_TAB)
 
         row_number, existing = _delivery_record(
             event_id,
             user_id,
-            records=records,
+            records,
         )
 
         now = _now_ist()
+
         data = {
             "Event ID": event_id,
             "User ID": user_id,
             "Status": status,
             "Attempts": attempts,
             "Last Error": str(error or "")[:500],
-            "Created At": (existing or {}).get("Created At") or now,
+            "Created At": (
+                (existing or {}).get("Created At") or now
+            ),
             "Updated At": now,
         }
 
         if row_number is None:
+            # Appending creates the next logical row. Keep the batch snapshot
+            # in sync so subsequent users do not reuse a stale row number.
             _append_row(
                 TELEGRAM_DELIVERY_TAB,
                 DELIVERY_HEADERS,
                 data,
             )
+            records.append(dict(data))
+
         else:
             _update_row(
                 TELEGRAM_DELIVERY_TAB,
@@ -721,6 +965,7 @@ def _set_delivery(
                 row_number,
                 data,
             )
+            existing.update(data)
 
 
 def _delivery_statuses(event_id, records=None):
@@ -734,17 +979,73 @@ def _delivery_statuses(event_id, records=None):
             continue
 
         uid = str(row.get("User ID", "")).strip()
+
         if uid:
+            try:
+                attempts = int(float(row.get("Attempts") or 0))
+            except (TypeError, ValueError):
+                attempts = 0
+
             result[uid] = {
-                "status": str(row.get("Status", "")).strip().lower(),
-                "attempts": int(float(row.get("Attempts") or 0)),
+                "status": str(
+                    row.get("Status", "")
+                ).strip().lower(),
+                "attempts": attempts,
             }
 
     return result
 
 
+def send_once(event_id, chat_id, message):
+    """Send one event to one chat only once in this server process.
+
+    Returns True when the chat has the message (sent now or earlier) and
+    False while another thread is still sending it.
+    """
+    key = (str(event_id), str(chat_id))
+    with _SEND_LOCK:
+        if key in _SENT:
+            return True
+        if key in _SENDING:
+            return False
+        _SENDING.add(key)
+    try:
+        if send_telegram_message(int(chat_id), message) is False:
+            raise RuntimeError("Telegram service returned False.")
+        with _SEND_LOCK:
+            _SENT.add(key)
+        return True
+    finally:
+        with _SEND_LOCK:
+            _SENDING.discard(key)
+
+
+def sent_event_ids(chat_id):
+    """Event IDs the delivery ledger already shows as sent to this chat."""
+    user_ids = {
+        _user_id(user) for user in get_all_telegram_users() or []
+        if _chat_id(user) == str(chat_id)
+    }
+    with LOCK:
+        _ensure_headers(TELEGRAM_DELIVERY_TAB, DELIVERY_HEADERS)
+        records = _records(TELEGRAM_DELIVERY_TAB)
+    return {
+        str(row.get("Event ID", "")).strip()
+        for row in records
+        if str(row.get("User ID", "")).strip() in user_ids
+        and str(row.get("Status", "")).strip().lower() == "sent"
+    }
+
+
+def mark_event_sent(event_id, chat_id):
+    for user in get_all_telegram_users() or []:
+        if _chat_id(user) == str(chat_id):
+            _set_delivery(event_id, _user_id(user), "sent", 1)
+            return
+
+
 def deliver_pending_events(limit=20):
-    """Send queued events and persist per-user delivery status."""
+    """Deliver queued events with per-user persistent delivery tracking."""
     delivered_events = 0
 
     try:
@@ -757,75 +1058,95 @@ def deliver_pending_events(limit=20):
 
     recipients = []
     seen_users = set()
+    seen_chats = set()
 
     for user in users:
         uid = _user_id(user)
         chat = _chat_id(user)
 
-        if not uid or not chat or uid in seen_users:
+        if not uid or not chat or uid in seen_users or chat in seen_chats:
             continue
 
         seen_users.add(uid)
+        seen_chats.add(chat)
         recipients.append((uid, chat))
 
-    with LOCK:
-        _ensure_headers(TELEGRAM_QUEUE_TAB, TELEGRAM_QUEUE_HEADERS)
-        queue_records = _records(TELEGRAM_QUEUE_TAB)
-
-        pending = [
-            (number, dict(row))
-            for number, row in enumerate(queue_records, start=2)
-            if str(row.get("Status", "")).strip().lower()
-            in {"pending", "retry"}
-        ][:max(1, int(limit))]
-
-    # One delivery-sheet snapshot for this delivery batch.
     try:
-        delivery_records = _records(
-            TELEGRAM_DELIVERY_TAB,
-            force=True,
-        )
-    except TypeError:
-        delivery_records = _records(TELEGRAM_DELIVERY_TAB)
+        with LOCK:
+            _ensure_headers(
+                TELEGRAM_QUEUE_TAB,
+                TELEGRAM_QUEUE_HEADERS,
+            )
+            queue_records = _records(TELEGRAM_QUEUE_TAB)
+
+            pending = [
+                (number, dict(row))
+                for number, row in enumerate(queue_records, start=2)
+                if str(row.get("Status", "")).strip().lower()
+                in {"pending", "retry"}
+            ][:max(1, int(limit))]
+
+            _ensure_headers(
+                TELEGRAM_DELIVERY_TAB,
+                DELIVERY_HEADERS,
+            )
+
+            delivery_records = _records(TELEGRAM_DELIVERY_TAB)
+
+    except Exception:
+        log.exception("Could not read Telegram queue or delivery ledger.")
+        return 0
 
     for row_number, row in pending:
         event_id = str(row.get("Event ID") or "").strip()
         message = str(row.get("Message") or "").strip()
 
         if not event_id or not message:
-            _update_event(
-                row_number,
-                {
-                    "Status": "failed",
-                    "Last Error": "Missing Event ID or Message",
-                },
-            )
+            try:
+                _update_event(
+                    row_number,
+                    {
+                        "Status": "failed",
+                        "Last Error": "Missing Event ID or Message",
+                    },
+                )
+            except Exception:
+                log.exception("Could not mark invalid queue row.")
             continue
 
         try:
             payload = json.loads(row.get("Payload JSON") or "{}")
+
             if not isinstance(payload, dict):
                 raise ValueError("Invalid event payload JSON.")
+
         except (TypeError, ValueError):
-            _update_event(
-                row_number,
-                {
-                    "Status": "failed",
-                    "Last Error": "Invalid event payload JSON",
-                },
-            )
+            try:
+                _update_event(
+                    row_number,
+                    {
+                        "Status": "failed",
+                        "Last Error": "Invalid event payload JSON",
+                    },
+                )
+            except Exception:
+                log.exception("Could not mark invalid payload row.")
             continue
 
         if not recipients:
-            _update_event(
-                row_number,
-                {
-                    "Status": "retry",
-                    "Last Error": (
-                        "No verified Telegram recipients with application user IDs."
-                    ),
-                },
-            )
+            try:
+                _update_event(
+                    row_number,
+                    {
+                        "Status": "retry",
+                        "Last Error": (
+                            "No verified Telegram recipients with "
+                            "application user IDs."
+                        ),
+                    },
+                )
+            except Exception:
+                log.exception("Could not update empty-recipient queue row.")
             continue
 
         statuses = _delivery_statuses(
@@ -847,7 +1168,6 @@ def deliver_pending_events(limit=20):
             attempt_number = previous["attempts"] + 1
 
             try:
-                # Persist sending state before calling Telegram.
                 _set_delivery(
                     event_id,
                     uid,
@@ -856,12 +1176,8 @@ def deliver_pending_events(limit=20):
                     records=delivery_records,
                 )
 
-                result = send_telegram_message(int(chat), message)
-
-                if result is False:
-                    raise RuntimeError(
-                        "Telegram service returned False."
-                    )
+                if not send_once(event_id, chat, message):
+                    raise RuntimeError("Message is already being sent.")
 
                 _set_delivery(
                     event_id,
@@ -875,26 +1191,6 @@ def deliver_pending_events(limit=20):
                     "status": "sent",
                     "attempts": attempt_number,
                 }
-
-                # Update the in-memory snapshot for this batch.
-                found = False
-                for cached_row in delivery_records:
-                    if (
-                        str(cached_row.get("Event ID", "")).strip() == event_id
-                        and str(cached_row.get("User ID", "")).strip() == uid
-                    ):
-                        cached_row["Status"] = "sent"
-                        cached_row["Attempts"] = attempt_number
-                        found = True
-                        break
-
-                if not found:
-                    delivery_records.append({
-                        "Event ID": event_id,
-                        "User ID": uid,
-                        "Status": "sent",
-                        "Attempts": attempt_number,
-                    })
 
             except Exception as exc:
                 error = str(exc)[:450]
@@ -933,11 +1229,8 @@ def deliver_pending_events(limit=20):
             for uid, _ in recipients
         )
 
-        if all_sent and not failures:
-            try:
-                # History was already saved by queue_event().
-                _save_delivered_history(event_id, payload)
-
+        try:
+            if all_sent and not failures:
                 _update_event(
                     row_number,
                     {
@@ -955,42 +1248,36 @@ def deliver_pending_events(limit=20):
                     len(recipients),
                 )
 
-            except Exception as exc:
+            else:
                 _update_event(
                     row_number,
                     {
                         "Status": "retry",
                         "Attempts": attempts,
                         "Last Error": (
-                            "Delivery complete; queue update failed: "
-                            f"{str(exc)[:350]}"
+                            " | ".join(failures[:5])
+                            or "Some recipients are not marked sent."
                         ),
                     },
                 )
-                log.exception(
-                    "Could not finalize Telegram event %s.",
-                    event_id,
-                )
 
-        else:
-            _update_event(
-                row_number,
-                {
-                    "Status": "retry",
-                    "Attempts": attempts,
-                    "Last Error": (
-                        " | ".join(failures[:5])
-                        or "Some recipients are not marked sent."
-                    ),
-                },
+        except Exception:
+            log.exception(
+                "Could not finalize Telegram queue event %s.",
+                event_id,
             )
 
     return delivered_events
 
 
+# =====================================================
+# ORB HISTORY READ
+# =====================================================
+
 def get_orb_events(trading_date):
-    """Return ORB history chronologically for replay and Auto Trading."""
+    """Return all ORB history events for the date in chronological order."""
     target_date = str(trading_date).strip()
+
     if not target_date:
         return []
 
@@ -1004,6 +1291,7 @@ def get_orb_events(trading_date):
             continue
 
         event_id = str(row.get("Event ID", "")).strip()
+
         if not event_id:
             continue
 
@@ -1028,7 +1316,9 @@ def get_orb_events(trading_date):
             "event_type": event_type,
             "trading_date": target_date,
             "event_time": _normalise_event_time(event_time),
-            "signal_time": _normalise_event_time(row.get("Signal Time", "")),
+            "signal_time": _normalise_event_time(
+                row.get("Signal Time", "")
+            ),
             "action": row.get("Action", ""),
             "option_type": row.get("Option Type", ""),
             "atm_strike": row.get("ATM Strike", ""),
@@ -1040,23 +1330,32 @@ def get_orb_events(trading_date):
             "breakout_candle_time": _normalise_event_time(
                 row.get("Breakout Candle Time", "")
             ),
-            "breakout_candle_close": row.get("Breakout Candle Close", ""),
+            "breakout_candle_close": row.get(
+                "Breakout Candle Close", ""
+            ),
             "return_candle_time": _normalise_event_time(
                 row.get("Return Candle Time", "")
             ),
-            "return_candle_close": row.get("Return Candle Close", ""),
+            "return_candle_close": row.get(
+                "Return Candle Close", ""
+            ),
             "buy_price": row.get("Buy Price", ""),
             "option_ltp": row.get("Option LTP", ""),
-            "return_option_ltp": row.get("Return Option LTP", ""),
+            "return_option_ltp": row.get(
+                "Return Option LTP", ""
+            ),
             "option_quote_time": _normalise_event_time(
                 row.get("Option Quote Time", "")
             ),
             "nifty_spot": row.get("NIFTY Spot", ""),
             "previous_signal": row.get("Previous Signal", ""),
-            "breakout_event_id": row.get("Breakout Event ID", ""),
+            "breakout_event_id": row.get(
+                "Breakout Event ID", ""
+            ),
             "underlying": row.get("Underlying", "NIFTY"),
             "index_instrument": row.get(
-                "Index Instrument", "NSE:NIFTY 50"
+                "Index Instrument",
+                "NSE:NIFTY 50",
             ),
             "opening_range_candle_time": _normalise_event_time(
                 row.get("Opening Range Candle Time", "")
@@ -1075,7 +1374,7 @@ def get_orb_events(trading_date):
 
 
 def get_orb_signal_events(trading_date):
-    """Return CALL BUY / PUT BUY ORB events only."""
+    """Return CALL BUY and PUT BUY ORB events only."""
     return [
         {
             "event_id": event["event_id"],
@@ -1102,3 +1401,69 @@ def get_orb_signal_events(trading_date):
         and str(event.get("action", "")).strip().upper()
         in ORB_SIGNAL_ACTIONS
     ]
+
+
+# =====================================================
+# WMA HISTORY READ
+# =====================================================
+
+def get_wma_events(trading_date):
+    """Return today's WMA events chronologically for login replay."""
+    target_date = str(trading_date).strip()
+
+    if not target_date:
+        return []
+
+    with LOCK:
+        records = _records(WMA_HISTORY_TAB)
+
+    events = []
+
+    for row in records:
+        if str(row.get("Trading Date", "")).strip() != target_date:
+            continue
+
+        event_id = str(row.get("Event ID", "")).strip()
+
+        if not event_id:
+            continue
+
+        event_time = (
+            row.get("Signal Time")
+            or row.get("Candle Time")
+            or ""
+        )
+
+        events.append({
+            "event_id": event_id,
+            "event_type": "WMA_SIGNAL",
+            "trading_date": target_date,
+            "event_time": _normalise_event_time(event_time),
+            "signal_time": _normalise_event_time(
+                row.get("Signal Time", "")
+            ),
+            "action": row.get("Action", ""),
+            "instrument": row.get("Instrument", ""),
+            "instrument_token": row.get("Instrument Token", ""),
+            "timeframe": row.get("Timeframe", ""),
+            "candle_time": _normalise_event_time(
+                row.get("Candle Time", "")
+            ),
+            "candle_close": row.get("Candle Close", ""),
+            "wma8": row.get("WMA8", ""),
+            "sma8": row.get("SMA8", ""),
+            "wma8_sma8_diff": row.get("WMA8 - SMA8", ""),
+            "macd_line": row.get("MACD Line", ""),
+            "macd_signal": row.get("MACD Signal", ""),
+            "macd_diff": row.get("MACD Line - Signal", ""),
+            "volume": row.get("Volume", ""),
+        })
+
+    events.sort(
+        key=lambda item: (
+            item.get("event_time") or "",
+            item.get("event_id") or "",
+        )
+    )
+
+    return events

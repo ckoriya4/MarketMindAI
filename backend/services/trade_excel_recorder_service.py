@@ -405,7 +405,7 @@ def _ensure_daily_state(kite, now):
     return orb_sheet.get_state(trading_date) or state_data
 
 
-def _make_opening_range_message(state, now):
+def _make_opening_range_message(state, now, opening):
     return (
         "📊 MARKETMIND AI — NIFTY INDEX OPENING RANGE\n\n"
         f"Date: {now.strftime('%d-%m-%Y')}\n"
@@ -414,8 +414,10 @@ def _make_opening_range_message(state, now):
         f"NIFTY Spot at setup: {float(state['ATM Spot']):.2f}\n\n"
         f"ATM Strike: {state['ATM Strike']}\n"
         f"Expiry: {state['Expiry']}\n\n"
+        f"Opening 15m Open: {opening['open']:.2f}\n"
         f"Opening 15m High: {float(state['NIFTY Opening High']):.2f}\n"
-        f"Opening 15m Low: {float(state['NIFTY Opening Low']):.2f}\n\n"
+        f"Opening 15m Low: {float(state['NIFTY Opening Low']):.2f}\n"
+        f"Opening 15m Close: {opening['close']:.2f}\n\n"
         f"CALL Option: {state['CE Symbol']}\n"
         f"PUT Option: {state['PE Symbol']}\n\n"
         "Opening range: actual NSE NIFTY 50 Index 09:15-09:30 "
@@ -424,11 +426,15 @@ def _make_opening_range_message(state, now):
     )
 
 
-def _ensure_opening_notification(state, now):
+def _ensure_opening_notification(kite, state, now):
     flag = str(
         state.get("Opening Range Notification Sent") or ""
     ).strip().upper()
     if flag in ("TRUE", "YES", "1", "SENT"):
+        return state
+
+    opening = _get_index_opening_range(kite, now)
+    if not opening:
         return state
 
     trading_date = _date_key(now)
@@ -444,7 +450,7 @@ def _ensure_opening_notification(state, now):
         "opening_low": state.get("NIFTY Opening Low"),
         "atm_strike": state.get("ATM Strike"),
         "expiry": state.get("Expiry"),
-        "message": _make_opening_range_message(state, now),
+        "message": _make_opening_range_message(state, now, opening),
     }
     orb_sheet.queue_event(event_id, payload)
     orb_sheet.save_state(
@@ -542,12 +548,16 @@ def _make_orb_message(
         if price_source == "LIVE_KITE_LTP"
         else "Actual Kite historical option 5-minute candle close"
     )
+    # Same rule as auto_paper_trading: one strike ITM at the breakout close.
+    atm_now = int(spot / 50 + 0.5) * 50
+    itm_strike = atm_now - 50 if option_type == "CE" else atm_now + 50
     return (
         "🚨 MARKETMIND AI — NIFTY INDEX ORB SIGNAL\n\n"
         f"Signal: {action}\n"
         f"Underlying: {SYMBOL}\n"
         f"Index: {SPOT_KEY}\n"
-        f"Buy Strike: {state['ATM Strike']}\n"
+        f"Reference ATM Strike: {state['ATM Strike']}\n"
+        f"Auto Trade ITM Strike: {itm_strike} {option_type}\n"
         f"Option: {option_name}\n"
         f"Option Symbol: {state[f'{option_type} Symbol']}\n"
         f"Type: {'CALL' if option_type == 'CE' else 'PUT'}\n"
@@ -1279,7 +1289,7 @@ class TradeExcelRecorder:
         if not all(state.get(key) not in (None, "") for key in required):
             return False
 
-        state = _ensure_opening_notification(state, now)
+        state = _ensure_opening_notification(kite, state, now)
         return _process_index_5m_candles(kite, state, now)
 
     def _run_wma(self, now):
