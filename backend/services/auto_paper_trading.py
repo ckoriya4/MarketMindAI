@@ -22,15 +22,11 @@ Live exits:
 - The TRADE row holds the total realized P&L.
 - Exit prices use the actual executable option bid.
 
-Historical login backfill:
-- Only runs for the logging-in user when Auto Trading is enabled.
-- Uses actual Kite historical option 5-minute candles.
-- Entry: Open of the first completed option candle after the
-  underlying breakout candle.
-- Lot sales use completed option candle closes.
-- Otherwise exit at the close of the Return-to-Range candle.
-- Historical trades are labelled SIMULATED HISTORICAL FILL.
-- Never substitutes current LTP/bid/ask for historical prices.
+Login:
+- No trades are created from history.
+- If the current ORB breakout is still active (not returned to range), the
+  logged-in user buys it at the live price. Otherwise the user waits for the
+  next breakout.
 """
 
 import logging
@@ -65,7 +61,6 @@ ENTRY_MAX_DELAY_SECONDS = 180
 AUTO_SCAN_SECONDS = 6
 QUOTE_MAX_AGE_SECONDS = 180
 QUOTE_FUTURE_TOLERANCE_SECONDS = 30
-HISTORICAL_FILL_LABEL = "SIMULATED HISTORICAL FILL"
 LIVE_FILL_LABEL = "LIVE SIMULATED FILL"
 
 router = APIRouter(
@@ -76,6 +71,10 @@ router = APIRouter(
 _WORKER_LOCK = threading.Lock()
 _INSTRUMENT_LOCK = threading.Lock()
 _LAST_RUN = 0.0
+# (user_id, date) for users who logged in since this server started.
+_LOGGED_IN = set()
+# The recorder is caught up if its last 5m candle started this recently.
+RECORDER_LAG_SECONDS = 690
 _INSTRUMENT_CACHE = []
 _INSTRUMENT_CACHE_TIME = 0.0
 
@@ -406,74 +405,6 @@ def _select_contract(kite, event):
     }
 
 
-def _historical_option_candles(kite, contract, start_time, end_time):
-    if not start_time or not end_time or end_time <= start_time:
-        return []
-    candles = kite.historical_data(
-        contract["instrument_token"], start_time, end_time, "5minute",
-        continuous=False, oi=False,
-    )
-    result = []
-    for candle in candles if isinstance(candles, list) else []:
-        if not isinstance(candle, dict):
-            continue
-        stamp = _parse_datetime(candle.get("date"))
-        op, close = _number(candle.get("open")), _number(candle.get("close"))
-        if stamp and op > 0 and close > 0:
-            result.append({"time": stamp, "open": op, "close": close})
-    return sorted(result, key=lambda item: item["time"])
-
-
-def _find_entry_candle(candles, breakout_candle_time, login_time):
-    if breakout_candle_time is None:
-        return None
-    minimum = breakout_candle_time + timedelta(minutes=5)
-    for candle in candles:
-        completed = candle["time"] + timedelta(minutes=5)
-        if candle["time"] >= minimum and completed <= login_time and candle["open"] > 0:
-            return candle
-    return None
-
-
-def _find_return_candle(candles, return_candle_time, login_time):
-    if return_candle_time is None:
-        return None
-    target = return_candle_time.replace(second=0, microsecond=0)
-    for candle in candles:
-        if candle["time"].replace(second=0, microsecond=0) == target:
-            if candle["time"] + timedelta(minutes=5) <= login_time and candle["close"] > 0:
-                return candle
-    return None
-
-
-def _pair_return_event(breakout_event, all_events):
-    breakout_id = _event_id(breakout_event)
-    breakout_time = _event_breakout_time(breakout_event)
-    if breakout_time is None:
-        return None
-    linked = [
-        event for event in all_events
-        if _is_return_event(event) and _event_breakout_link(event) == breakout_id
-    ]
-    if linked:
-        return sorted(linked, key=lambda e: _event_return_time(e) or datetime.max.replace(tzinfo=IST))[0]
-    later = [
-        _event_breakout_time(event) for event in all_events
-        if _event_action(event) in ("CALL BUY", "PUT BUY")
-        and _event_breakout_time(event)
-        and _event_breakout_time(event) > breakout_time
-    ]
-    next_breakout = min(later) if later else None
-    candidates = [
-        event for event in all_events
-        if _is_return_event(event)
-        and _event_return_time(event)
-        and _event_return_time(event) > breakout_time
-        and (next_breakout is None or _event_return_time(event) < next_breakout)
-    ]
-    return sorted(candidates, key=lambda e: _event_return_time(e))[0] if candidates else None
-
-
 def _user_chat_id(user_id):
     getter = getattr(store, "get_all_telegram_users", None)
     if not callable(getter):
@@ -627,127 +558,30 @@ def _position_update(trade, rows, sell_time=None):
 
 
 def backfill_auto_paper_trading_for_user(user_id, login_time=None):
+    """Called at login (name kept for auth/router.py). No historical fills.
+
+    The live worker then buys a still-active breakout at the live price.
+    """
     user_id = _text(user_id)
     if not user_id:
         return {"success": False, "created": 0, "message": "User ID missing."}
-    login_time = _parse_datetime(login_time) if login_time else _now()
-    login_time = login_time or _now()
-    if not _get_user_auto_enabled(user_id):
-        return {"success": True, "created": 0, "message": "Auto Trading is disabled for this user."}
+    _LOGGED_IN.add((user_id, _today()))
+    return {
+        "success": True, "created": 0,
+        "message": "Live Auto Trading will check for an active ORB breakout.",
+    }
 
-    with _WORKER_LOCK:
-        if not _get_user_auto_enabled(user_id):
-            return {"success": True, "created": 0, "message": "Auto Trading was disabled."}
-        trading_date = login_time.strftime("%Y-%m-%d")
-        if login_time.weekday() >= 5:
-            return {"success": True, "created": 0, "message": "No weekday trading session."}
-        market_start = login_time.replace(hour=9, minute=15, second=0, microsecond=0)
-        market_end = login_time.replace(hour=15, minute=30, second=0, microsecond=0)
-        effective_end = min(login_time, market_end)
-        if effective_end <= market_start:
-            return {"success": True, "created": 0, "message": "No completed market candles yet."}
-        try:
-            kite = _kite()
-            all_events = _all_orb_events(trading_date)
-            breakouts = [
-                event for event in all_events
-                if _event_action(event) in ("CALL BUY", "PUT BUY") and _event_id(event)
-            ]
-            breakouts.sort(key=lambda e: _event_breakout_time(e) or datetime.max.replace(tzinfo=IST))
-            rows = _read_records(force=False)
-            existing = {
-                (_text(row.get("User ID")), _text(row.get("Event ID")))
-                for row in rows
-                if _text(row.get("Record Type")).upper() == "TRADE"
-            }
-            created = skipped = 0
-            for event in breakouts:
-                event_id = _event_id(event)
-                if (user_id, event_id) in existing:
-                    continue
-                breakout_time = _event_breakout_time(event)
-                if breakout_time is None or not market_start <= breakout_time <= effective_end:
-                    skipped += 1
-                    continue
-                return_event = _pair_return_event(event, all_events)
-                return_time = _event_return_time(return_event) if return_event else None
-                if return_time and return_time > effective_end:
-                    return_event, return_time = None, None
-                try:
-                    contract = _select_contract(kite, event)
-                    history_end = return_time or effective_end
-                    candles = _historical_option_candles(kite, contract, breakout_time, history_end)
-                    entry = _find_entry_candle(candles, breakout_time, effective_end)
-                    if entry is None:
-                        skipped += 1
-                        continue
-                    exit_candle = None
-                    if return_event and return_time:
-                        exit_candle = _find_return_candle(candles, return_time, effective_end)
-                        if exit_candle is None:
-                            skipped += 1
-                            continue
-                    lot = int(contract["lot_size"])
-                    qty = lot * AUTO_LOTS
-                    buy = round(entry["open"], 2)
-                    trade = {
-                        "Record Type": "TRADE", "User ID": user_id, "Enabled": True,
-                        "Event ID": event_id, "Trading Date": trading_date,
-                        "Signal Time": _time_text(breakout_time), "Action": _event_action(event),
-                        "Trading Symbol": contract["symbol"], "Option Type": contract["option_type"],
-                        "Strike": contract["strike"], "Expiry": contract["expiry"],
-                        "Lot Size": lot, "Buy Price": buy, "Buy Time": _time_text(entry["time"]),
-                        "Sell Price": "", "Sell Time": "", "Quantity": qty, "P&L": 0,
-                        "Status": "OPEN", "Updated At": _time_text(),
-                        "Fill Type": HISTORICAL_FILL_LABEL,
-                    }
-                    if not _get_user_auto_enabled(user_id):
-                        break
-                    _append_row(trade)
-                    existing.add((user_id, event_id))
-                    # Walk completed candles and sell lot by lot. The TRADE
-                    # row is rebuilt in memory, then written once.
-                    sales = []
-                    for candle in candles:
-                        if candle["time"] < entry["time"]:
-                            continue
-                        if candle["time"] + timedelta(minutes=5) > effective_end:
-                            break
-                        returned = bool(
-                            EXIT_ON_RETURN_TO_RANGE and exit_candle
-                            and candle["time"] >= exit_candle["time"]
-                        )
-                        points = round(candle["close"] - buy, 2)
-                        for label, quantity in _plan_sales(trade, points, sales, returned):
-                            _record_sale(
-                                user_id, trade, label, candle["close"], quantity,
-                                sales, sell_time=candle["time"],
-                                fill_type=HISTORICAL_FILL_LABEL, notify=False,
-                            )
-                        if returned or _sold(sales, user_id, event_id)[0] >= qty:
-                            break
-                    if sales:
-                        update = _position_update(trade, sales, candle["time"])
-                        saved = _read_records(force=True)
-                        for number, row in enumerate(saved, start=2):
-                            if (
-                                _text(row.get("Record Type")).upper() == "TRADE"
-                                and _text(row.get("User ID")) == user_id
-                                and _text(row.get("Event ID")) == event_id
-                            ):
-                                _update_row(number, update)
-                                break
-                    created += 1
-                except Exception:
-                    skipped += 1
-                    logger.exception("Historical auto trade failed: user=%s event=%s", user_id, event_id)
-            return {
-                "success": True, "created": created, "skipped": skipped,
-                "message": "Historical Auto Trading backfill completed.",
-            }
-        except Exception as exc:
-            logger.exception("Auto Trading historical backfill failed for user %s", user_id)
-            return {"success": False, "created": 0, "message": str(exc)}
+
+def _active_breakout_id():
+    """Event ID of the breakout that is active now, or an empty string."""
+    state = orb_sheet.get_state(_today()) or {}
+    if _text(state.get("ORB Cycle State")).upper() != "BREAKOUT_ACTIVE":
+        return ""
+    candle = _number(state.get("Last Processed Index 5m Candle"))
+    # Do not trust the state while the recorder is still catching up.
+    if _now().timestamp() - candle > RECORDER_LAG_SECONDS:
+        return ""
+    return _text(state.get("Last ORB Event ID"))
 
 
 def _returned_breakout_ids():
@@ -803,6 +637,7 @@ def _open_new_trades(kite, rows, returned):
     if not events:
         return
     users = store.get_all_active_users() or []
+    active_id = _active_breakout_id()
     existing = {
         (_text(row.get("User ID")), _text(row.get("Event ID")))
         for row in rows
@@ -828,10 +663,18 @@ def _open_new_trades(kite, rows, returned):
                 continue
             closed_at = signal_time + timedelta(minutes=5)
             delay = (_now() - closed_at).total_seconds()
-            if closed_at < _LIVE_STARTED_AT or delay > ENTRY_MAX_DELAY_SECONDS:
+            fresh = closed_at >= _LIVE_STARTED_AT and delay <= ENTRY_MAX_DELAY_SECONDS
+            login_entry = event_id == active_id and (user_id, _today()) in _LOGGED_IN
+            if not fresh and not login_entry:
                 continue
             try:
-                contract = _select_contract(kite, event)
+                selection = event
+                if not fresh:
+                    # Late entry: pick the ITM strike from NIFTY's price now.
+                    index = (kite.quote(["NSE:NIFTY 50"]) or {}).get("NSE:NIFTY 50") or {}
+                    _validate_timestamp(index)
+                    selection = dict(event, nifty_spot=index.get("last_price"))
+                contract = _select_contract(kite, selection)
                 quote = _get_live_quote(kite, contract["symbol"], "BUY")
                 lot = int(contract["lot_size"])
                 qty = lot * AUTO_LOTS
